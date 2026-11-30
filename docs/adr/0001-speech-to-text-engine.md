@@ -4,6 +4,9 @@ Status: PROPOSED 2026-11-17. Moved here from `mcfrs-scanner` (drafted there as
 ADR 0003, never committed). The candidates and the test are fixed here; the
 engine is chosen only after the bake-off runs on MCFRS audio.
 
+Updated 2026-11-30 (Frank): the fallback compute is our own model on AWS, not
+the Mac; dispatch is read by a person, in a structured format.
+
 ## Context
 
 With no Everbridge feed (`mcfrs-incidents` ADR 0001) and probably no
@@ -13,10 +16,13 @@ turned into structured incidents.
 
 Constraints (Frank, 2026-11-17):
 
-- **Local only.** No cloud speech APIs. The audio is county dispatch traffic,
-  and a third-party service would be paid per minute and would see all of it.
+- **Self-hosted engines only.** No cloud speech APIs, managed services such as
+  Amazon Transcribe included. The audio is county dispatch traffic, and a
+  third-party service would be paid per minute and would see all of it.
 - **Runs on `apogee-gs`** (Pi 5, 8 GB, `mcfrs-scanner/CLAUDE.md` box facts), next to
-  OP25 and the rocket ground station. The Mac is the fallback compute.
+  OP25 and the rocket ground station. If the Pi falls short, the fallback is
+  the same kind of self-hosted model on Frank's AWS account (Lambda or EC2).
+  The Mac is not an option (Frank, 2026-11-30).
 
 What makes it tractable:
 
@@ -42,8 +48,9 @@ What works against it:
   keying), which the listening page already has.
 - One dongle, shared with the I-Gate: dispatch is heard only in scanner mode.
   The "second dongle" item in `mcfrs-scanner/docs/PLAN.md` ("Later") removes that.
-- Is MCFRS dispatch read by a human or by a synthesized voice? Frank to
-  confirm. A synthesized voice would raise accuracy sharply.
+- Dispatch is read by a person, not a synthesized voice, following a
+  structured format (Frank, 2026-11-30). So there is no synthetic-voice
+  accuracy boost; the fixed format is what the matching step leans on.
 
 ## Options
 
@@ -59,7 +66,7 @@ hardware; none are radio audio. They rank candidates for testing only.
 | trunk-reporter IMBE-ASR | 70 KB C binary, 15× RT on Pi 5 [10] | Reads Phase I IMBE vocoder parameters. MCFRS is Phase II AMBE+2, so it does not apply | reject. A Phase II equivalent: ADR 0002 |
 | Moonshine | sherpa-onnx / own runtime | Optimized for streaming latency [11] | skip: we transcribe finished calls, so latency buys nothing |
 | Vosk (Kaldi) | native | Older and less accurate. Its grammar restriction is the draw, but reports are mixed [12] | skip: post-matching to closed lists does the same job on a better model |
-| Cloud APIs | — | often most accurate | reject: local-only constraint |
+| Cloud speech APIs (incl. Amazon Transcribe) | — | often most accurate | reject: self-hosted-only constraint |
 
 Research on police radio supports domain fine-tuning. Off-the-shelf large
 models do poorly, and fine-tuned models approach human range [13]. A
@@ -100,6 +107,11 @@ them through a new source adapter. The event format's authority is this repo
   services, so it needs Frank's go-ahead.
 - Transcription saturates the Pi's four cores in bursts. Watch for OP25
   audio underruns during the bake-off.
+- AWS fallback (2026-11-30): if no engine the Pi can run is accurate or fast
+  enough, the same self-hosted engines (or a larger one) run on AWS, per call
+  on Lambda or on an EC2 instance. Sizing and cost are worked out from the
+  bake-off results, not before. Audio would then leave the Pi for Frank's
+  own AWS account, never for a speech vendor.
 
 ## Trigger to revisit
 

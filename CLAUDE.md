@@ -24,8 +24,10 @@ Authorities for literal values:
 - **Never commit audio or transcripts of real calls.** They contain addresses
   and patient detail. They live in `corpus/`, which is gitignored. Model
   weights go in `models/`, also gitignored.
-- **Never use a cloud speech API.** Frank's constraint, 2026-11-17
-  (`docs/adr/0001-speech-to-text-engine.md`).
+- **Never use a cloud speech API** (Amazon Transcribe included). Frank's
+  constraint, 2026-11-17 (`docs/adr/0001-speech-to-text-engine.md`). Compute
+  is the Pi, or our own model on Frank's AWS account as the fallback; never
+  the Mac (2026-11-30).
 - **Never touch `mcfrs-scanner`'s units, `sdr-mode` or the dongle from here.**
   This repo only reads the audio files the scanner writes. Hardware work on
   `apogee-gs` happens from that repo.

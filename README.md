@@ -13,7 +13,8 @@ mcfrs-scanner              mcfrs-dispatch-transcribe              mcfrs-incident
 
 - **Input:** one audio file per dispatch call, with talkgroup and time,
   recorded by `mcfrs-scanner` (its PLAN.md, phase 7).
-- **Transcription:** a local speech-to-text engine. No cloud services.
+- **Transcription:** a self-hosted speech-to-text engine, on the Pi or, as a
+  fallback, on our own AWS account. No cloud speech services.
   Which engine is decided by a bake-off on MCFRS audio
   (`docs/adr/0001-speech-to-text-engine.md`).
 - **Matching:** the raw transcript is snapped to closed lists (unit roster,
