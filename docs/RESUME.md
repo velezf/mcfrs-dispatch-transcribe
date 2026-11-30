@@ -18,6 +18,9 @@ Decisions so far:
   ignore encrypted talkgroups' metadata.
 - `docs/adr/0004-system-context.md` (PROPOSED): this repo's role; the
   canonical system map is `mcfrs-incidents/docs/adr/0002-system-architecture.md`.
+- `docs/adr/0005-matching-with-claude.md` (ACCEPTED 2026-11-30): Claude Haiku
+  extracts the fields from each transcript; code checks every field against
+  the closed lists; only transcript text leaves the Pi, never audio.
 
 ## Blocked on
 
@@ -25,10 +28,9 @@ Decisions so far:
 
 ## Next steps
 
-1. Frank: may transcripts (text only) go to the Claude API for the matching
-   step, or does matching stay in code on the Pi? Asked 2026-11-30.
-   (Answered 2026-11-30: dispatch is read by a person in a structured
-   format; compute fallback is our own model on AWS, not the Mac. ADR 0001.)
+1. Not blocked: build the matching step (ADR 0005) with TDD against
+   invented transcripts (never real calls) and recorded API responses as
+   fixtures. Live calls need this repo's own Console API key (Frank).
 2. Not blocked, needs a go-ahead (installs software on `apogee-gs`): build
    antirez `qwen-asr` with OpenBLAS, download the P25 fine-tune, confirm it
    loads, time it on a test clip.

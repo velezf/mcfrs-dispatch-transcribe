@@ -28,6 +28,10 @@ Authorities for literal values:
   constraint, 2026-11-17 (`docs/adr/0001-speech-to-text-engine.md`). Compute
   is the Pi, or our own model on Frank's AWS account as the fallback; never
   the Mac (2026-11-30).
+- **Never send audio, radio IDs or control-channel data to any outside
+  service.** Only transcript text, the talkgroup name and the reference
+  lists go to the Anthropic API, for matching
+  (`docs/adr/0005-matching-with-claude.md`).
 - **Never touch `mcfrs-scanner`'s units, `sdr-mode` or the dongle from here.**
   This repo only reads the audio files the scanner writes. Hardware work on
   `apogee-gs` happens from that repo.

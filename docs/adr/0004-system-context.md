@@ -40,6 +40,8 @@ means *its output*. The control-channel event format belongs to
 ## Boundaries
 
 - No cloud speech services (ADR 0001).
+- Transcript text goes to the Anthropic API for matching; audio never
+  leaves the Pi except to Frank's own AWS account (ADRs 0001, 0005).
 - Never commits real call audio or transcripts (`corpus/` is gitignored).
 - Does not store or serve incidents. That is `mcfrs-incidents`.
 - Does not touch the scanner's units or `sdr-mode` (`CLAUDE.md`).

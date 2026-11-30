@@ -17,9 +17,11 @@ mcfrs-scanner              mcfrs-dispatch-transcribe              mcfrs-incident
   fallback, on our own AWS account. No cloud speech services.
   Which engine is decided by a bake-off on MCFRS audio
   (`docs/adr/0001-speech-to-text-engine.md`).
-- **Matching:** the raw transcript is snapped to closed lists (unit roster,
-  call types, county address points). The matching carries most of the
-  accuracy; the transcript alone is not the product.
+- **Matching:** Claude Haiku pulls the fields out of the raw transcript, and
+  code checks each one against closed lists (unit roster, call types, county
+  address points). Only transcript text goes to the Anthropic API, never
+  audio (`docs/adr/0005-matching-with-claude.md`). The matching carries most
+  of the accuracy; the transcript alone is not the product.
 - **Output:** structured dispatch events, consumed by an `mcfrs-incidents`
   source adapter (its `docs/adr/0001-incident-source-without-everbridge.md`).
   This repo is the authority for the event format.
