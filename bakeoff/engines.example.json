@@ -1,0 +1,45 @@
+{
+ "about": "UNVERIFIED TEMPLATES for the ADR 0001 candidates (docs/adr/0001-speech-to-text-engine.md, Decision 2). No engine is installed yet and no flag below has been checked: every REPLACE token stands for something to read from the installed binary's --help or README on apogee-gs. Copy this file into the gitignored corpus directory, fill it in, run each command by hand on one clip, then set verified to true. Keys, placeholders and the input sample rate: bakeoff/README.md, \"Engine config\".",
+ "engines": [
+  {
+   "name": "parakeet-tdt-0.11b",
+   "verified": false,
+   "notes": "UNVERIFIED TEMPLATE. Runtime per ADR 0001: sherpa-onnx. Binary, model flags and output format unknown until installed.",
+   "command": ["/REPLACE/path/to/sherpa-onnx-binary", "REPLACE_WITH_MODEL_FLAGS", "{wav}"],
+   "transcript": "stdout",
+   "timeout_s": 600
+  },
+  {
+   "name": "whisper-small.en-prompt",
+   "verified": false,
+   "notes": "UNVERIFIED TEMPLATE. Runtime per ADR 0001: whisper.cpp, small.en, with a vocabulary prompt. Binary, model, prompt and output flags unknown until installed.",
+   "command": ["/REPLACE/path/to/whisper.cpp-binary", "REPLACE_WITH_MODEL_FLAG", "REPLACE_WITH_PROMPT_FLAG", "REPLACE_WITH_INPUT_FLAG", "{wav}"],
+   "transcript": "stdout",
+   "timeout_s": 600
+  },
+  {
+   "name": "whisper-base.en",
+   "verified": false,
+   "notes": "UNVERIFIED TEMPLATE. Runtime per ADR 0001: whisper.cpp, base.en, no prompt.",
+   "command": ["/REPLACE/path/to/whisper.cpp-binary", "REPLACE_WITH_MODEL_FLAG", "REPLACE_WITH_INPUT_FLAG", "{wav}"],
+   "transcript": "stdout",
+   "timeout_s": 600
+  },
+  {
+   "name": "qwen3-asr-0.6b",
+   "verified": false,
+   "notes": "UNVERIFIED TEMPLATE. Runtime per ADR 0001: antirez qwen-asr, stock Qwen3-ASR-0.6B weights.",
+   "command": ["/REPLACE/path/to/qwen-asr-binary", "REPLACE_WITH_MODEL_FLAGS", "{wav}"],
+   "transcript": "stdout",
+   "timeout_s": 900
+  },
+  {
+   "name": "qwen3-asr-p25-0.6b",
+   "verified": false,
+   "notes": "UNVERIFIED TEMPLATE. Same runtime as qwen3-asr-0.6b with the trunk-reporter P25 fine-tune, if it loads (unconfirmed, ADR 0001).",
+   "command": ["/REPLACE/path/to/qwen-asr-binary", "REPLACE_WITH_FINETUNE_MODEL_FLAGS", "{wav}"],
+   "transcript": "stdout",
+   "timeout_s": 900
+  }
+ ]
+}

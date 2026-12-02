@@ -1,0 +1,94 @@
+"""python3 -m bakeoff {select,run,report}: the ADR 0001 bake-off. Usage: bakeoff/README.md."""
+import argparse
+import sys
+
+from bakeoff import corpus, engines, fields, report
+
+DEFAULT_CORPUS = "corpus"     # gitignored in this repo
+
+
+def _talkgroups(s):
+    try:
+        return {int(x) for x in s.split(",") if x.strip()}
+    except ValueError:
+        raise argparse.ArgumentTypeError("talkgroup IDs are integers, not %r" % s) from None
+
+
+def _seconds(s):
+    v = float(s)
+    if v < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more, not %s" % s)
+    return v
+
+
+def parse_args(argv):
+    ap = argparse.ArgumentParser(prog="python3 -m bakeoff", description=__doc__.split(":")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("select", help="pick clips from a copy of the recorder's spool into the corpus")
+    s.add_argument("src", help="a copy of the spool, or one UTC day folder from it")
+    s.add_argument("--tg", type=_talkgroups, action="append", required=True,
+                   help="talkgroup ID(s) to keep, repeatable or comma-separated "
+                        "(IDs: mcfrs-scanner/config/mcfrs.tsv)")
+    s.add_argument("--min-s", type=_seconds, help="drop clips shorter than this")
+    s.add_argument("--max-s", type=_seconds, help="drop clips longer than this")
+    s.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
+
+    r = sub.add_parser("run", help="run engines from a config over every clip in the manifest")
+    r.add_argument("--config", required=True, help="engine config JSON (see bakeoff/engines.example.json)")
+    r.add_argument("--engine", action="append", help="run only this engine (repeatable)")
+    r.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
+
+    p = sub.add_parser("report", help="score every run and write report.md into the corpus")
+    p.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
+    return ap.parse_args(argv)
+
+
+def _err(msg):
+    sys.stderr.write("bakeoff: %s\n" % msg)
+    return 2
+
+
+def cmd_select(a):
+    tgs = set().union(*a.tg)
+    result = corpus.select(a.src, a.corpus, tgs, a.min_s, a.max_s)
+    skipped = ", ".join("%s %d" % kv for kv in sorted(result.skipped.items())) or "none"
+    print("selected %d clips into %s; skipped: %s" % (len(result.selected), a.corpus, skipped))
+    print("reference transcripts to type: %s/refs/<clip>.txt (empty ones only)" % a.corpus)
+    return 0
+
+
+def cmd_run(a):
+    corpus.check_private(a.corpus)
+    clips = corpus.load_manifest(a.corpus)
+    chosen = engines.load_config(a.config)
+    if a.engine:
+        unknown = set(a.engine) - {e.name for e in chosen}
+        if unknown:
+            return _err("no engine named %s in %s" % (", ".join(sorted(unknown)), a.config))
+        chosen = [e for e in chosen if e.name in a.engine]
+    rc = 0
+    for e in chosen:
+        res = engines.run_engine(e, a.corpus, clips, progress=print)
+        counts = {}
+        for c in res["clips"]:
+            counts[c["status"]] = counts.get(c["status"], 0) + 1
+        others = ", ".join("%s %d" % kv for kv in sorted(counts.items()) if kv[0] != "ok")
+        print("%s: ok %d of %d%s" % (e.name, counts.get("ok", 0), len(clips), "; " + others if others else ""))
+        if clips and not counts.get("ok"):
+            rc = 1                       # an engine that transcribed nothing is not a result
+    return rc
+
+
+def cmd_report(a):
+    corpus.check_private(a.corpus)
+    print("wrote %s" % report.write(a.corpus))
+    return 0
+
+
+def main(argv=None):
+    a = parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        return {"select": cmd_select, "run": cmd_run, "report": cmd_report}[a.cmd](a)
+    except (corpus.SelectionError, corpus.PrivacyError, engines.ConfigError, fields.FieldsError) as e:
+        return _err(str(e))

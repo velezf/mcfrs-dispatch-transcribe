@@ -1,0 +1,198 @@
+# bakeoff: the speech-to-text bake-off harness
+
+Runs the bake-off in `docs/adr/0001-speech-to-text-engine.md` (Decision): pick a
+corpus of dispatch transmissions from the recorder's spool, run each candidate
+engine over it with wall time and peak RSS measured per clip, score the transcripts
+and the matched fields, and write a report.
+
+Stdlib only, Python 3.11 or newer, no venv: it runs on the Pi's system Python.
+Run it from the repo root as `python3 -m bakeoff ...`.
+
+## Privacy
+
+- Everything the harness writes goes into the **corpus directory** (default
+  `corpus/`, gitignored). Every command refuses a corpus directory inside a git
+  work tree unless `git check-ignore` confirms git ignores it
+  (`check_private` in `bakeoff/corpus.py`).
+- **No radio IDs are written anywhere.** The recorder's file names and sidecars
+  carry `srcaddr`/`srcaddrs`; the harness gives each clip a new ID (UTC start to the
+  millisecond, then the talkgroup, e.g. `20261202T004512345Z_<tgid>`), copies the
+  audio under that ID, and copies only an allowlist of sidecar fields
+  (`KEEP_FIELDS` in `bakeoff/corpus.py`) into the manifest.
+- Tests use invented transcripts and synthetic WAVs only.
+
+## Steps
+
+1. **Copy a spool out of the box** (Frank or the main thread; this harness never
+   touches the Pi's services). The recorder's format is owned by
+   `mcfrs-scanner/docs/adr/0004-per-call-audio-tap.md`, decision 3: per UTC day
+   folder, `<stem>.wav` plus `<stem>.json`, the JSON being the ready marker.
+2. **Select:**
+
+   ```
+   python3 -m bakeoff select /path/to/spool-copy --tg <ID> [--tg <ID>,<ID>] \
+       [--min-s 1] [--max-s 30] [--corpus corpus]
+   ```
+
+   Talkgroup IDs: `mcfrs-scanner/config/mcfrs.tsv`. Takes only WAVs whose JSON
+   exists, checks each WAV against its sidecar (mono, 16-bit, sample count), and
+   filters by talkgroup and by the sidecar's `duration_s`. The source can be the
+   spool root or one day folder. It prints how many clips it skipped and why.
+   `manifest.json` is **replaced** on every select (it lists this selection only);
+   clip audio is copied; reference files are created empty and never touched once
+   they exist.
+3. **Type the reference transcripts** by ear into `corpus/refs/<clip>.txt`. Empty
+   files are "not transcribed yet" and are left out of WER.
+4. **Write the engine config.** Start from `bakeoff/engines.example.json` (unverified
+   templates; see "Engine config") and keep the filled-in copy in the corpus
+   directory, since it holds local paths.
+5. **Run** on `apogee-gs` with OP25 running (ADR 0001, Decision 3):
+
+   ```
+   python3 -m bakeoff run --config corpus/engines.json [--engine NAME] [--corpus corpus]
+   ```
+
+   Exits 1 if any engine transcribed no clip at all (for example a wrong path), 2 on
+   a config or corpus error.
+6. **Match** every transcript (ADR 0005): for each `refs/<clip>.txt` and each
+   `runs/<engine>/<clip>.txt`, the matching step writes `<clip>.fields.json` beside
+   it ("Matched fields"). The harness does not call the matching step.
+7. **Report:**
+
+   ```
+   python3 -m bakeoff report [--corpus corpus]
+   ```
+
+   writes `corpus/report.md`.
+
+## Corpus layout
+
+```
+corpus/
+  manifest.json                  clips selected, without radio IDs
+  clips/<clip>.wav               audio, copied unchanged
+  refs/<clip>.txt                reference transcript (typed by Frank)
+  refs/<clip>.fields.json        matched fields of the reference (matching step)
+  runs/<engine>/results.json     per clip: status, exit code, wall_s, peak_rss_bytes, error
+  runs/<engine>/<clip>.txt       transcript (only when the clip's status is ok)
+  runs/<engine>/<clip>.fields.json   matched fields of that transcript (matching step)
+  runs/<engine>/out/             the engine's own files, stdout and stderr per clip
+  report.md
+```
+
+A re-run of an engine deletes each clip's old transcript and `.fields.json` before
+running it, so stale fields are never scored against a new transcript.
+
+## Engine config
+
+```json
+{"engines": [
+  {"name": "whisper-base.en",
+   "command": ["/path/to/binary", "--flag", "{wav}"],
+   "transcript": "stdout",
+   "timeout_s": 600,
+   "verified": false,
+   "notes": "free text"}
+]}
+```
+
+- `name`: letters, digits, `.`, `_`, `-`; it names `runs/<name>/`.
+- `command`: argv list, run without a shell. Placeholders (the list is `PLACEHOLDERS`
+  in `bakeoff/engines.py`): `{wav}` the clip's audio, absolute path; `{out}` an output
+  path stem for this clip under `runs/<name>/out/`; `{out_dir}` that directory;
+  `{clip}` the clip ID. Any other `{lowercase}` is a config error; other braces are
+  left alone. For environment variables or a pipeline, put them in a wrapper script.
+- `transcript`: `"stdout"` (default), or a path template such as `"{out}.txt"` for an
+  engine that writes a file. The file is deleted before each clip runs; if the engine
+  exits 0 without writing it, the clip is `failed`.
+- `timeout_s`: default `DEFAULT_TIMEOUT_S` in `bakeoff/engines.py`. On timeout the
+  engine's whole process group is killed and the run goes on.
+- `verified`, `notes`: documentation only. Unknown keys are errors.
+- **Input sample rate:** clips keep the recorder's rate (manifest field `rate`).
+  Check what each engine accepts; if one needs another rate, resample in a wrapper
+  script (its time then counts in the wall time, as it would in production).
+
+## Measurement
+
+Each clip is one child process in its own session. Wall time runs from just before
+the spawn to the moment `os.wait4` reaps the child; peak RSS is that child's
+`ru_maxrss` from the same call (Linux reports KiB, macOS bytes; both are converted
+to bytes). `ru_maxrss` is the largest single process (the child or a descendant it
+waited for), not the sum of a process tree. Clip statuses: `ok`, `failed` (non-zero
+exit, killed, or no transcript file), `timeout`, `error` (could not start, or the
+clip audio is missing).
+
+## Scoring
+
+**Fields** (what decides, ADR 0001 Decision 3): the fields matched from the
+reference transcript are the truth.
+
+- Call type, address: `correct` (same matched value, compared case-insensitively),
+  `wrong` (a different matched value, or a value where the reference has none),
+  `missing` (the reference has a matched value, the engine none). Left out of
+  accuracy: `n/a` (neither side has the field) and `unscored` (matching failed on
+  the reference itself, a matching problem counted separately in the report).
+  Accuracy = correct / (correct + wrong + missing).
+- Units: set overlap of matched values. Recall = tp / (tp + fn), precision =
+  tp / (tp + fp), summed over the corpus; exact set = clips whose unit sets are
+  equal, out of clips with a unit on either side.
+- A clip that failed, timed out or was not run has no transcript and no fields:
+  every reference field counts as missing.
+
+**WER**: Levenshtein over normalised tokens (ties prefer substitution); corpus WER =
+total edits / total reference words over clips with a non-empty reference. Failed,
+timed-out and not-run clips count as empty transcripts.
+
+**Timing**: over `ok` clips only: median and p90 (inclusive interpolation) of wall
+time per clip; RTF = total wall time / total audio duration; peak RSS = the largest
+per-clip peak.
+
+### Matched fields
+
+The shape the matching step writes (`bakeoff/fields.py` is the authority; extra keys
+are ignored):
+
+```json
+{"units":     [{"matched": true, "value": "<unit as in the closed list>"},
+               {"matched": false, "value": null}],
+ "call_type": {"matched": true, "value": "<call type as in the closed list>"},
+ "address":   null}
+```
+
+`null` means the transcript does not contain the field; `{"matched": false}` means
+it does, but matching could not snap it to the closed list. A matched field must have
+a non-empty string value. For the address, the value should be the address point it
+geocoded to (ADR 0001: it passes when it geocodes to the right point).
+
+### Normalisation
+
+Applied to both sides before WER, so every rule is symmetric. The word lists are in
+`bakeoff/wer.py`.
+
+1. Unicode NFKC and case folding.
+2. Apostrophes removed (`don't` → `dont`); thousands separators removed (`1,234` →
+   `1234`).
+3. Every other non-alphanumeric character becomes a space (hyphens, periods, commas).
+4. Letters and digits split (`E708` → `e 708`, `21st` → `21 st`).
+5. Fillers dropped (`uh`, `um`, ...).
+6. Numbers: a run of number words and numerals becomes one digit string.
+   - Digit words and `oh`/`o` (zero, but only next to another number) concatenate:
+     `seven oh eight` → `708`.
+   - Each group is one number: `twelve thirty four` → `12` `34` → `1234`;
+     `twenty oh four` → `2004`; tens take a following unit (`seventy five` → `75`).
+   - `hundred` and `thousand` compose: `seven hundred eight` → `708`,
+     `two thousand four hundred` → `2400`.
+   - Adjacent numerals join too (`7 0 8` → `708`), so `708, 712` and
+     `seven oh eight seven twelve` both become `708712`. A wrong digit makes the
+     whole run one substitution.
+   - Ordinals become digits and suffix: `twenty first`, `21st` → `21st`.
+7. Street types expanded: `st` → `street`, `rd` → `road`, `ave` → `avenue`, ...
+
+Known quirks, all symmetric: `seven hundred oh eight` → `70008`; `one second` →
+`12th`.
+
+## Tests
+
+```
+python3 -m unittest discover -s bakeoff/tests -t .
+```
