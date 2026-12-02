@@ -1,0 +1,325 @@
+"""Matching (ADR 0005): Haiku extracts the fields, code checks every one, nothing is guessed.
+
+Every transcript and address here is invented; none is a real call. Dispatch is read in a
+fixed order (units, call type, address, cross street), and speech-to-text garbles numbers
+and street names, so the fixtures do too ("seven oh ate", "example rode").
+"""
+
+import base64
+import socket
+from pathlib import Path
+
+import httpx2
+import pytest
+from conftest import FAKE_KEY, MODEL, USAGE, FakeAPI, api_error, fields, message
+from mcfrs_api.parsers.call_type import CALL_TYPE_RULES, classify_call_type
+from mcfrs_api.parsers.unit import DEFAULT_NOMENCLATURE
+
+from mcfrs_transcribe.match import (
+    SCHEMA,
+    SYSTEM_PROMPT,
+    AddressField,
+    Check,
+    Outcome,
+    TalkgroupField,
+    Transcript,
+    Usage,
+    match_transcript,
+)
+
+# The table as `read_talkgroups` returns it (tested in test_talkgroups.py). Invented IDs.
+TALKGROUPS = {61001: "TEST 7A1 Ops 1", 61005: "TEST 7A2 Disp", 61055: "TEST 7A12 Secure [ENC]"}
+DISPATCH_TG = 61005
+UNKNOWN_TG = 61999
+
+TEXT = ("Engine seven fourteen, truck seven oh ate, house fire, twelve oh four example rode, "
+        "cross street sample lane.")
+REPLY = fields(
+    units=[("Engine seven fourteen", "E714"), ("truck seven oh ate", "T708")],
+    call_type=("house fire", "HOUSE FIRE"),
+    address=("twelve oh four example rode", "1204 Example Road"),
+)
+
+
+def run(reply, text=TEXT, tgid=DISPATCH_TG, **record):
+    api = FakeAPI(reply)
+    result = match_transcript(Transcript(text=text, tgid=tgid, **record), client=api.client,
+                              talkgroups=TALKGROUPS, model=MODEL)
+    return result, api
+
+
+# --- all fields valid ----------------------------------------------------------------------
+
+def test_valid_fields_are_matched_against_the_closed_lists():
+    result, _ = run(message(REPLY))
+
+    assert result.outcome == Outcome.OK
+    assert result.model == MODEL
+    assert result.talkgroup == TalkgroupField(DISPATCH_TG, "TEST 7A2 Disp", Check.MATCHED)
+    assert [(u.said, u.designator, u.check) for u in result.units] == [
+        ("Engine seven fourteen", "E714", Check.MATCHED),
+        ("truck seven oh ate", "T708", Check.MATCHED),
+    ]
+    assert (result.units[1].parsed.type, result.units[1].parsed.station) == ("Truck", 8)
+    assert result.call_type.check == Check.MATCHED
+    assert (result.call_type.said, result.call_type.info.label) == ("house fire", "Structure Fire")
+
+
+def test_the_address_is_reported_unchecked_never_as_matched():
+    # Geocoding to county address points is a later step; until then nothing vouches for it.
+    result, _ = run(message(REPLY))
+
+    assert result.address == AddressField("twelve oh four example rode", "1204 Example Road", Check.UNCHECKED)
+
+
+def test_token_usage_is_returned_with_the_result():
+    result, _ = run(message(REPLY))
+
+    assert result.usage == Usage(**USAGE)
+
+
+def test_fields_the_transcript_does_not_contain_are_absent_not_unmatched():
+    result, _ = run(message(fields()), text="Engine seven fourteen, disregard.")
+
+    assert result.outcome == Outcome.OK
+    assert (result.units, result.call_type, result.address) == ((), None, None)
+
+
+# --- code checks every field and never guesses ----------------------------------------------
+
+def test_a_unit_of_unknown_type_is_kept_as_said_and_marked_unmatched():
+    reply = fields(units=[("Engine seven fourteen", "E714"), ("squirt seven oh two", "SQ702")],
+                   call_type=("house fire", "HOUSE FIRE"))
+
+    result, _ = run(message(reply))
+
+    unknown = result.units[1]
+    assert (unknown.said, unknown.designator, unknown.check) == ("squirt seven oh two", "SQ702", Check.UNMATCHED)
+    assert unknown.parsed.known is False
+    assert result.units[0].check == Check.MATCHED
+
+
+def test_a_unit_without_a_number_is_unmatched():
+    result, _ = run(message(fields(units=[("engine", "E"), ("truck", "TRUCK")])))
+
+    assert [u.check for u in result.units] == [Check.UNMATCHED, Check.UNMATCHED]
+    assert [u.designator for u in result.units] == ["E", "TRUCK"]
+
+
+def test_a_spelled_out_unit_type_is_not_read_as_a_prefix():
+    # "TRUCK708" is not T708: the parser finds no "TRUCK" prefix, and nothing guesses one.
+    result, _ = run(message(fields(units=[("truck seven oh ate", "TRUCK708")])))
+
+    assert result.units[0].check == Check.UNMATCHED
+
+
+def test_a_known_unit_type_matches_even_when_no_home_station_follows_from_the_number():
+    # Duty Chief 700 is county-wide: the parser gives it no station, but the type is known.
+    result, _ = run(message(fields(units=[("duty chief seven hundred", "DC700")])))
+
+    assert result.units[0].check == Check.MATCHED
+    assert result.units[0].parsed.station is None
+
+
+def test_a_call_type_no_rule_recognises_is_kept_as_said_and_marked_unmatched():
+    result, _ = run(message(fields(call_type=("unknown problem", "UNKNOWN PROBLEM"))))
+
+    assert result.call_type.check == Check.UNMATCHED
+    assert (result.call_type.said, result.call_type.normalized) == ("unknown problem", "UNKNOWN PROBLEM")
+    assert result.call_type.info is None
+
+
+def test_a_call_type_matched_by_a_rule_counts_even_in_the_catch_all_category():
+    # "APPLIANCE FIRE" falls in category OTHER, as unrecognised text does, but a rule matched it.
+    result, _ = run(message(fields(call_type=("appliance fire", "APPLIANCE FIRE"))))
+
+    assert result.call_type.check == Check.MATCHED
+    assert result.call_type.info.label == "Fire"
+
+
+def test_no_call_type_rule_produces_what_the_fallback_produces():
+    # Matching decides "no rule matched" by comparing against the classifier with no rules.
+    # That only works while no rule returns the fallback's category, severity and major flag.
+    fallback = classify_call_type("anything", rules=())
+    for rule in CALL_TYPE_RULES:
+        assert (rule.category, rule.severity, rule.major) != (fallback.category, fallback.severity, fallback.major)
+
+
+def test_a_talkgroup_not_in_the_table_is_unmatched_and_its_name_is_not_invented():
+    result, api = run(message(REPLY), tgid=UNKNOWN_TG)
+
+    assert result.outcome == Outcome.OK
+    assert result.talkgroup == TalkgroupField(UNKNOWN_TG, None, Check.UNMATCHED)
+    assert api.body()["messages"] == [{"role": "user", "content": f"<transcript>\n{TEXT}\n</transcript>"}]
+
+
+# --- the request ------------------------------------------------------------------------------
+
+def test_the_request_asks_the_configured_model_for_structured_output_at_low_effort():
+    _, api = run(message(REPLY))
+
+    body = api.body()
+    assert set(body) == {"model", "max_tokens", "system", "messages", "output_config"}
+    assert body["model"] == MODEL
+    assert body["output_config"] == {"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}}
+    assert body["messages"] == [
+        {"role": "user", "content": f"Talkgroup: TEST 7A2 Disp\n<transcript>\n{TEXT}\n</transcript>"}
+    ]
+
+
+def test_the_reference_lists_come_from_mcfrs_api_and_sit_in_a_cached_system_prompt():
+    _, api = run(message(REPLY))
+
+    system = api.body()["system"]
+    assert system == [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}]
+    for unit_type in DEFAULT_NOMENCLATURE:
+        assert f"{unit_type.prefix}: {unit_type.type}\n" in SYSTEM_PROMPT
+    for rule in CALL_TYPE_RULES:
+        assert f"{rule.label}: {rule.pattern.pattern}\n" in SYSTEM_PROMPT
+
+
+def test_the_system_prompt_is_byte_identical_across_transcripts_so_the_cache_can_hit():
+    _, first = run(message(REPLY), text="Engine seven fourteen, house fire.")
+    _, second = run(message(REPLY), text="Medic seven oh two, chest pain.", tgid=UNKNOWN_TG)
+
+    assert first.requests[0].content != second.requests[0].content
+    assert first.body()["system"] == second.body()["system"]
+    assert first.body()["output_config"] == second.body()["output_config"]
+
+
+def test_the_client_never_asks_for_brotli():
+    # papercuts 2026-11-18 (ids-logger): Debian's python3-brotli breaks br-compressed replies.
+    # httpx2 offers br only when a brotli package is importable, which it is not in this venv,
+    # so the wire check alone could not fail here; the configured header is checked as well.
+    _, api = run(message(REPLY))
+
+    assert api.client.default_headers["Accept-Encoding"] == "gzip, deflate"
+    assert api.requests[0].headers["accept-encoding"] == "gzip, deflate"
+
+
+# --- what leaves the machine (ADR 0005 decision 3) ----------------------------------------------
+
+def test_only_the_transcript_text_and_talkgroup_name_leave_the_machine():
+    audio = b"RIFF\x24\x08\x00\x00WAVEfmt " + bytes(range(256)) * 8
+    path = Path("/var/spool/mcfrs-calltap/2026-12-02/20261202T101500Z_61005_4718263.wav")
+
+    result, api = run(message(REPLY), radio_id=4718263, audio_path=path, audio=audio)
+
+    assert result.outcome == Outcome.OK
+    [request] = api.requests
+    sent = request.content
+    wire = sent.decode() + str(request.url) + "".join(f"{k}: {v}\n" for k, v in request.headers.items())
+    for secret in ("4718263", str(path), path.name, path.stem, str(DISPATCH_TG),
+                   base64.b64encode(audio).decode(), base64.urlsafe_b64encode(audio).decode(), audio.hex()):
+        assert secret not in wire, secret
+    assert audio[12:] not in sent and b"WAVEfmt" not in sent
+    # The whole outgoing payload is accounted for: the fixed system prompt and schema, and one
+    # user message of exactly the transcript text and the talkgroup name.
+    body = api.body()
+    assert body["system"][0]["text"] == SYSTEM_PROMPT
+    assert body["messages"] == [
+        {"role": "user", "content": f"Talkgroup: TEST 7A2 Disp\n<transcript>\n{TEXT}\n</transcript>"}
+    ]
+
+
+# --- API failures (ADR 0005 decision 5) -----------------------------------------------------------
+
+RETRY_LATER = {
+    "unreachable": httpx2.ConnectError("connection refused"),
+    "timed out": httpx2.ReadTimeout("read timed out"),
+    "rate limited": api_error(429, "rate_limit_error"),
+    "spend cap reached": api_error(429, "rate_limit_error", "enforced_spend_limit_reached"),
+    "overloaded": api_error(529, "overloaded_error"),
+    "server error": api_error(500, "api_error"),
+    "unavailable": api_error(503, "api_error"),
+    "out of credit": api_error(402, "billing_error"),
+    # The SDK's own retry policy treats these as transient too.
+    "request timeout": api_error(408, "timeout_error"),
+    "conflict": api_error(409, "conflict_error"),
+}
+
+MUST_SURFACE = {
+    "bad key": (api_error(401, "authentication_error"), Outcome.AUTH_FAILED),
+    "no permission": (api_error(403, "permission_error"), Outcome.AUTH_FAILED),
+    "bad request": (api_error(400, "invalid_request_error"), Outcome.REJECTED),
+    "unknown model": (api_error(404, "not_found_error"), Outcome.REJECTED),
+    "too large": (api_error(413, "request_too_large"), Outcome.REJECTED),
+}
+
+
+def assert_no_fields(result):
+    assert (result.units, result.call_type, result.address) == ((), None, None)
+    # The talkgroup check is code only, so it is reported whatever the API did.
+    assert result.talkgroup == TalkgroupField(DISPATCH_TG, "TEST 7A2 Disp", Check.MATCHED)
+
+
+@pytest.mark.parametrize("reply", RETRY_LATER.values(), ids=RETRY_LATER.keys())
+def test_transient_api_trouble_means_retry_later_with_no_fallback_matching(reply):
+    result, _ = run(reply)
+
+    assert result.outcome == Outcome.RETRY_LATER
+    assert_no_fields(result)
+    assert result.usage == Usage()
+    assert result.error and FAKE_KEY not in result.error
+
+
+@pytest.mark.parametrize(("reply", "outcome"), MUST_SURFACE.values(), ids=MUST_SURFACE.keys())
+def test_key_and_request_errors_are_distinct_failures_the_caller_must_surface(reply, outcome):
+    result, _ = run(reply)
+
+    assert result.outcome == outcome
+    assert_no_fields(result)
+    assert result.error and FAKE_KEY not in result.error
+
+
+# --- malformed or refused model output ------------------------------------------------------------
+
+BAD_REPLIES = {
+    "not json": message(text="Units: E714. Call type: house fire."),
+    "json of the wrong shape": message({"units": "E714", "call_type": "HOUSE FIRE", "address": ""}),
+    "a field missing": message({k: v for k, v in REPLY.items() if k != "address"}),
+    "a unit without a designator": message({**REPLY, "units": [{"said": "Engine seven fourteen"}]}),
+    "a json array": message(text="[]"),
+    "no text block": message(blocks=[{"type": "thinking", "thinking": "", "signature": "sig-test"}]),
+    "cut off at max_tokens": message(text='{"units": [{"said": "Engine seven', stop_reason="max_tokens"),
+}
+
+
+@pytest.mark.parametrize("reply", BAD_REPLIES.values(), ids=BAD_REPLIES.keys())
+def test_a_reply_that_is_not_the_expected_json_is_a_bad_reply_not_a_crash(reply):
+    result, _ = run(reply)
+
+    assert result.outcome == Outcome.BAD_REPLY
+    assert_no_fields(result)
+    assert result.error
+    assert result.usage == Usage(**USAGE)          # the tokens were spent all the same
+
+
+def test_a_reply_cut_off_at_max_tokens_says_so_even_when_the_text_parses():
+    # The error names the cause, so a cap that is too low shows up as such in the logs.
+    result, _ = run(message(REPLY, stop_reason="max_tokens"))
+
+    assert result.outcome == Outcome.BAD_REPLY
+    assert_no_fields(result)
+    assert "max_tokens" in result.error
+
+
+def test_a_refusal_is_reported_as_refused_with_no_fields():
+    refusal = message(text="", stop_reason="refusal",
+                      stop_details={"type": "refusal", "category": "general_harms", "explanation": "test"})
+
+    result, _ = run(refusal)
+
+    assert result.outcome == Outcome.REFUSED
+    assert_no_fields(result)
+    assert result.usage == Usage(**USAGE)
+
+
+# --- the test harness itself ----------------------------------------------------------------------
+
+def test_the_network_guard_refuses_real_connections():
+    # Could the suite have reached the API by accident? Not while this guard holds.
+    with pytest.raises(RuntimeError, match="network access is disabled"):
+        socket.create_connection(("api.anthropic.com", 443))
+    with pytest.raises(RuntimeError, match="network access is disabled"):
+        socket.getaddrinfo("api.anthropic.com", 443)

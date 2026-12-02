@@ -1,0 +1,7 @@
+# Invented talkgroups in the format of mcfrs-scanner/config/mcfrs.tsv: tgid<TAB>tag.
+# Not real IDs. [ENC] marks an encrypted talkgroup, as in the real file.
+61001	TEST 7A1 Ops 1
+
+61005	TEST 7A2 Disp
+61055	TEST 7A12 Secure [ENC]
+61100	TEST Station 1	2
