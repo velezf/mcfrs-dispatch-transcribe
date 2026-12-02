@@ -32,8 +32,11 @@ def build(corpus_dir):
     """Everything the report shows, as a dict (see render())."""
     corpus_dir = pathlib.Path(corpus_dir)
     clips = corpus.load_manifest(corpus_dir)
-    refs, ref_fields = {}, {}
+    refs, ref_fields, drafted_by = {}, {}, {}
     for c in clips:
+        record = corpus.draft_record(corpus_dir, c["id"])
+        if record and record["engine"]:
+            drafted_by[c["id"]] = record["engine"]
         text = (_read_text(corpus_dir / "refs" / (c["id"] + ".txt")) or "").strip()
         if text:
             refs[c["id"]] = text
@@ -49,16 +52,17 @@ def build(corpus_dir):
         "references_filled": len(refs),
         "reference_fields": len(ref_fields),
         "reference_unmatched": unmatched,
+        "drafts": {e: sum(1 for d in drafted_by.values() if d == e) for e in sorted(set(drafted_by.values()))},
         "engines": [],
     }
     runs = corpus_dir / "runs"
     names = sorted(p.parent.name for p in runs.glob("*/results.json")) if runs.is_dir() else []
     for name in names:
-        rep["engines"].append(_engine(corpus_dir, name, clips, refs, ref_fields))
+        rep["engines"].append(_engine(corpus_dir, name, clips, refs, ref_fields, drafted_by))
     return rep
 
 
-def _engine(corpus_dir, name, clips, refs, ref_fields):
+def _engine(corpus_dir, name, clips, refs, ref_fields, drafted_by):
     run_dir = corpus_dir / "runs" / name
     results = json.loads((run_dir / "results.json").read_text())
     by_id = {r["id"]: r for r in results.get("clips", [])}
@@ -70,8 +74,9 @@ def _engine(corpus_dir, name, clips, refs, ref_fields):
         r = by_id.get(cid)
         status = r["status"] if r else NOT_RUN
         counts[status] = counts.get(status, 0) + 1
+        own = drafted_by.get(cid) == name       # its draft shaped the reference: not scored here
         row = {"id": cid, "duration_s": dur, "status": status, "wall_s": None, "rtf": None,
-               "wer": None, "units": None, "call_type": None, "address": None}
+               "wer": None, "units": None, "call_type": None, "address": None, "own_draft": own}
         if status == "ok":
             row["wall_s"] = r["wall_s"]
             row["rtf"] = r["wall_s"] / dur if dur else None
@@ -81,14 +86,14 @@ def _engine(corpus_dir, name, clips, refs, ref_fields):
                 peak = max(peak or 0, r["peak_rss_bytes"])
         # A clip that failed, timed out or never ran has no transcript: it scores as empty.
         hyp = (_read_text(run_dir / (cid + ".txt")) or "") if status == "ok" else ""
-        if cid in refs:
+        if cid in refs and not own:
             e = wer.score_text(refs[cid], hyp)
             edits.append(e)
             row["wer"] = e.wer
         hyp_fields = fields.load_fields(run_dir / (cid + ".fields.json")) if status == "ok" else None
         if hyp_fields is not None:
             field_files += 1
-        if cid in ref_fields:
+        if cid in ref_fields and not own:
             s = fields.score_clip(ref_fields[cid], hyp_fields)
             scores.append(s)
             row["units"] = "%d/%d/%d" % (s.units_tp, s.units_fn, s.units_fp)
@@ -100,6 +105,7 @@ def _engine(corpus_dir, name, clips, refs, ref_fields):
         **counts,
         "wer": wer.corpus_wer(edits),
         "wer_clips": len(edits),
+        "own_drafts": sum(1 for d in drafted_by.values() if d == name),
         "field_files": field_files,
         "fields": fields.aggregate(scores) if field_files and scores else None,
         "wall_median_s": statistics.median(ok_walls) if ok_walls else None,
@@ -157,6 +163,11 @@ def render(rep):
          "count as empty transcripts."),
         "",
     ]
+    if rep["drafts"]:
+        per = ", ".join("%s %d" % kv for kv in rep["drafts"].items())
+        lines += [("References corrected from an engine's draft: %d (%s). Each engine is not scored "
+                   "on the clips whose reference it drafted, since a correction leans toward the "
+                   "draft's wording." % (sum(rep["drafts"].values()), per)), ""]
     if not rep["engines"]:
         lines += ["No engine runs found under runs/.", ""]
         return "\n".join(lines)
@@ -199,15 +210,17 @@ def render(rep):
         lines += [
             "## %s" % e["name"],
             "",
-            "Measured on %s %s. Matched-fields files: %d. WER over %d clips with a reference."
-            % (p.get("system", "?"), p.get("machine", "?"), e["field_files"], e["wer_clips"]),
+            "Measured on %s %s. Matched-fields files: %d. WER over %d clips with a reference%s."
+            % (p.get("system", "?"), p.get("machine", "?"), e["field_files"], e["wer_clips"],
+               " (its %d own drafts left out)" % e["own_drafts"] if e["own_drafts"] else ""),
             "",
             _row(CLIP_HEADER),
             _row(["---"] * len(CLIP_HEADER)),
         ]
         for r in e["per_clip"]:
             lines.append(_row([r["id"], "%.2f" % r["duration_s"], r["status"], _num(r["wall_s"]),
-                               _num(r["rtf"]), _pct(r["wer"]), r["units"] or DASH,
+                               _num(r["rtf"]), "own draft" if r["own_draft"] else _pct(r["wer"]),
+                               r["units"] or DASH,
                                r["call_type"] or DASH, r["address"] or DASH]))
         lines.append("")
     return "\n".join(lines)

@@ -212,6 +212,41 @@ def select(src, corpus_dir, talkgroups, min_s=None, max_s=None):
     return result
 
 
+# ------------------------------------------------------------ draft records ----
+
+DRAFT_SUFFIX = ".draft.json"     # refs/<clip>.draft.json, written by the reference page
+
+
+def draft_record(corpus_dir, clip_id):
+    """Which engine's transcript the reference page offered as this reference's draft.
+
+    {"engine": name}, {"engine": None} when it offered none (typed from scratch), or None
+    when the page never saved this reference. A correction leans toward the draft's
+    wording, so the report does not score an engine on references it drafted.
+    """
+    path = pathlib.Path(corpus_dir) / "refs" / (clip_id + DRAFT_SUFFIX)
+    try:
+        record = json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+    except ValueError as e:
+        raise SelectionError("draft record %s is not valid JSON: %s" % (path, e)) from None
+    if not (isinstance(record, dict) and "engine" in record
+            and (record["engine"] is None or isinstance(record["engine"], str))):
+        raise SelectionError('draft record %s is not {"engine": name or null}' % path)
+    return {"engine": record["engine"]}
+
+
+def write_draft_record(corpus_dir, clip_id, engine):
+    """Write refs/<clip>.draft.json atomically, 0640 (a stricter umask still wins)."""
+    path = pathlib.Path(corpus_dir) / "refs" / (clip_id + DRAFT_SUFFIX)
+    tmp = path.with_name("." + path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640)
+    with os.fdopen(fd, "w") as f:
+        f.write(json.dumps({"engine": engine}) + "\n")
+    os.replace(tmp, path)
+
+
 def load_manifest(corpus_dir):
     """The manifest's clip entries, in order."""
     path = pathlib.Path(corpus_dir) / MANIFEST

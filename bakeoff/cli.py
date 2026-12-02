@@ -3,7 +3,7 @@ import argparse
 import os
 import sys
 
-from bakeoff import corpus, engines, fields, report
+from bakeoff import corpus, engines, fields, refs_page, report
 
 DEFAULT_CORPUS = "corpus"     # gitignored in this repo
 
@@ -39,6 +39,11 @@ def parse_args(argv):
     r.add_argument("--config", required=True, help="engine config JSON (see bakeoff/engines.example.json)")
     r.add_argument("--engine", action="append", help="run only this engine (repeatable)")
     r.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
+
+    t = sub.add_parser("refs", help="serve a page on loopback to play each clip and type its reference")
+    t.add_argument("--port", type=int, default=refs_page.DEFAULT_PORT,
+                   help="port on 127.0.0.1 (default: %(default)s; ~/code/CLAUDE.md lists the box's ports)")
+    t.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
 
     p = sub.add_parser("report", help="score every run and write report.md into the corpus")
     p.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
@@ -81,6 +86,24 @@ def cmd_run(a):
     return rc
 
 
+def cmd_refs(a):
+    corpus.check_private(a.corpus)
+    try:
+        server = refs_page.make_server(a.corpus, a.port)
+    except OSError as e:
+        return _err("cannot listen on 127.0.0.1:%d: %s" % (a.port, e))
+    port = server.server_address[1]
+    print("reference page: http://127.0.0.1:%d/ (loopback only; from another machine: "
+          "ssh -N -L %d:127.0.0.1:%d <this host>). Ctrl-C stops." % (port, port, port), flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
 def cmd_report(a):
     corpus.check_private(a.corpus)
     print("wrote %s" % report.write(a.corpus))
@@ -93,7 +116,7 @@ def main(argv=None):
     # 0640, like the recorder's spool (mcfrs-scanner ADR 0004 decision 5).
     old_umask = os.umask(0o027)
     try:
-        return {"select": cmd_select, "run": cmd_run, "report": cmd_report}[a.cmd](a)
+        return {"select": cmd_select, "run": cmd_run, "refs": cmd_refs, "report": cmd_report}[a.cmd](a)
     except (corpus.SelectionError, corpus.PrivacyError, engines.ConfigError, fields.FieldsError) as e:
         return _err(str(e))
     finally:

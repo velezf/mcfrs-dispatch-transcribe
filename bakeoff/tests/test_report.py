@@ -161,3 +161,43 @@ class Edges(CorpusCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OwnDrafts(CorpusCase):
+    """A reference corrected from an engine's draft leans toward that engine: it is not scored there."""
+
+    def setUp(self):
+        super().setUp()
+        self.ref("c1", "medic seven oh eight respond", doc([m("M708")]))
+        self.ref("c2", "engine seven oh eight respond", doc([m("E708")]))
+        self.ref("c3", "")
+        for name in ("alpha", "beta"):
+            self.engine(name, [("c1", "ok", 1.0, MB), ("c2", "ok", 1.0, MB), ("c3", "ok", 1.0, MB)],
+                        {"c1": "medic 708 respond", "c2": "engine 709 respond"},
+                        {"c1": doc([m("M708")]), "c2": doc([m("E709")])})
+        (self.corpus / "refs" / "c1.draft.json").write_text('{"engine": "alpha"}')
+        (self.corpus / "refs" / "c2.draft.json").write_text('{"engine": null}')
+        self.rep = report.build(self.corpus)
+        self.by_name = {e["name"]: e for e in self.rep["engines"]}
+
+    def test_an_engine_is_not_scored_on_the_clips_it_drafted(self):
+        alpha, beta = self.by_name["alpha"], self.by_name["beta"]
+        self.assertEqual((alpha["wer_clips"], beta["wer_clips"]), (1, 2))
+        self.assertEqual(alpha["fields"]["units"]["tp"], 0)          # only c2, where it misheard
+        self.assertEqual(beta["fields"]["units"]["tp"], 1)
+        self.assertEqual(alpha["own_drafts"], 1)
+        c1 = alpha["per_clip"][0]
+        self.assertTrue(c1["own_draft"])
+        self.assertIsNone(c1["wer"])
+
+    def test_the_report_counts_drafts_per_engine_and_says_what_was_left_out(self):
+        self.assertEqual(self.rep["drafts"], {"alpha": 1})
+        text = report.render(self.rep)
+        self.assertIn("not scored on the clips whose reference it drafted", text)
+        self.assertIn("own draft", text)
+
+    def test_a_bad_draft_record_is_an_error_not_a_silent_score(self):
+        (self.corpus / "refs" / "c2.draft.json").write_text("{not json")
+        from bakeoff import corpus
+        with self.assertRaises(corpus.SelectionError):
+            report.build(self.corpus)
