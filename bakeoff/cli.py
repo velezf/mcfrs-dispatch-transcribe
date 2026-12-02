@@ -1,5 +1,6 @@
 """python3 -m bakeoff {select,run,report}: the ADR 0001 bake-off. Usage: bakeoff/README.md."""
 import argparse
+import os
 import sys
 
 from bakeoff import corpus, engines, fields, report
@@ -88,7 +89,12 @@ def cmd_report(a):
 
 def main(argv=None):
     a = parse_args(sys.argv[1:] if argv is None else argv)
+    # Everything a command creates holds or derives from real calls: folders 0750, files
+    # 0640, like the recorder's spool (mcfrs-scanner ADR 0004 decision 5).
+    old_umask = os.umask(0o027)
     try:
         return {"select": cmd_select, "run": cmd_run, "report": cmd_report}[a.cmd](a)
     except (corpus.SelectionError, corpus.PrivacyError, engines.ConfigError, fields.FieldsError) as e:
         return _err(str(e))
+    finally:
+        os.umask(old_umask)
