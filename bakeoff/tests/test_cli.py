@@ -1,0 +1,175 @@
+"""The CLI end to end: select, run, report. Synthetic spool and a fake engine."""
+import contextlib
+import io
+import json
+import pathlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+from bakeoff import cli
+from bakeoff.tests import helpers
+from bakeoff.tests.helpers import RADIO_ID, RADIO_ID_2, add_transmission, utc
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+DISPATCH = 4005
+
+
+def main(*argv):
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = cli.main(list(argv))
+    return rc, out.getvalue(), err.getvalue()
+
+
+class CliCase(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self._tmp.name)
+        self.spool = self.root / "spool"
+        self.corpus = self.root / "corpus"
+        add_transmission(self.spool, utc(2026, 12, 2, 0, 45, 12), DISPATCH, 2.0)
+        add_transmission(self.spool, utc(2026, 12, 2, 0, 50, 0), DISPATCH, 3.0, srcaddr=RADIO_ID_2)
+        add_transmission(self.spool, utc(2026, 12, 2, 0, 55, 0), 4000, 3.0)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def config(self, body, name="fake"):
+        script = self.root / (name + ".py")
+        script.write_text(textwrap.dedent(body))
+        cfg = self.root / (name + ".json")
+        cfg.write_text(json.dumps({"engines": [
+            {"name": name, "command": [sys.executable, str(script), "{wav}"], "timeout_s": 20}]}))
+        return cfg
+
+
+class Select(CliCase):
+    def test_select_prints_counts_and_writes_the_manifest(self):
+        rc, out, _ = main("select", str(self.spool), "--corpus", str(self.corpus),
+                          "--tg", str(DISPATCH), "--min-s", "1", "--max-s", "10")
+        self.assertEqual(rc, 0)
+        self.assertIn("selected 2 clips", out)
+        self.assertIn("talkgroup 1", out)
+        self.assertNotIn(str(RADIO_ID), out)
+        self.assertEqual(len(json.loads((self.corpus / "manifest.json").read_text())["clips"]), 2)
+
+    def test_comma_separated_talkgroups(self):
+        rc, out, _ = main("select", str(self.spool), "--corpus", str(self.corpus), "--tg", "4005,4000")
+        self.assertEqual(rc, 0)
+        self.assertIn("selected 3 clips", out)
+
+    def test_talkgroups_are_required(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as cm:
+                cli.main(["select", str(self.spool), "--corpus", str(self.corpus)])
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_bad_source_exits_2(self):
+        rc, _, err = main("select", str(self.root / "nope"), "--corpus", str(self.corpus), "--tg", "4005")
+        self.assertEqual(rc, 2)
+        self.assertIn("not found", err)
+
+
+class Run(CliCase):
+    def setUp(self):
+        super().setUp()
+        main("select", str(self.spool), "--corpus", str(self.corpus), "--tg", str(DISPATCH))
+
+    def test_run_records_every_clip(self):
+        cfg = self.config("print('engine seven oh eight')\n")
+        rc, out, _ = main("run", "--config", str(cfg), "--corpus", str(self.corpus))
+        self.assertEqual(rc, 0)
+        self.assertIn("fake: ok 2 of 2", out)
+        res = json.loads((self.corpus / "runs" / "fake" / "results.json").read_text())
+        self.assertEqual([c["status"] for c in res["clips"]], ["ok", "ok"])
+
+    def test_engine_with_no_ok_clip_exits_1(self):
+        cfg = self.config("import sys\nsys.exit(4)\n")
+        rc, out, _ = main("run", "--config", str(cfg), "--corpus", str(self.corpus))
+        self.assertEqual(rc, 1)
+        self.assertIn("fake: ok 0 of 2", out)
+
+    def test_unknown_engine_name_exits_2(self):
+        cfg = self.config("print('x')\n")
+        rc, _, err = main("run", "--config", str(cfg), "--corpus", str(self.corpus), "--engine", "other")
+        self.assertEqual(rc, 2)
+        self.assertIn("other", err)
+
+    def test_bad_config_exits_2(self):
+        bad = self.root / "bad.json"
+        bad.write_text('{"engines": [{"name": "x", "command": ["x", "{nope}"]}]}')
+        rc, _, err = main("run", "--config", str(bad), "--corpus", str(self.corpus))
+        self.assertEqual(rc, 2)
+        self.assertIn("nope", err)
+
+    def test_run_without_a_manifest_exits_2(self):
+        cfg = self.config("print('x')\n")
+        rc, _, err = main("run", "--config", str(cfg), "--corpus", str(self.root / "empty"))
+        self.assertEqual(rc, 2)
+        self.assertIn("select", err)
+
+
+@unittest.skipUnless(shutil.which("git"), "git not installed")
+class Privacy(CliCase):
+    def test_run_and_report_refuse_a_committable_corpus(self):
+        repo = self.root / "repo"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        tracked = repo / "out"
+        tracked.mkdir()
+        (tracked / "manifest.json").write_text(json.dumps({"format": 1, "clips": []}))
+        cfg = self.config("print('x')\n")
+        for argv in (("run", "--config", str(cfg), "--corpus", str(tracked)),
+                     ("report", "--corpus", str(tracked))):
+            rc, _, err = main(*argv)
+            self.assertEqual(rc, 2, argv)
+            self.assertIn("not gitignored", err)
+        self.assertFalse((tracked / "runs").exists())
+        self.assertFalse((tracked / "report.md").exists())
+
+
+class EndToEnd(CliCase):
+    def test_select_run_match_report_and_no_radio_id_anywhere(self):
+        self.assertEqual(main("select", str(self.spool), "--corpus", str(self.corpus),
+                              "--tg", str(DISPATCH))[0], 0)
+        cfg = self.config("""
+            import sys, wave
+            with wave.open(sys.argv[1]) as w:
+                print("engine seven oh eight" if w.getnframes() < 20000 else "medic seven oh nine")
+        """)
+        self.assertEqual(main("run", "--config", str(cfg), "--corpus", str(self.corpus))[0], 0)
+        clips = [c["id"] for c in json.loads((self.corpus / "manifest.json").read_text())["clips"]]
+        # Frank types the references; the matching step writes fields for every transcript.
+        refs = self.corpus / "refs"
+        (refs / (clips[0] + ".txt")).write_text("Engine 708\n")
+        (refs / (clips[1] + ".txt")).write_text("Medic 708\n")
+        for d, cid, unit in ((refs, clips[0], "E708"), (refs, clips[1], "M708"),
+                             (self.corpus / "runs" / "fake", clips[0], "E708"),
+                             (self.corpus / "runs" / "fake", clips[1], "M709")):
+            (d / (cid + ".fields.json")).write_text(json.dumps(
+                {"units": [{"matched": True, "value": unit}], "call_type": None, "address": None}))
+        rc, out, _ = main("report", "--corpus", str(self.corpus))
+        self.assertEqual(rc, 0)
+        text = (self.corpus / "report.md").read_text()
+        self.assertIn("| fake |", text)
+        self.assertIn("50.0 % (1/2)", text)        # units recall
+        self.assertIn("25.0 %", text)              # WER: 709 for 708, 1 of 4 words
+        self.assertIn(str(self.corpus / "report.md"), out)
+        self.assertEqual(helpers.tree_contains(self.corpus, str(RADIO_ID)), [])
+        self.assertEqual(helpers.tree_contains(self.corpus, str(RADIO_ID_2)), [])
+
+
+class ModuleEntry(unittest.TestCase):
+    def test_python_dash_m_bakeoff(self):
+        p = subprocess.run([sys.executable, "-m", "bakeoff", "--help"], cwd=REPO,
+                           capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        for word in ("select", "run", "report"):
+            self.assertIn(word, p.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
