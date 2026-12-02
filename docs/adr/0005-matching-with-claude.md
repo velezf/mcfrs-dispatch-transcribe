@@ -49,6 +49,34 @@ already expected matching, more than the engine, to decide field accuracy.
    the Pi and are retried; nothing is matched by fallback rules in the
    meantime. Provisional; revisit when the service is written.
 
+## Built (2026-12-02)
+
+`mcfrs_transcribe/match.py`, branch `feat/matching`. Amendments from building it:
+
+- **Decision 1:** the model ID's authority is `MATCH_MODEL`
+  (`config/match.env.example`; code default `DEFAULT_MODEL`).
+- **Decision 2, as checked:** a unit matches when mcfrs-api knows its type and
+  it has a number (no home station required: county-wide units such as DC700
+  have none). A call type matches when a rule in the table matches (the
+  classifier's fallback is unmatched, even though a real rule can also yield
+  category OTHER). The talkgroup ID must be in `MATCH_TALKGROUPS`. The address
+  is unchecked until geocoding exists. The model's `normalized` text is what is
+  checked; what was said is always kept.
+- **Decision 3, as sent:** one system prompt (instructions plus the unit and
+  call-type lists rendered from the pinned mcfrs-api tables, cached) and one
+  user message (the talkgroup name and the transcript text). The talkgroup ID,
+  radio ID and audio are never sent; a test checks the exact HTTP request.
+- **Decision 5, as outcomes:** `retry_later` for unreachable, timeout, 408,
+  409, 429, 402 and every 5xx; `auth_failed` (401, 403) and `rejected` (other
+  4xx) must be surfaced; `refused` and `bad_reply` for a declined or
+  unparseable reply. Nothing is matched by fallback rules.
+- **Live check on the Pi** (2026-12-02, invented transcripts, Frank's key from
+  `/etc/mcfrs-dispatch-transcribe/match.env`): the API accepted the schema,
+  every field came back right, and the system prompt (2,914 tokens) was
+  written to the cache on the first call and read on the next three. Per
+  call: about 80 input tokens, 138 output tokens (low effort), plus the cached
+  prompt, roughly $0.0001.
+
 ## Cost
 
 Estimate, not measured. Haiku pricing per Anthropic 2026-11-30: $0.10 per

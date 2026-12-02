@@ -34,7 +34,12 @@ decoded (`mcfrs-scanner` mutes it upstream).
 
 ## Status
 
-Planning. Nothing runs yet. Live status and next steps: `docs/RESUME.md`.
+Matching (ADR 0005) is built as a library function,
+`mcfrs_transcribe.match.match_transcript`, and passed a live check on the Pi
+with invented transcripts. The bake-off harness is in `bakeoff/` (its
+`README.md`). Speech-to-text engines are installed on the Pi for the
+bake-off. The service and the event format are not built yet. Live status
+and next steps: `docs/RESUME.md`.
 
 ## Privacy
 

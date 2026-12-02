@@ -17,7 +17,18 @@ Authorities for literal values:
 - **Box facts** (host, RAM): `mcfrs-scanner/CLAUDE.md`. **Ports in use:** `~/code/CLAUDE.md`
   "Shared hardware: the Pis".
 - **Talkgroups:** `mcfrs-scanner/config/mcfrs.tsv`.
-- **Call types and unit nomenclature:** `mcfrs-incidents/api/mcfrs_api/parsers/`.
+- **Call types and unit nomenclature:** `mcfrs-incidents/api/mcfrs_api/parsers/`
+  (a uv git dependency pinned in `pyproject.toml`, not a copy).
+- **Matching settings** (model, talkgroup table path): `config/match.env.example`;
+  the code default model is `DEFAULT_MODEL` in `mcfrs_transcribe/config.py`, kept
+  equal by a test.
+
+## Commands
+
+```
+uv sync && uv run pytest -q                              # matching
+python3 -m unittest discover -s bakeoff/tests -t .       # bake-off harness (stdlib)
+```
 
 ## What must never happen
 

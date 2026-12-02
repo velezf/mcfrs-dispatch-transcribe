@@ -98,6 +98,28 @@ matches it and emits structured dispatch events; `mcfrs-incidents` consumes
 them through a new source adapter. The event format's authority is this repo
 (the producer); the adapter cites it.
 
+## Engines on the Pi (2026-12-02)
+
+Installed under `~/asr` on `apogee-gs` (outside every repo; weights 4.6 GB),
+built at low priority while OP25 recorded. Timed on one 11.9 s 7A2 dispatch
+clip with OP25 running; speed only, accuracy waits for the corpus.
+
+| Engine | Runtime | Wall time (4 threads) | × real time | Peak RSS |
+|---|---|---|---|---|
+| Parakeet-TDT 0.6B v3, q8_0 | whisper.cpp `parakeet-cli` | 2.8 s | 0.27 | 730 MB |
+| Whisper `base.en` | whisper.cpp `whisper-cli` | 6.9 s | 0.58 | 277 MB |
+| Qwen3-ASR-0.6B stock | antirez `qwen-asr`, OpenBLAS | 13.1 s (all cores) | 1.25 | 2.7 GB |
+| `trunk-reporter/qwen3-asr-p25-0.6B` | same | 15.3 s (all cores) | 1.46 | 2.7 GB |
+| Whisper `small.en` | whisper.cpp `whisper-cli` | 31.6 s | 2.66 | 744 MB |
+
+- whisper.cpp now runs Parakeet itself (`ggml-org/parakeet-GGUF`), so the
+  candidate became the 0.6B v3 model instead of the 0.11B one through
+  sherpa-onnx; it is still the fastest.
+- The P25 fine-tune loads in `qwen-asr` (was unconfirmed).
+- whisper.cpp and `qwen-asr` resample the recorder's 8 kHz WAVs to 16 kHz
+  themselves.
+- New system package on the box: `libopenblas-dev` (for `qwen-asr`).
+
 ## Consequences
 
 - Needs a working 800 MHz antenna first (`mcfrs-scanner` ADR 0002 evidence).

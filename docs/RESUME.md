@@ -1,47 +1,67 @@
 # RESUME — mcfrs-dispatch-transcribe
 
-## Status (2026-11-30)
+## Status (2026-12-02)
 
-Repo created; planning only. No code, no corpus. Public on GitHub
-(`velezf/mcfrs-dispatch-transcribe`).
+Decisions: ADRs 0001–0005 (index below). Built on 2026-12-02:
 
-Decisions so far:
-- `docs/adr/0001-speech-to-text-engine.md` (PROPOSED, updated 2026-11-30):
-  self-hosted engines only, on the Pi, AWS (own model) as fallback, never the Mac;
-  bake-off candidates Parakeet-TDT 0.11B, Whisper `small.en`/`base.en`,
-  Qwen3-ASR-0.6B stock and the trunk-reporter P25 fine-tune; scoring method.
-- `docs/adr/0002-phase2-vocoder-parameter-asr.md` (DEFERRED): no Phase II
-  vocoder-parameter model for now; revisit triggers listed.
-- `docs/adr/0003-control-channel-metadata.md` (PROPOSED): fuse
-  control-channel grants and affiliations with dispatch transcripts to
-  infer units per incident; learn radio-ID → unit names from transcripts;
-  ignore encrypted talkgroups' metadata.
-- `docs/adr/0004-system-context.md` (PROPOSED): this repo's role; the
-  canonical system map is `mcfrs-incidents/docs/adr/0002-system-architecture.md`.
-- `docs/adr/0005-matching-with-claude.md` (ACCEPTED 2026-11-30): Claude Haiku
-  extracts the fields from each transcript; code checks every field against
-  the closed lists; only transcript text leaves the Pi, never audio.
+- **Matching** (ADR 0005, "Built"): `mcfrs_transcribe/match.py`, 51 tests
+  against invented transcripts and a fake API; one live check on the Pi
+  passed (schema accepted, fields right, prompt cache hits, ~$0.0001 a call).
+  Key in `/etc/mcfrs-dispatch-transcribe/match.env` (root:root 0600). It is a
+  library function: no service, retry queue or unit yet.
+- **Bake-off harness** (`bakeoff/README.md`): stdlib, runs on the Pi's
+  system Python (129 tests on the Mac and the Pi). Selects clips from the
+  recorder's spool without radio IDs, runs engines with wall time and peak
+  RSS, scores WER and matched fields, writes a report into `corpus/`.
+- **Engines** installed on the Pi and timed on one clip (ADR 0001, "Engines
+  on the Pi"): Parakeet-TDT 0.6B v3, Whisper `base.en` and `small.en`,
+  Qwen3-ASR-0.6B stock and the P25 fine-tune.
+- **Audio** comes from `mcfrs-scanner`'s per-call recorder (its ADR 0004,
+  ACCEPTED 2026-12-02): one WAV + JSON per transmission on 7A1–7A4.
 
-## Blocked on
+ADR index:
+- `docs/adr/0001-speech-to-text-engine.md` (PROPOSED): self-hosted engines
+  on the Pi, AWS (own model) as fallback, never the Mac; bake-off decides.
+- `docs/adr/0002-phase2-vocoder-parameter-asr.md` (DEFERRED).
+- `docs/adr/0003-control-channel-metadata.md` (PROPOSED).
+- `docs/adr/0004-system-context.md` (PROPOSED).
+- `docs/adr/0005-matching-with-claude.md` (ACCEPTED 2026-11-30, built
+  2026-12-02).
 
-- **`mcfrs-scanner` per-call audio tap** (its `docs/PLAN.md`, phase 7 step 2).
+**Corpus unit:** one dispatcher transmission on 7A2, 8 s or longer. Frank,
+2026-12-02: about 95 % of 7A2 transmissions carry one dispatch; a busy
+dispatcher sometimes keeps the mic open and reads a second. So no grouping
+step is needed, but matching must handle two dispatches in one transcript
+(next steps, matching questions).
 
 ## Next steps
 
-1. Not blocked: build the matching step (ADR 0005) with TDD against
-   invented transcripts (never real calls) and recorded API responses as
-   fixtures. Live calls need this repo's own Console API key (Frank).
-2. Not blocked, needs a go-ahead (installs software on `apogee-gs`): build
-   antirez `qwen-asr` with OpenBLAS, download the P25 fine-tune, confirm it
-   loads, time it on a test clip.
-3. Record and hand-transcribe 20–30 dispatches into
-   `corpus/`, then run the bake-off (ADR 0001, Decision).
-4. Write the dispatch event format (this repo is its authority) once the
-   bake-off shows which fields are reliable.
-5. ADR 0003 next steps: verify OP25 logs `0x28` affiliations; replay the
-   fusion rules offline on a control-channel log plus hand-transcribed
-   dispatches; decide on a second dongle from the measured gaps.
+1. **Corpus:** select 20–30 7A2 dispatch transmissions from today's
+   recordings with `python3 -m bakeoff select` on the Pi. Frank copies them
+   into his gitignored `corpus/` and types a reference transcript for each
+   by ear.
+2. **Glue:** write each `MatchResult` as the `<clip>.fields.json` shape
+   `bakeoff/fields.py` reads (test-first), and fill `bakeoff` engine configs
+   from each binary's `--help` on the Pi.
+3. **Bake-off:** run all engines on the corpus with OP25 running, match the
+   references and every engine's output, `python3 -m bakeoff report`; pick
+   per ADR 0001.
+4. Matching open questions (stream notes, folded here): return a list of
+   dispatches per transcript, since a busy dispatcher can read two in one
+   transmission (today's schema has one call type and one address); check units against
+   the apparatus roster as well? retry, park or drop refusals? refuse `[ENC]`
+   talkgroups? add cross street? check that each "said" phrase appears in
+   the transcript? make mcfrs-api's server dependencies optional upstream
+   (the Pi installs fastapi and more for two parser modules)? 5-minute or
+   1-hour cache? Address formatting is not yet consistent between calls.
+5. Write the dispatch event format (this repo is its authority) once the
+   bake-off shows which fields are reliable; then the service (retry queue,
+   systemd unit reading the env file).
+6. ADR 0003 next steps: verify OP25 logs `0x28` affiliations; replay the
+   fusion rules offline; decide on a second dongle from the measured gaps.
 
-## Open branches
+## Streams (2026-12-02)
 
-None.
+- `matching` (worktree agent): COMPLETED; integrated as `feat/matching`.
+- `bakeoff` (worktree agent): COMPLETED; integrated as `feat/bakeoff-harness`.
+- Engines and the live matching check: main thread, on the Pi.
