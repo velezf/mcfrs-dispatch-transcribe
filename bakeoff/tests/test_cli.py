@@ -2,8 +2,10 @@
 import contextlib
 import io
 import json
+import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -56,6 +58,19 @@ class Select(CliCase):
         self.assertIn("talkgroup 1", out)
         self.assertNotIn(str(RADIO_ID), out)
         self.assertEqual(len(json.loads((self.corpus / "manifest.json").read_text())["clips"]), 2)
+
+    def test_the_corpus_is_created_private_whatever_the_callers_umask(self):
+        # Real calls: folders 0750, files 0640 (the recorder's spool modes,
+        # mcfrs-scanner ADR 0004 decision 5), even where the home folder is readable.
+        old = os.umask(0o002)
+        try:
+            rc, _, _ = main("select", str(self.spool), "--corpus", str(self.corpus), "--tg", str(DISPATCH))
+        finally:
+            os.umask(old)
+        self.assertEqual(rc, 0)
+        for path in [self.corpus, *self.corpus.rglob("*")]:
+            mode = stat.S_IMODE(path.stat().st_mode)
+            self.assertEqual(mode, 0o750 if path.is_dir() else 0o640, "%s is %o" % (path, mode))
 
     def test_comma_separated_talkgroups(self):
         rc, out, _ = main("select", str(self.spool), "--corpus", str(self.corpus), "--tg", "4005,4000")
