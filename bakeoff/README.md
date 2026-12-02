@@ -41,8 +41,22 @@ Run it from the repo root as `python3 -m bakeoff ...`.
    `manifest.json` is **replaced** on every select (it lists this selection only);
    clip audio is copied; reference files are created empty and never touched once
    they exist.
-3. **Type the reference transcripts** by ear into `corpus/refs/<clip>.txt`. Empty
-   files are "not transcribed yet" and are left out of WER.
+3. **Type the reference transcripts** by ear:
+
+   ```
+   python3 -m bakeoff refs [--corpus corpus] [--port N]
+   ```
+
+   serves a page that plays each clip and saves what is typed to
+   `corpus/refs/<clip>.txt`. It listens on loopback only; from another machine,
+   use the SSH tunnel in the `bakeoff/refs_page.py` docstring. An untyped clip
+   opens with one engine's transcript as a draft to correct. Engines take turns by
+   manifest position, and the page does not say which one drafted. The first save
+   records it in `refs/<clip>.draft.json` (`draft_record` in `bakeoff/corpus.py`),
+   and the report does not score an engine on the references it drafted, because a
+   correction leans toward the draft's wording. Changing a reference deletes its
+   `.fields.json`, so the next match redoes it. Empty references are left out of
+   WER: "not transcribed yet", or skipped when a draft record exists.
 4. **Write the engine config.** Start from `bakeoff/engines.example.json` (unverified
    templates; see "Engine config") and keep the filled-in copy in the corpus
    directory, since it holds local paths.
@@ -73,6 +87,7 @@ corpus/
   clips/<clip>.wav               audio, copied unchanged
   refs/<clip>.txt                reference transcript (typed by Frank)
   refs/<clip>.fields.json        matched fields of the reference (matching step)
+  refs/<clip>.draft.json         engine whose draft the reference page offered, or null
   runs/<engine>/results.json     per clip: status, exit code, wall_s, peak_rss_bytes, error
   runs/<engine>/<clip>.txt       transcript (only when the clip's status is ok)
   runs/<engine>/<clip>.fields.json   matched fields of that transcript (matching step)
