@@ -40,9 +40,12 @@ step is needed, but matching must handle two dispatches in one transcript
    recordings with `python3 -m bakeoff select` on the Pi. Frank copies them
    into his gitignored `corpus/` and types a reference transcript for each
    by ear.
-2. **Glue:** write each `MatchResult` as the `<clip>.fields.json` shape
-   `bakeoff/fields.py` reads (test-first), and fill `bakeoff` engine configs
-   from each binary's `--help` on the Pi.
+2. **Glue (built 2026-12-02):** `uv run python -m mcfrs_transcribe.corpus_match`
+   matches every reference and engine transcript in a corpus and writes
+   `<clip>.fields.json` (units canonical, call type as its rule label, address
+   unmatched until geocoding, so it is left unscored). The Pi's engine config
+   is `corpus/engines.json` there (gitignored; each command run by hand
+   first). The harness and the matcher create everything 0750/0640.
 3. **Bake-off:** run all engines on the corpus with OP25 running, match the
    references and every engine's output, `python3 -m bakeoff report`; pick
    per ADR 0001.
