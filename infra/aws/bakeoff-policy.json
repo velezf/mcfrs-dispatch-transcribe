@@ -1,0 +1,163 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadOnlyLookups",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:Describe*",
+        "pricing:GetProducts",
+        "servicequotas:GetServiceQuota",
+        "servicequotas:ListServiceQuotas"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "AmiIdsFromAwsPublicParameters",
+      "Effect": "Allow",
+      "Action": ["ssm:GetParameter", "ssm:GetParameters"],
+      "Resource": "arn:aws:ssm:us-east-1::parameter/aws/service/*"
+    },
+    {
+      "Sid": "LaunchOnlyAllowlistedTypesTaggedWithImdsV2",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:us-east-1:*:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/Project": "mcfrs",
+          "ec2:InstanceType": ["g6.xlarge", "g6f.2xlarge", "g4dn.xlarge", "c8g.4xlarge"],
+          "ec2:MetadataHttpTokens": "required"
+        }
+      }
+    },
+    {
+      "Sid": "LaunchCreatesOnlyTaggedEncryptedVolumes",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:us-east-1:*:volume/*",
+      "Condition": {
+        "StringEquals": {"aws:RequestTag/Project": "mcfrs"},
+        "Bool": {"ec2:Encrypted": "true"}
+      }
+    },
+    {
+      "Sid": "LaunchOnlyAmazonAndCanonicalImages",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:us-east-1::image/*",
+      "Condition": {
+        "StringEquals": {"ec2:Owner": ["amazon", "898082745236", "099720109477"]}
+      }
+    },
+    {
+      "Sid": "LaunchOnlyIntoOwnSecurityGroup",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:us-east-1:*:security-group/*",
+      "Condition": {
+        "StringEquals": {"aws:ResourceTag/Project": "mcfrs"}
+      }
+    },
+    {
+      "Sid": "LaunchNetworkAndKey",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": [
+        "arn:aws:ec2:us-east-1:*:network-interface/*",
+        "arn:aws:ec2:us-east-1:*:subnet/*",
+        "arn:aws:ec2:us-east-1:*:key-pair/*"
+      ]
+    },
+    {
+      "Sid": "TagOnlyWhileCreating",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:us-east-1:*:*/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": ["RunInstances", "CreateSecurityGroup", "ImportKeyPair"]
+        }
+      }
+    },
+    {
+      "Sid": "CreateTaggedSecurityGroup",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSecurityGroup",
+      "Resource": "arn:aws:ec2:us-east-1:*:security-group/*",
+      "Condition": {
+        "StringEquals": {"aws:RequestTag/Project": "mcfrs"}
+      }
+    },
+    {
+      "Sid": "CreateSecurityGroupInVpc",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSecurityGroup",
+      "Resource": "arn:aws:ec2:us-east-1:*:vpc/*"
+    },
+    {
+      "Sid": "ManageOwnSecurityGroup",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:AuthorizeSecurityGroupIngress",
+        "ec2:RevokeSecurityGroupIngress",
+        "ec2:DeleteSecurityGroup"
+      ],
+      "Resource": "arn:aws:ec2:us-east-1:*:security-group/*",
+      "Condition": {
+        "StringEquals": {"aws:ResourceTag/Project": "mcfrs"}
+      }
+    },
+    {
+      "Sid": "ImportTaggedKeyPair",
+      "Effect": "Allow",
+      "Action": "ec2:ImportKeyPair",
+      "Resource": "arn:aws:ec2:us-east-1:*:key-pair/*",
+      "Condition": {
+        "StringEquals": {"aws:RequestTag/Project": "mcfrs"}
+      }
+    },
+    {
+      "Sid": "DeleteOwnKeyPair",
+      "Effect": "Allow",
+      "Action": "ec2:DeleteKeyPair",
+      "Resource": "arn:aws:ec2:us-east-1:*:key-pair/*",
+      "Condition": {
+        "StringEquals": {"aws:ResourceTag/Project": "mcfrs"}
+      }
+    },
+    {
+      "Sid": "ManageOwnInstances",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:TerminateInstances",
+        "ec2:StopInstances",
+        "ec2:StartInstances",
+        "ec2:RebootInstances",
+        "ec2:GetConsoleOutput"
+      ],
+      "Resource": "arn:aws:ec2:us-east-1:*:instance/*",
+      "Condition": {
+        "StringEquals": {"aws:ResourceTag/Project": "mcfrs"}
+      }
+    },
+    {
+      "Sid": "DeleteOwnVolumes",
+      "Effect": "Allow",
+      "Action": "ec2:DeleteVolume",
+      "Resource": "arn:aws:ec2:us-east-1:*:volume/*",
+      "Condition": {
+        "StringEquals": {"aws:ResourceTag/Project": "mcfrs"}
+      }
+    },
+    {
+      "Sid": "DenyEverythingOutsideUsEast1",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "StringNotEquals": {"aws:RequestedRegion": "us-east-1"}
+      }
+    }
+  ]
+}

@@ -34,6 +34,9 @@ ADR index:
 - `docs/adr/0006-product-direction.md` (PROPOSED 2026-12-03): where it runs,
   the audio source and the Claude route are configuration; one engine,
   picked by a GPU bake-off on fireground audio.
+- `docs/adr/0007-aws-bakeoff-protocol.md` (PROPOSED 2026-12-03): the AWS
+  bake-off's identity, tags, machines and run protocol; nothing launches
+  before it is accepted.
 
 **Corpus unit:** one dispatcher transmission on 7A2, 8 s or longer. Frank,
 2026-12-02: about 95 % of 7A2 transmissions carry one dispatch; a busy
@@ -53,12 +56,14 @@ step is needed, but matching must handle two dispatches in one transcript
    found no call type for 7 of 39. Add cross street, box area and time as
    fields. Lists to find: MCFRS's call types with their standard response
    (number of units; once published on the MCFRS site) and the box-area maps.
-3. **Bake-off on a GPU** (ADR 0006, decision 5), on an NVIDIA instance on
-   AWS. Frank's PC (PowerSpec G526: AMD Radeon RX 7600 8 GB, Ryzen 5 8400F,
-   16 GB, Windows 11 Home; where it sits: the private `home-network` repo) has
-   no CUDA, so it suits only Vulkan inference tests in whisper.cpp, not the
-   NVIDIA tools or fine-tuning. Add Whisper `large-v3-turbo` and
-   Qwen3-ASR-1.7B, and a 7A1 fireground corpus corrected on the page.
+3. **Bake-off on a GPU** (ADR 0006, decision 5) on AWS, by ADR 0007's
+   protocol: dispatch round first, then fireground. Blocked on Frank's steps
+   (ADR 0007, "Who does what") and on the engine servers (test-first). The
+   fireground round needs a 7A1 corpus corrected on the page. Frank's PC
+   (PowerSpec G526: AMD Radeon RX 7600 8 GB, Ryzen 5 8400F, 16 GB, Windows 11
+   Home; where it sits: the private `home-network` repo) has no CUDA, so it
+   suits only Vulkan inference tests in whisper.cpp, not the NVIDIA tools or
+   fine-tuning.
 4. **Configuration seams** (ADR 0006, decisions 1–4): the Claude client
    (Bedrock, Claude Platform on AWS, or the Anthropic API), the audio source
    adapter, the engine per talkgroup.
