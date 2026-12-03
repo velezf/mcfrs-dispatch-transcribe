@@ -36,13 +36,18 @@ python3 -m unittest discover -s bakeoff/tests -t .       # bake-off harness (std
   and patient detail. They live in `corpus/`, which is gitignored. Model
   weights go in `models/`, also gitignored.
 - **Never use a cloud speech API** (Amazon Transcribe included). Frank's
-  constraint, 2026-11-17 (`docs/adr/0001-speech-to-text-engine.md`). Compute
-  is the Pi, or our own model on Frank's AWS account as the fallback; never
-  the Mac (2026-11-30).
-- **Never send audio, radio IDs or control-channel data to any outside
-  service.** Only transcript text, the talkgroup name and the reference
-  lists go to the Anthropic API, for matching
-  (`docs/adr/0005-matching-with-claude.md`).
+  constraint, 2026-11-17 (`docs/adr/0001-speech-to-text-engine.md`). Engines
+  are self-hosted: on premises (a county data center, or Frank's GPU PC for
+  development) or in our own AWS account (ADR 0006); never the Mac
+  (2026-11-30).
+- **Audio, radio IDs and control-channel data stay on compute the deployment
+  controls:** the receiver, an on-premises server, or the deploying
+  organization's own AWS account. Never a speech vendor or any other outside
+  service. Where the engines run is configuration
+  (`docs/adr/0006-product-direction.md`, 2026-12-03). Only transcript text,
+  the talkgroup name and the reference lists go to Claude, for matching,
+  through the deploying account (Amazon Bedrock; the Anthropic API in
+  development) (`docs/adr/0005-matching-with-claude.md`, ADR 0006).
 - **Never touch `mcfrs-scanner`'s units, `sdr-mode` or the dongle from here.**
   This repo only reads the audio files the scanner writes. Hardware work on
   `apogee-gs` happens from that repo.

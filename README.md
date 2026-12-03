@@ -13,14 +13,16 @@ mcfrs-scanner              mcfrs-dispatch-transcribe              mcfrs-incident
 
 - **Input:** one audio file per dispatch call, with talkgroup and time,
   recorded by `mcfrs-scanner` (its PLAN.md, phase 7).
-- **Transcription:** a self-hosted speech-to-text engine, on the Pi or, as a
-  fallback, on our own AWS account. No cloud speech services.
+- **Transcription:** a self-hosted speech-to-text engine, on premises or in
+  our own AWS account; where it runs is configuration
+  (`docs/adr/0006-product-direction.md`). No cloud speech services.
   Which engine is decided by a bake-off on MCFRS audio
   (`docs/adr/0001-speech-to-text-engine.md`).
 - **Matching:** Claude Haiku pulls the fields out of the raw transcript, and
   code checks each one against closed lists (unit roster, call types, county
-  address points). Only transcript text goes to the Anthropic API, never
-  audio (`docs/adr/0005-matching-with-claude.md`). The matching carries most
+  address points). Only transcript text goes to Claude, through the deploying
+  account (Amazon Bedrock, or the Anthropic API in development), never audio
+  (`docs/adr/0005-matching-with-claude.md`, ADR 0006). The matching carries most
   of the accuracy; the transcript alone is not the product.
 - **Output:** structured dispatch events, consumed by an `mcfrs-incidents`
   source adapter (its `docs/adr/0001-incident-source-without-everbridge.md`).

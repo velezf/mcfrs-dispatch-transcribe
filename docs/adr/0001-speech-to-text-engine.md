@@ -7,6 +7,11 @@ engine is chosen only after the bake-off runs on MCFRS audio.
 Updated 2026-11-30 (Frank): the fallback compute is our own model on AWS, not
 the Mac; dispatch is read by a person, in a structured format.
 
+Updated 2026-12-03: the bake-off ran on the Pi ("Bake-off results" below).
+ADR 0006 supersedes the "Runs on `apogee-gs`" constraint and step 4's pick
+rule: where engines run is configuration, and the engine is picked by a
+bake-off on a GPU with fireground audio. No engine is picked here.
+
 ## Context
 
 With no Everbridge feed (`mcfrs-incidents` ADR 0001) and probably no
@@ -119,6 +124,39 @@ clip with OP25 running; speed only, accuracy waits for the corpus.
 - whisper.cpp and `qwen-asr` resample the recorder's 8 kHz WAVs to 16 kHz
   themselves.
 - New system package on the box: `libopenblas-dev` (for `qwen-asr`).
+
+## Bake-off results (2026-12-03)
+
+39 dispatch transmissions on 7A2 (7.4 min of audio, recorded 2026-12-01/02),
+all five engines run on `apogee-gs` with OP25 running, every transcript
+matched (ADR 0005). Frank corrected one reference per clip on the reference
+page (`bakeoff/README.md` step 3). Drafts rotated through the engines, so
+each engine is scored only on the 31–32 clips whose draft it did not write.
+The address is not scored until geocoding exists. Full report:
+`corpus/report.md` on the Pi (gitignored; it names clips, not words).
+
+| Engine | Units found (recall) | Units named that were right (precision) | Call type right | WER | Median wall s per call | RTF | Peak RSS MiB |
+|---|---|---|---|---|---|---|---|
+| Whisper `small.en` + prompt | **56.8 %** (25/44) | 62.5 % (25/40) | 76.9 % (20/26) | **33.8 %** | 51.87 | 4.55 | 765 |
+| Qwen3-ASR P25 fine-tune | 38.6 % (17/44) | 60.7 % (17/28) | **82.6 %** (19/23) | 36.9 % | 21.06 | 1.85 | 2693 |
+| Parakeet-TDT 0.6B v3 q8 | 36.2 % (17/47) | **85.0 %** (17/20) | 68.0 % (17/25) | 42.4 % | **3.44** | **0.31** | 782 |
+| Qwen3-ASR stock | 31.1 % (14/45) | 70.0 % (14/20) | 63.6 % (14/22) | 46.4 % | 19.38 | 1.73 | 2687 |
+| Whisper `base.en` | 19.5 % (8/41) | 34.8 % (8/23) | 52.0 % (13/25) | 63.1 % | 11.91 | 1.07 | **277** |
+
+- **No engine is good enough yet:** the best finds just over half the units.
+  Differences of one to three clips (call type) are noise at this size.
+- **Matching loses fields on perfect transcripts.** On Frank's references
+  the matcher misfiled 24 of 79 units: 13 were the talkgroup (the 7A1-style
+  code) read as a unit, 2 the ALS/BLS level. It found no call type in the
+  table for 7 of 39. These are excluded from engine scores, but they are
+  matching errors to fix (RESUME next steps), and the fix helps every engine.
+- **Dispatch volume on the Pi:** replaying 37.5 h of 7A2 (298 transmissions
+  of 8 s or longer, up to 26 an hour) through a single queue, a transcript is
+  ready a median 57 s after the call ends with Whisper `small.en` (worst
+  5 min, CPU busy 12 %), 22 s with the P25 fine-tune, 4 s with Parakeet. All
+  keep up with dispatch; only Parakeet keeps up with fireground traffic
+  (ADR 0006, Context).
+- Not checked: whether long engine runs cause OP25 audio underruns.
 
 ## Consequences
 

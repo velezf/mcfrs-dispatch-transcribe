@@ -1,8 +1,11 @@
 # RESUME — mcfrs-dispatch-transcribe
 
-## Status (2026-12-02)
+## Status (2026-12-03)
 
-Decisions: ADRs 0001–0005 (index below). Built on 2026-12-02:
+Decisions: ADRs 0001–0006 (index below). Direction (ADR 0006, 2026-12-03):
+a fireground aid for chief officers that a county could buy, running on
+premises or in the cloud; the Pi is the receiver for Frank's setup.
+Built on 2026-12-02:
 
 - **Matching** (ADR 0005, "Built"): `mcfrs_transcribe/match.py`, 51 tests
   against invented transcripts and a fake API; one live check on the Pi
@@ -21,13 +24,16 @@ Decisions: ADRs 0001–0005 (index below). Built on 2026-12-02:
   ACCEPTED 2026-12-02): one WAV + JSON per transmission on 7A1–7A4.
 
 ADR index:
-- `docs/adr/0001-speech-to-text-engine.md` (PROPOSED): self-hosted engines
-  on the Pi, AWS (own model) as fallback, never the Mac; bake-off decides.
+- `docs/adr/0001-speech-to-text-engine.md` (PROPOSED): self-hosted engines,
+  chosen by a bake-off; Pi results recorded 2026-12-03, no pick (ADR 0006).
 - `docs/adr/0002-phase2-vocoder-parameter-asr.md` (DEFERRED).
 - `docs/adr/0003-control-channel-metadata.md` (PROPOSED).
 - `docs/adr/0004-system-context.md` (PROPOSED).
 - `docs/adr/0005-matching-with-claude.md` (ACCEPTED 2026-11-30, built
   2026-12-02).
+- `docs/adr/0006-product-direction.md` (PROPOSED 2026-12-03): where it runs,
+  the audio source and the Claude route are configuration; one engine,
+  picked by a GPU bake-off on fireground audio.
 
 **Corpus unit:** one dispatcher transmission on 7A2, 8 s or longer. Frank,
 2026-12-02: about 95 % of 7A2 transmissions carry one dispatch; a busy
@@ -37,24 +43,31 @@ step is needed, but matching must handle two dispatches in one transcript
 
 ## Next steps
 
-1. **Corpus and engine runs (2026-12-02):** 39 7A2 transmissions selected
-   into `corpus/` on the Pi; all five engines ran over them with OP25 running,
-   every engine transcript is matched, and `corpus/report.md` there has the
-   speed results. Accuracy waits on the references: Frank corrects one per
-   clip on the page `python3 -m bakeoff refs` serves on the Pi (`bakeoff/README.md`
-   step 3), which writes them straight into the Pi's corpus. Drafts come from the
-   engines in rotation, and no engine is scored on its own drafts (Frank,
-   2026-12-02, chosen over Parakeet-only drafts, which would inflate Parakeet).
-2. **Glue (built 2026-12-02):** `uv run python -m mcfrs_transcribe.corpus_match`
-   matches every reference and engine transcript in a corpus and writes
-   `<clip>.fields.json` (units canonical, call type as its rule label, address
-   unmatched until geocoding, so it is left unscored). The Pi's engine config
-   is `corpus/engines.json` there (gitignored; each command run by hand
-   first). The harness and the matcher create everything 0750/0640.
-3. **Bake-off:** once the references are in, run `corpus_match` again (it
-   matches only the references, since the engine fields exist), then
-   `python3 -m bakeoff report`; pick per ADR 0001 and record the results there.
-4. Matching open questions (stream notes, folded here): return a list of
+1. **Bake-off on the Pi: done 2026-12-03** (ADR 0001, "Bake-off results").
+   No engine is good enough yet, and the pick moves to step 3.
+2. **Matcher: teach it the call template.** Frank, 2026-12-03: a dispatch
+   reads address, cross street, call type (sometimes with ALS or BLS), units,
+   radio talkgroup (almost always 7A1 unless a major incident), box area,
+   time (24-hour clock). On his references the matcher read the talkgroup as
+   a unit 13 times and the ALS/BLS level twice (24 of 79 units misfiled), and
+   found no call type for 7 of 39. Add cross street, box area and time as
+   fields. Lists to find: MCFRS's call types with their standard response
+   (number of units; once published on the MCFRS site) and the box-area maps.
+3. **Bake-off on a GPU** (ADR 0006, decision 5), on an NVIDIA instance on
+   AWS. Frank's PC (PowerSpec G526: AMD Radeon RX 7600 8 GB, Ryzen 5 8400F,
+   16 GB, Windows 11 Home; where it sits: the private `home-network` repo) has
+   no CUDA, so it suits only Vulkan inference tests in whisper.cpp, not the
+   NVIDIA tools or fine-tuning. Add Whisper `large-v3-turbo` and
+   Qwen3-ASR-1.7B, and a 7A1 fireground corpus corrected on the page.
+4. **Configuration seams** (ADR 0006, decisions 1–4): the Claude client
+   (Bedrock, Claude Platform on AWS, or the Anthropic API), the audio source
+   adapter, the engine per talkgroup.
+5. **Licenses** (Frank, 2026-12-03): the MCFRS repos stay public under the
+   Business Source License 1.1 (production use beyond personal use by an
+   individual needs a commercial license; each version becomes Apache-2.0
+   four years after it is published). Done: `LICENSE` committed and pushed
+   in all four MCFRS repos on 2026-12-03.
+6. Matching open questions (stream notes, folded here): return a list of
    dispatches per transcript, since a busy dispatcher can read two in one
    transmission (today's schema has one call type and one address); check units against
    the apparatus roster as well? retry, park or drop refusals? refuse `[ENC]`
@@ -62,10 +75,10 @@ step is needed, but matching must handle two dispatches in one transcript
    the transcript? make mcfrs-api's server dependencies optional upstream
    (the Pi installs fastapi and more for two parser modules)? 5-minute or
    1-hour cache? Address formatting is not yet consistent between calls.
-5. Write the dispatch event format (this repo is its authority) once the
+7. Write the dispatch event format (this repo is its authority) once the
    bake-off shows which fields are reliable; then the service (retry queue,
    systemd unit reading the env file).
-6. ADR 0003 next steps: verify OP25 logs `0x28` affiliations; replay the
+8. ADR 0003 next steps: verify OP25 logs `0x28` affiliations; replay the
    fusion rules offline; decide on a second dongle from the measured gaps.
 
 ## Streams (2026-12-02)
