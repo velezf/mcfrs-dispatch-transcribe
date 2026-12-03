@@ -1,27 +1,251 @@
-"""AWS launcher for the bake-off machines (ADR 0007). Not implemented yet."""
-IMAGES = {"gpu": "", "arm": ""}
-MACHINES = {}
+"""Launch, terminate and sweep the bake-off machines on AWS, by ADR 0007's protocol.
+
+Every launch carries the ADR's tags, requires IMDSv2, encrypts a root volume that is
+deleted with the instance, and schedules its own shutdown at the machine's time cap
+(shutdown means terminate), so an instance ends even if the session that started it
+dies. Only one bake-off instance may be alive at a time. Every call goes through the
+`aws` CLI with the profile below; the IAM policy (`infra/aws/bakeoff-policy.json`)
+refuses anything else, and the tests keep `MACHINES` equal to that policy's allowlist
+and to ADR 0007's machine table.
+
+    python3 -m bakeoff.aws launch g6.xlarge --run dispatch-2026-12 [--dry-run]
+    python3 -m bakeoff.aws address i-...     # public IP, once running
+    python3 -m bakeoff.aws terminate i-...
+    python3 -m bakeoff.aws sweep              # exit 1 if anything tagged Project=mcfrs is left
+    python3 -m bakeoff.aws ssh-ip             # point the SSH rule at this network's address
+"""
+import argparse
+import ipaddress
+import json
+import re
+import subprocess
+import sys
+import urllib.request
+from dataclasses import dataclass
+
+PROFILE = "mcfrs-transcribe"
+REGION = "us-east-1"
+KEY_NAME = "mcfrs-bakeoff"
+SECURITY_GROUP = "mcfrs-bakeoff-ssh"
+ROOT_DEVICE = "/dev/sda1"                # both images' root device (describe-images, 2026-12-03)
+PROJECT_FILTER = "Name=tag:Project,Values=mcfrs"
+IMAGES = {
+    "gpu": "/aws/service/deeplearning/ami/x86_64/base-oss-nvidia-driver-gpu-ubuntu-24.04/latest/ami-id",
+    "arm": "/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id",
+}
+ALIVE = "pending,running,stopping,stopped,shutting-down"
+_RUN = re.compile(r"(dispatch|fireground)-\d{4}-\d{2}")
+
+
+@dataclass(frozen=True)
+class Machine:
+    image: str                           # a key of IMAGES
+    root_gib: int
+    cap_h: int                           # hours until the instance shuts itself down
+
+
+MACHINES = {
+    "g6.xlarge": Machine("gpu", 125, 3),
+    "g6f.2xlarge": Machine("gpu", 125, 2),
+    "g6f.xlarge": Machine("gpu", 125, 2),
+    "g4dn.xlarge": Machine("gpu", 125, 2),
+    "c8g.4xlarge": Machine("arm", 60, 2),
+}
 
 
 class AwsError(Exception):
-    pass
+    """An aws call failed, or the protocol forbids the request."""
+
+
+def aws_cli(args):
+    """Run `aws <args>`; return (returncode, stdout, stderr)."""
+    p = subprocess.run(["aws"] + list(args), capture_output=True, text=True)
+    return p.returncode, p.stdout, p.stderr
+
+
+def _common():
+    return ["--profile", PROFILE, "--region", REGION]
+
+
+def _call(runner, args, ok_codes=(0,)):
+    rc, out, err = runner(list(args) + _common())     # global options last: `ec2 wait <waiter>` needs its order
+    if rc not in ok_codes:
+        raise AwsError("aws %s failed (exit %s): %s" % (" ".join(args[:2]), rc, err.strip()[:500]))
+    return out
+
+
+def _json(runner, args):
+    out = _call(runner, args + ["--output", "json"])
+    return json.loads(out) if out.strip() else {}
+
+
+def tags(machine_type, run):
+    return [{"Key": "Project", "Value": "mcfrs"}, {"Key": "Workload", "Value": "bakeoff"},
+            {"Key": "Run", "Value": run}, {"Key": "ManagedBy", "Value": "claude-code"},
+            {"Key": "Name", "Value": "mcfrs-bakeoff-%s" % machine_type}]
+
+
+def user_data(cap_h):
+    return ("#!/bin/bash\n"
+            "# ADR 0007: end at the time cap even if the session that started this instance dies.\n"
+            "# Shutdown terminates (InstanceInitiatedShutdownBehavior=terminate).\n"
+            "shutdown -h +%d\n" % (cap_h * 60))
 
 
 def run_instances_args(machine_type, run, sg_id, dry_run=False):
-    raise NotImplementedError
+    """The `aws ec2 run-instances` arguments for one machine of the table; ValueError otherwise."""
+    if machine_type not in MACHINES:
+        raise ValueError("%r is not a bake-off machine (allowed: %s)" % (machine_type, ", ".join(MACHINES)))
+    if not isinstance(run, str) or not _RUN.fullmatch(run):
+        raise ValueError("run must look like dispatch-2026-12 or fireground-2026-12, got %r" % (run,))
+    m = MACHINES[machine_type]
+    t = tags(machine_type, run)
+    args = ["ec2", "run-instances"] + _common() + [
+        "--instance-type", machine_type,
+        "--image-id", "resolve:ssm:" + IMAGES[m.image],
+        "--key-name", KEY_NAME,
+        "--security-group-ids", sg_id,
+        "--count", "1",
+        "--metadata-options", "HttpTokens=required,HttpEndpoint=enabled",
+        "--instance-initiated-shutdown-behavior", "terminate",
+        "--block-device-mappings", json.dumps([{"DeviceName": ROOT_DEVICE, "Ebs": {
+            "VolumeSize": m.root_gib, "VolumeType": "gp3", "Encrypted": True, "DeleteOnTermination": True}}]),
+        "--tag-specifications", json.dumps([{"ResourceType": r, "Tags": t}
+                                            for r in ("instance", "volume", "network-interface")]),
+        "--user-data", user_data(m.cap_h),
+    ]
+    return args + (["--dry-run"] if dry_run else [])
 
 
-def sweep(runner=None):
-    raise NotImplementedError
+def _instances(reply):
+    return [i for r in reply.get("Reservations", []) for i in r.get("Instances", [])]
 
 
-def launch(machine_type, run, dry_run=False, runner=None):
-    raise NotImplementedError
+def _tag(resource, key):
+    return next((t["Value"] for t in resource.get("Tags", []) if t["Key"] == key), None)
 
 
-def terminate(instance_id, runner=None):
-    raise NotImplementedError
+def sweep(runner=aws_cli):
+    """Everything tagged Project=mcfrs that is still alive: {"instances": [...], "volumes": [...]}."""
+    reply = _json(runner, ["ec2", "describe-instances", "--filters", PROJECT_FILTER,
+                           "Name=instance-state-name,Values=" + ALIVE])
+    instances = [{"id": i["InstanceId"], "type": i.get("InstanceType"), "state": i["State"]["Name"],
+                  "name": _tag(i, "Name")} for i in _instances(reply)]
+    vols = _json(runner, ["ec2", "describe-volumes", "--filters", PROJECT_FILTER])
+    volumes = [{"id": v["VolumeId"], "state": v.get("State")} for v in vols.get("Volumes", [])]
+    return {"instances": instances, "volumes": volumes}
 
 
-def set_ssh_address(address, runner=None):
-    raise NotImplementedError
+def _security_group(runner):
+    reply = _json(runner, ["ec2", "describe-security-groups", "--filters",
+                           "Name=group-name,Values=" + SECURITY_GROUP, PROJECT_FILTER])
+    groups = reply.get("SecurityGroups", [])
+    if len(groups) != 1:
+        raise AwsError("expected one security group %s tagged Project=mcfrs, found %d"
+                       % (SECURITY_GROUP, len(groups)))
+    return groups[0]
+
+
+def launch(machine_type, run, dry_run=False, runner=aws_cli):
+    """Launch one bake-off machine and return its record (ADR 0007, run protocol step 1)."""
+    alive = sweep(runner)["instances"]
+    if alive:
+        raise AwsError("one instance at a time (ADR 0007): still alive: %s"
+                       % ", ".join("%s (%s, %s)" % (i["id"], i["type"], i["state"]) for i in alive))
+    sg = _security_group(runner)["GroupId"]
+    args = run_instances_args(machine_type, run, sg, dry_run=dry_run)
+    rc, out, err = runner(args)
+    if dry_run:
+        if "DryRunOperation" in err:
+            return {"dry_run": "allowed"}
+        raise AwsError("dry run refused: %s" % err.strip()[:500])
+    if rc != 0:
+        raise AwsError("run-instances failed (exit %s): %s" % (rc, err.strip()[:500]))
+    [inst] = json.loads(out)["Instances"]
+    return {"instance_id": inst["InstanceId"], "instance_type": machine_type, "run": run,
+            "zone": inst["Placement"]["AvailabilityZone"], "image_id": inst["ImageId"],
+            "cap_h": MACHINES[machine_type].cap_h, "launch_time": str(inst["LaunchTime"])}
+
+
+def _describe(instance_id, runner):
+    found = _instances(_json(runner, ["ec2", "describe-instances", "--instance-ids", instance_id]))
+    if len(found) != 1:
+        raise AwsError("no single instance %s" % instance_id)
+    return found[0]
+
+
+def address(instance_id, runner=aws_cli):
+    """The instance's public IPv4 address, or None while it has none."""
+    return _describe(instance_id, runner).get("PublicIpAddress")
+
+
+def terminate(instance_id, runner=aws_cli):
+    """Terminate a bake-off instance, wait until it is gone, and return the sweep (run protocol step 6)."""
+    if _tag(_describe(instance_id, runner), "Project") != "mcfrs":
+        raise AwsError("%s is not tagged Project=mcfrs; the bake-off only ends its own instances" % instance_id)
+    _call(runner, ["ec2", "terminate-instances", "--instance-ids", instance_id])
+    _call(runner, ["ec2", "wait", "instance-terminated", "--instance-ids", instance_id])
+    return sweep(runner)
+
+
+def set_ssh_address(addr, runner=aws_cli):
+    """Replace the security group's SSH rule with addr/32 (ADR 0007, decision 5)."""
+    try:
+        ip = ipaddress.IPv4Address(addr)
+    except ValueError:
+        raise ValueError("not a single IPv4 address: %r" % (addr,)) from None
+    if ip.is_unspecified:
+        raise ValueError("not a single address: %s" % ip)
+    sg = _security_group(runner)
+    for perm in sg.get("IpPermissions", []):
+        if perm.get("FromPort") == 22 and perm.get("ToPort") == 22:
+            for r in perm.get("IpRanges", []):
+                _call(runner, ["ec2", "revoke-security-group-ingress", "--group-id", sg["GroupId"],
+                               "--protocol", "tcp", "--port", "22", "--cidr", r["CidrIp"]])
+    _call(runner, ["ec2", "authorize-security-group-ingress", "--group-id", sg["GroupId"], "--ip-permissions",
+                   json.dumps([{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22,
+                                "IpRanges": [{"CidrIp": "%s/32" % ip, "Description": "home (ADR 0007)"}]}])])
+
+
+def current_address():
+    with urllib.request.urlopen("https://checkip.amazonaws.com", timeout=10) as r:
+        return r.read().decode().strip()
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="python3 -m bakeoff.aws", description=(__doc__ or "").split("\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    lp = sub.add_parser("launch")
+    lp.add_argument("machine_type", choices=sorted(MACHINES))
+    lp.add_argument("--run", required=True)
+    lp.add_argument("--dry-run", action="store_true")
+    for name in ("address", "terminate"):
+        sub.add_parser(name).add_argument("instance_id")
+    sub.add_parser("sweep")
+    sub.add_parser("ssh-ip")
+    args = p.parse_args(argv)
+    try:
+        if args.cmd == "launch":
+            result = launch(args.machine_type, args.run, dry_run=args.dry_run)
+        elif args.cmd == "address":
+            result = {"public_ip": address(args.instance_id)}
+        elif args.cmd == "terminate":
+            result = terminate(args.instance_id)
+        elif args.cmd == "ssh-ip":
+            ip = current_address()
+            set_ssh_address(ip)
+            result = {"ssh_from": ip + "/32"}
+        else:
+            result = sweep()
+    except (AwsError, ValueError) as e:
+        print("aws: %s" % e, file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=1))
+    if args.cmd in ("sweep", "terminate") and (result["instances"] or result["volumes"]):
+        print("aws: resources tagged Project=mcfrs are still alive", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

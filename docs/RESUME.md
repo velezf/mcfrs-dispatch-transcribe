@@ -58,9 +58,13 @@ step is needed, but matching must handle two dispatches in one transcript
 3. **Bake-off on a GPU** (ADR 0006, decision 5) on AWS, by ADR 0007's
    protocol: dispatch round first, then fireground. Done 2026-12-03: the IAM
    user and profile, quotas checked, the key pair and the security group
-   (policy limits proven by dry-run launches). Left: Frank's billing step
-   (tags, budget) and the engine servers (test-first, branch
-   `feat/aws-bakeoff`). The
+   (policy limits proven by dry-run launches), the engine servers
+   (`bakeoff/serve.py`, `bakeoff/client.py`) and the launcher
+   (`bakeoff/aws.py`: launch, address, terminate, sweep, ssh-ip; dry-runs
+   allowed for all five machines). Left: Frank's billing step (tags, budget),
+   a setup script per image and the GPU and CPU engine lists (branch
+   `feat/aws-bakeoff`). Frank expects capacity from about 05:00 on
+   2026-12-04. The
    fireground round needs a 7A1 corpus corrected on the page. Frank's PC
    (PowerSpec G526: AMD Radeon RX 7600 8 GB, Ryzen 5 8400F, 16 GB, Windows 11
    Home; where it sits: the private `home-network` repo) has no CUDA, so it
