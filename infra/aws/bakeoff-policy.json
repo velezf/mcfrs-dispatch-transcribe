@@ -26,7 +26,7 @@
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/Project": "mcfrs",
-          "ec2:InstanceType": ["g6.xlarge", "g6f.2xlarge", "g4dn.xlarge", "c8g.4xlarge"],
+          "ec2:InstanceType": ["g6.xlarge", "g6f.2xlarge", "g6f.xlarge", "g4dn.xlarge", "c8g.4xlarge"],
           "ec2:MetadataHttpTokens": "required"
         }
       }

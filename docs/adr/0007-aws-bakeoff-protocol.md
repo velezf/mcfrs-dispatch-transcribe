@@ -1,8 +1,8 @@
 # ADR 0007 — The bake-off on AWS: access, tags, machines and run protocol
 
-Status: PROPOSED 2026-12-03. Carries out ADR 0006 decision 5 (the engine is
-picked by a bake-off on a GPU). Nothing is launched until this ADR is accepted
-and Frank's steps below are done.
+Status: ACCEPTED 2026-12-03 (Frank). Carries out ADR 0006 decision 5 (the
+engine is picked by a bake-off on a GPU). Nothing is launched until Frank's
+steps below are done and the engine servers are committed.
 
 ## Context
 
@@ -67,7 +67,8 @@ and Frank's steps below are done.
    | Machine | Hardware | $/h | Image | Question it answers | Time cap |
    |---|---|---|---|---|---|
    | `g6.xlarge` | 1 × L4 (22,888 MiB), 4 vCPU, 16 GiB | 0.805 | DLAMI GPU | the main GPU run; the GPU setup is worked out here | 3 h |
-   | `g6f.2xlarge` | ¼ L4 (5,722 MiB), 8 vCPU, 32 GiB | 0.475 | DLAMI GPU | is a quarter GPU enough? (the cheapest GPU) | 2 h |
+   | `g6f.2xlarge` | ¼ L4 (5,722 MiB), 8 vCPU, 32 GiB | 0.475 | DLAMI GPU | is a quarter GPU enough? | 2 h |
+   | `g6f.xlarge` | ⅛ L4 (2,861 MiB), 4 vCPU, 16 GiB | 0.2375 | DLAMI GPU | is an eighth enough? (the cheapest GPU; added by Frank 2026-12-03 for a GPU started per incident) | 2 h |
    | `g4dn.xlarge` | 1 × T4 (16,384 MiB), 4 vCPU, 16 GiB | 0.526 | DLAMI GPU | the cheapest whole GPU (older generation) | 2 h |
    | `c8g.4xlarge` | 16 Graviton4 vCPU, 32 GiB, no GPU | 0.638 | Ubuntu 24.04 arm64 | is a CPU enough? | 2 h |
 
@@ -80,8 +81,9 @@ and Frank's steps below are done.
      `/aws/service/canonical/ubuntu/server/24.04/stable/current/arm64/hvm/ebs-gp3/ami-id`.
      Root volume 60 GiB gp3.
    - Each launch records the resolved image ID and name.
-   - If every machine ran to its cap, the round would cost about $6 plus
-     cents of disk.
+   - Every machine also pays $0.005/h for its public IPv4 address and
+     $0.08 per GB-month for its disk (Pricing API, 2026-12-03). If every
+     machine ran to its cap, the round would cost about $6.40 in all.
    - **Deferred:** `p5.4xlarge` (one H100, the upper bound and county sizing)
      until the speed-up conversation; GPUs for fine-tuning get their own ADR.
 4. **The engines and how they are timed.** The seven candidates (ADR 0006
@@ -165,8 +167,8 @@ and Frank's steps below are done.
    - **Ending a session:** nothing tagged `Project=mcfrs` may still be
      running, and no volume may remain. Claude checks this and reports it.
 
-   **Order:** `g6.xlarge`, then `g6f.2xlarge`, `g4dn.xlarge` and
-   `c8g.4xlarge`. The fireground round reuses all of this with a new `Run`
+   **Order:** `g6.xlarge`, then `g6f.2xlarge`, `g6f.xlarge`, `g4dn.xlarge`
+   and `c8g.4xlarge`. The fireground round reuses all of this with a new `Run`
    value once that corpus is corrected.
 8. **What the results report**, per engine and machine:
    - units (recall and precision), call type and WER, as on the Pi;
