@@ -137,6 +137,25 @@ waited for), not the sum of a process tree. Clip statuses: `ok`, `failed` (non-z
 exit, killed, or no transcript file), `timeout`, `error` (could not start, or the
 clip audio is missing).
 
+### Resident-model engines (GPU machines)
+
+On a GPU, loading a model takes longer than transcribing a clip, so there the
+model stays loaded in a local server and the engine command is a thin client
+(ADR 0007, decision 4). `python3 -m bakeoff.serve` keeps a NeMo or `qwen-asr`
+model loaded (`BACKENDS` in `bakeoff/serve.py`), resamples each clip to 16 kHz
+mono, and transcribes one request at a time on 127.0.0.1. whisper.cpp's
+`whisper-server` answers the same request. The engine command is then:
+
+```json
+"command": ["python3", "-m", "bakeoff.client", "http://127.0.0.1:<port>/inference", "{wav}"]
+```
+
+Wall time is then client start, upload and transcription, which is what a
+running service would see. Peak RSS covers only the client, so read GPU
+memory with `nvidia-smi` during the run. The server's own transcription time
+for each clip is in its reply (`infer_s`), and `GET /health` counts the clips
+it has transcribed.
+
 ## Scoring
 
 **Fields** (what decides, ADR 0001 Decision 3): the fields matched from the
