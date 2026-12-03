@@ -47,3 +47,9 @@ Dispatch audio and transcripts contain real addresses and sometimes patient
 detail. Recordings and reference transcripts live in the gitignored `corpus/`
 and never enter the repo. Anything shown downstream goes through
 `mcfrs-incidents`' server-side privacy transforms.
+
+## License
+
+Business Source License 1.1: see [`LICENSE`](LICENSE), which holds the
+Additional Use Grant, the Change Date and the Change License. Production use
+beyond that grant needs a commercial license from the Licensor.
