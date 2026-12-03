@@ -52,20 +52,52 @@ step is needed, but matching must handle two dispatches in one transcript
    radio talkgroup (almost always 7A1 unless a major incident), box area,
    time (24-hour clock). On his references the matcher read the talkgroup as
    a unit 13 times and the ALS/BLS level twice (24 of 79 units misfiled), and
-   found no call type for 7 of 39. Add cross street, box area and time as
-   fields. Lists to find: MCFRS's call types with their standard response
-   (number of units; once published on the MCFRS site) and the box-area maps.
+   found no call type for 7 of 39. Found 2026-12-03: the matcher's
+   instructions state the wrong order ("units, call type, address, then cross
+   street", `_INSTRUCTIONS` in `mcfrs_transcribe/match.py`). Fix there and in
+   `SCHEMA`: Frank's order, the talkgroup and ALS/BLS named as never units,
+   and fields for cross street, level, talkgroup, box area and time.
+   - **Plausibility checks** (Frank, 2026-12-03, "semi-truths"): the box
+     area and the units should agree (unless a unit is already on a call or
+     borders the county); the time read at the end is at or near the
+     transmission time; a call type gets its plan's unit types.
+   - **Sources found 2026-12-03:**
+     - *MCFRS Incident Type and Response Plan Matrix*: a public Google Sheet,
+       `https://docs.google.com/spreadsheets/d/1HEMQ15XzLcjDfvdDVfSCr4j0qtDXFILpcpShw3_YGWY`,
+       linked from the old Quicklinks page (Wayback copy, 2025). The county's
+       redesigned site no longer has Quicklinks. Its tabs:
+       - 576 incident types (code, description, response plan, priority,
+         response package);
+       - 153 response plans (units due);
+       - ProQA determinant to incident type, priority and plan (as of
+         2024-08-08);
+       - unit-type designations.
+     - *County fire boxes*:
+       `https://gis3.montgomerycountymd.gov/arcgis/rest/services/GDX/fire_box/MapServer/0`
+       has 1,241 polygons with `BEAT` (box), `SECTOR` (station area) and
+       `BATTALION`.
+
+     Where a copy lives (`mcfrs-incidents` reference data, with provenance)
+     is decided with that work.
+   - **The check is a re-match:** run the 39 references Frank already
+     corrected again, before and after. No new editing (Frank, 2026-12-03:
+     not redoing transcript editing).
 3. **Bake-off on a GPU** (ADR 0006, decision 5) on AWS, by ADR 0007's
    protocol: dispatch round first, then fireground. Done 2026-12-03: the IAM
    user and profile, quotas checked, the key pair and the security group
    (policy limits proven by dry-run launches), the engine servers
    (`bakeoff/serve.py`, `bakeoff/client.py`) and the launcher
    (`bakeoff/aws.py`: launch, address, terminate, sweep, ssh-ip; dry-runs
-   allowed for all five machines). Left: Frank's billing step (tags, budget),
-   a setup script per image and the GPU and CPU engine lists (branch
-   `feat/aws-bakeoff`). Frank expects capacity from about 05:00 on
-   2026-12-04. The
-   fireground round needs a 7A1 corpus corrected on the page. Frank's PC
+   allowed for all five machines), all merged 2026-12-03. Frank's emergency
+   stop: `infra/aws/stop-all.sh` (`status.sh` lists only; `infra/aws/README.md`).
+   Left: Frank's billing step (tags, budget), a setup script per image and
+   the GPU and CPU engine lists. Frank expects capacity from about 05:00 on
+   2026-12-04. **The fireground round has no references:** Frank will not
+   correct more transcripts (2026-12-03), so ADR 0006 decision 5 ("pick by
+   field accuracy on the fireground corpus") needs another yardstick, for
+   example agreement with the dispatch-round winner, the plausibility checks
+   above, or Frank choosing between engines only where they disagree. To
+   decide before that round. Frank's PC
    (PowerSpec G526: AMD Radeon RX 7600 8 GB, Ryzen 5 8400F, 16 GB, Windows 11
    Home; where it sits: the private `home-network` repo) has no CUDA, so it
    suits only Vulkan inference tests in whisper.cpp, not the NVIDIA tools or
