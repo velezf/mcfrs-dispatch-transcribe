@@ -1,0 +1,249 @@
+"""The AWS launcher for the bake-off machines (ADR 0007).
+
+No test calls AWS: a fake runner stands in for the `aws` CLI and records each call.
+The machine table is checked against ADR 0007's table and the IAM policy's allowlist,
+so the three cannot drift apart.
+"""
+import json
+import pathlib
+import re
+import unittest
+
+from bakeoff import aws
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+RUN = "dispatch-2026-12"
+SG = "sg-0123456789abcdef0"
+
+
+class FakeAws:
+    """Answers `aws` calls by their first two words; records every call."""
+
+    def __init__(self, answers):
+        self.answers = answers           # {"ec2 run-instances": (rc, stdout, stderr) or callable}
+        self.calls = []
+
+    def __call__(self, args):
+        self.calls.append(list(args))
+        key = " ".join(args[:2])
+        if key not in self.answers:
+            raise AssertionError("unexpected aws call: %s" % " ".join(args))
+        answer = self.answers[key]
+        return answer(args) if callable(answer) else answer
+
+    def called(self, key):
+        return [c for c in self.calls if " ".join(c[:2]) == key]
+
+
+def arg(args, flag):
+    return args[args.index(flag) + 1]
+
+
+def tags_of(spec):
+    return {t["Key"]: t["Value"] for t in spec["Tags"]}
+
+
+class TestRunInstancesArgs(unittest.TestCase):
+    def setUp(self):
+        self.args = aws.run_instances_args("g6.xlarge", RUN, SG)
+
+    def test_names_the_profile_region_type_key_and_security_group(self):
+        self.assertEqual(self.args[:2], ["ec2", "run-instances"])
+        self.assertEqual(arg(self.args, "--profile"), "mcfrs-transcribe")
+        self.assertEqual(arg(self.args, "--region"), "us-east-1")
+        self.assertEqual(arg(self.args, "--instance-type"), "g6.xlarge")
+        self.assertEqual(arg(self.args, "--key-name"), "mcfrs-bakeoff")
+        self.assertEqual(arg(self.args, "--security-group-ids"), SG)
+        self.assertEqual(arg(self.args, "--count"), "1")
+
+    def test_gpu_machine_uses_the_dlami_parameter(self):
+        self.assertEqual(arg(self.args, "--image-id"), "resolve:ssm:" + aws.IMAGES["gpu"])
+        self.assertIn("deeplearning", aws.IMAGES["gpu"])
+
+    def test_requires_imdsv2_and_terminates_on_shutdown(self):
+        self.assertIn("HttpTokens=required", arg(self.args, "--metadata-options"))
+        self.assertEqual(arg(self.args, "--instance-initiated-shutdown-behavior"), "terminate")
+
+    def test_root_volume_is_encrypted_gp3_deleted_on_termination(self):
+        [bdm] = json.loads(arg(self.args, "--block-device-mappings"))
+        self.assertEqual(bdm["DeviceName"], "/dev/sda1")
+        self.assertEqual(bdm["Ebs"], {"VolumeSize": 125, "VolumeType": "gp3", "Encrypted": True,
+                                      "DeleteOnTermination": True})
+
+    def test_instance_volume_and_interface_all_carry_the_tags(self):
+        specs = json.loads(arg(self.args, "--tag-specifications"))
+        self.assertEqual(sorted(s["ResourceType"] for s in specs), ["instance", "network-interface", "volume"])
+        for s in specs:
+            self.assertEqual(tags_of(s), {"Project": "mcfrs", "Workload": "bakeoff", "Run": RUN,
+                                          "ManagedBy": "claude-code", "Name": "mcfrs-bakeoff-g6.xlarge"})
+
+    def test_user_data_schedules_shutdown_at_the_time_cap(self):
+        self.assertIn("shutdown -h +180", arg(self.args, "--user-data"))
+
+    def test_not_a_dry_run_unless_asked(self):
+        self.assertNotIn("--dry-run", self.args)
+        self.assertIn("--dry-run", aws.run_instances_args("g6.xlarge", RUN, SG, dry_run=True))
+
+    def test_cpu_machine_uses_ubuntu_arm64_and_its_own_disk_and_cap(self):
+        args = aws.run_instances_args("c8g.4xlarge", RUN, SG)
+        self.assertEqual(arg(args, "--image-id"), "resolve:ssm:" + aws.IMAGES["arm"])
+        self.assertIn("arm64", aws.IMAGES["arm"])
+        [bdm] = json.loads(arg(args, "--block-device-mappings"))
+        self.assertEqual(bdm["Ebs"]["VolumeSize"], 60)
+        self.assertIn("shutdown -h +120", arg(args, "--user-data"))
+
+    def test_a_type_outside_the_table_is_refused(self):
+        with self.assertRaises(ValueError) as cm:
+            aws.run_instances_args("p5.4xlarge", RUN, SG)
+        self.assertIn("g6.xlarge", str(cm.exception))
+
+    def test_a_malformed_run_value_is_refused(self):
+        for bad in ("", "dispatch", "dispatch-2026-1", "test-2026-12", "dispatch-2026-12 x"):
+            with self.subTest(run=bad), self.assertRaises(ValueError):
+                aws.run_instances_args("g6.xlarge", bad, SG)
+
+
+class TestMachineTableMatchesItsAuthorities(unittest.TestCase):
+    def test_matches_adr_0007_table_types_and_caps(self):
+        adr = (REPO / "docs/adr/0007-aws-bakeoff-protocol.md").read_text()
+        rows = dict(re.findall(r"^\s*\| `([a-z0-9.]+)` \|.*\| (\d+) h \|\s*$", adr, re.M))
+        self.assertEqual({t: int(h) for t, h in rows.items()},
+                         {t: m.cap_h for t, m in aws.MACHINES.items()})
+
+    def test_matches_the_iam_policy_allowlist(self):
+        policy = json.loads((REPO / "infra/aws/bakeoff-policy.json").read_text())
+        [allow] = [s for s in policy["Statement"] if s["Sid"] == "LaunchOnlyAllowlistedTypesTaggedWithImdsV2"]
+        self.assertEqual(sorted(allow["Condition"]["StringEquals"]["ec2:InstanceType"]), sorted(aws.MACHINES))
+
+
+def describe_instances(*instances):
+    return (0, json.dumps({"Reservations": [{"Instances": list(instances)}] if instances else []}), "")
+
+
+def instance(iid="i-0abc", state="running", project="mcfrs", **extra):
+    tags = [{"Key": "Project", "Value": project}] if project else []
+    return dict({"InstanceId": iid, "InstanceType": "g6.xlarge", "State": {"Name": state}, "Tags": tags}, **extra)
+
+
+CLEAN = {
+    "ec2 describe-instances": describe_instances(),
+    "ec2 describe-volumes": (0, json.dumps({"Volumes": []}), ""),
+    "ec2 describe-security-groups": (0, json.dumps({"SecurityGroups": [{"GroupId": SG}]}), ""),
+}
+
+
+class TestSweep(unittest.TestCase):
+    def test_nothing_left_is_clean(self):
+        fake = FakeAws(dict(CLEAN))
+        self.assertEqual(aws.sweep(fake), {"instances": [], "volumes": []})
+        for c in fake.calls:
+            self.assertIn("Name=tag:Project,Values=mcfrs", c)
+
+    def test_reports_leftover_instances_and_volumes(self):
+        fake = FakeAws(dict(CLEAN, **{
+            "ec2 describe-instances": describe_instances(instance("i-1", "running"), instance("i-2", "stopped")),
+            "ec2 describe-volumes": (0, json.dumps({"Volumes": [{"VolumeId": "vol-9", "State": "available"}]}), ""),
+        }))
+        left = aws.sweep(fake)
+        self.assertEqual([(i["id"], i["state"]) for i in left["instances"]], [("i-1", "running"), ("i-2", "stopped")])
+        self.assertEqual([v["id"] for v in left["volumes"]], ["vol-9"])
+
+    def test_an_aws_error_raises(self):
+        fake = FakeAws(dict(CLEAN, **{"ec2 describe-instances": (254, "", "AccessDenied")}))
+        with self.assertRaises(aws.AwsError):
+            aws.sweep(fake)
+
+
+class TestLaunch(unittest.TestCase):
+    def launched(self, args):
+        return (0, json.dumps({"Instances": [{"InstanceId": "i-0new", "ImageId": "ami-1",
+                                              "Placement": {"AvailabilityZone": "us-east-1d"},
+                                              "LaunchTime": "2026-12-04T10:00:00+00:00"}]}), "")
+
+    def test_launches_into_the_tagged_security_group_and_returns_a_record(self):
+        fake = FakeAws(dict(CLEAN, **{"ec2 run-instances": self.launched}))
+        record = aws.launch("g6.xlarge", RUN, runner=fake)
+        [call] = fake.called("ec2 run-instances")
+        self.assertEqual(arg(call, "--security-group-ids"), SG)
+        self.assertEqual(record, {"instance_id": "i-0new", "instance_type": "g6.xlarge", "run": RUN,
+                                  "zone": "us-east-1d", "image_id": "ami-1", "cap_h": 3,
+                                  "launch_time": "2026-12-04T10:00:00+00:00"})
+        [sg_call] = fake.called("ec2 describe-security-groups")
+        self.assertIn("Name=group-name,Values=mcfrs-bakeoff-ssh", sg_call)
+        self.assertIn("Name=tag:Project,Values=mcfrs", sg_call)
+
+    def test_refuses_while_another_bakeoff_instance_is_alive(self):
+        fake = FakeAws(dict(CLEAN, **{"ec2 describe-instances": describe_instances(instance("i-old", "running")),
+                                      "ec2 run-instances": self.launched}))
+        with self.assertRaises(aws.AwsError) as cm:
+            aws.launch("g6.xlarge", RUN, runner=fake)
+        self.assertIn("i-old", str(cm.exception))
+        self.assertEqual(fake.called("ec2 run-instances"), [])
+
+    def test_refuses_without_exactly_one_security_group(self):
+        for groups in ([], [{"GroupId": "sg-1"}, {"GroupId": "sg-2"}]):
+            fake = FakeAws(dict(CLEAN, **{"ec2 describe-security-groups":
+                                          (0, json.dumps({"SecurityGroups": groups}), ""),
+                                          "ec2 run-instances": self.launched}))
+            with self.subTest(groups=len(groups)), self.assertRaises(aws.AwsError):
+                aws.launch("g6.xlarge", RUN, runner=fake)
+            self.assertEqual(fake.called("ec2 run-instances"), [])
+
+    def test_dry_run_reports_success_from_dryrunoperation(self):
+        fake = FakeAws(dict(CLEAN, **{"ec2 run-instances": (254, "", "An error occurred (DryRunOperation) ...")}))
+        self.assertEqual(aws.launch("g6.xlarge", RUN, dry_run=True, runner=fake), {"dry_run": "allowed"})
+        self.assertIn("--dry-run", fake.called("ec2 run-instances")[0])
+
+    def test_dry_run_refusal_raises(self):
+        fake = FakeAws(dict(CLEAN, **{"ec2 run-instances": (254, "", "An error occurred (UnauthorizedOperation) ...")}))
+        with self.assertRaises(aws.AwsError) as cm:
+            aws.launch("g6.xlarge", RUN, dry_run=True, runner=fake)
+        self.assertIn("UnauthorizedOperation", str(cm.exception))
+
+
+class TestTerminate(unittest.TestCase):
+    def test_terminates_waits_and_sweeps(self):
+        fake = FakeAws(dict(CLEAN, **{
+            "ec2 describe-instances": lambda a: describe_instances(instance("i-0abc"))
+                                      if "--instance-ids" in a else describe_instances(),
+            "ec2 terminate-instances": (0, "{}", ""),
+            "ec2 wait": (0, "", ""),
+        }))
+        self.assertEqual(aws.terminate("i-0abc", runner=fake), {"instances": [], "volumes": []})
+        self.assertIn("i-0abc", fake.called("ec2 terminate-instances")[0])
+        [wait] = fake.called("ec2 wait")
+        self.assertEqual(wait[2:3], ["instance-terminated"])
+
+    def test_refuses_an_instance_without_the_project_tag(self):
+        fake = FakeAws(dict(CLEAN, **{"ec2 describe-instances": describe_instances(instance("i-x", project=None))}))
+        with self.assertRaises(aws.AwsError):
+            aws.terminate("i-x", runner=fake)
+        self.assertEqual(fake.called("ec2 terminate-instances"), [])
+
+
+class TestSshAddress(unittest.TestCase):
+    def test_replaces_the_rule_with_the_current_address(self):
+        groups = {"SecurityGroups": [{"GroupId": SG, "IpPermissions": [
+            {"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22, "IpRanges": [{"CidrIp": "198.51.100.7/32"}]}]}]}
+        fake = FakeAws(dict(CLEAN, **{
+            "ec2 describe-security-groups": (0, json.dumps(groups), ""),
+            "ec2 revoke-security-group-ingress": (0, "{}", ""),
+            "ec2 authorize-security-group-ingress": (0, "{}", ""),
+        }))
+        aws.set_ssh_address("203.0.113.5", runner=fake)
+        [revoke] = fake.called("ec2 revoke-security-group-ingress")
+        self.assertIn("198.51.100.7/32", " ".join(revoke))
+        [grant] = fake.called("ec2 authorize-security-group-ingress")
+        self.assertIn("203.0.113.5/32", " ".join(grant))
+        self.assertNotIn("0.0.0.0/0", " ".join(grant))
+
+    def test_a_malformed_address_is_refused_before_any_call(self):
+        for bad in ("", "0.0.0.0/0", "203.0.113", "example.com", "203.0.113.5; rm"):
+            fake = FakeAws(dict(CLEAN))
+            with self.subTest(addr=bad), self.assertRaises(ValueError):
+                aws.set_ssh_address(bad, runner=fake)
+            self.assertEqual(fake.calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
