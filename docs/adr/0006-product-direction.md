@@ -4,6 +4,8 @@ Status: PROPOSED 2026-12-03 (Frank's decisions, this date). Supersedes parts
 of ADR 0001 (where the engines run; its "keeps up with dispatch volume" pick
 rule) and of ADR 0005 (the Anthropic API as the only route to Claude). Their
 other decisions stand.
+Decision 5 (the engine is picked by a bake-off) is superseded by ADR 0009
+(2026-12-04): Qwen3-ASR is trained on MCFRS dispatch instead.
 
 ## Context
 

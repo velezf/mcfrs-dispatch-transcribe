@@ -1,0 +1,190 @@
+# ADR 0009 — Train Qwen3-ASR-0.6B-mcfrs, a speech model for MCFRS dispatch
+
+Status: ACCEPTED 2026-12-04 (Frank). Supersedes ADR 0006 decision 5 (the engine is
+picked by a bake-off): the bake-off ends, and its results in ADR 0001 are the
+baseline to beat. ADR 0006's other decisions stand. Decision 6 there
+(commercial use) is met: the base models are Apache-2.0.
+
+## Context
+
+- **Frank, 2026-12-04:**
+  - "lets not run anymore bake off … we need to fork Qwen-ASR and train it";
+  - not an "engine": MCFRS has fire engines;
+  - "we need to be in the 99% range for this to be useful";
+  - with an app that shows the best guess, "i could correct a bunch over
+    several days";
+  - the app should use the three engines given to the matcher "if thats
+    better".
+- **Where off-the-shelf engines stop** (ADR 0001, AWS dispatch round, fixed
+  matcher):
+  - the best is Whisper `large-v3-turbo` on CPU, with 62 % of units and 68 %
+    of call types;
+  - the matcher on Frank's clean references finds 59 of 62 units, so the
+    errors are speech-to-text, mostly unit numbers;
+  - with Opus as the matcher, the best engine reaches 72 % of units (on 28
+    calls).
+- **Training on radio audio already helps on our clips.** The community P25
+  fine-tune of Qwen3-ASR-0.6B against stock 0.6B, on `g6.xlarge`:
+  - units: 30 against 19;
+  - call types: 23 against 15;
+  - WER: 34 % against 47 %.
+- **The P25 recipe** (its model card, source 2):
+  - full fine-tuning of the text decoder, with the audio encoder frozen
+    ("the challenge is vocabulary, not acoustics");
+  - about 24,800 calls labeled by machine and quality-filtered;
+  - sox band-pass 300–3400 Hz and MDC-1200 notches;
+  - numbers normalized to digits;
+  - 3 epochs at 2e-5, which took 3.4 h on two RTX 3090 Ti.
+- **Qwen ships a fine-tuning script:** `finetuning/qwen3_asr_sft.py`
+  (Apache-2.0, source 1). It trains on JSONL lines of audio path and
+  `language English<asr_text>` text.
+- **Data:**
+  - the scanner keeps calls for 7 days (`mcfrs-scanner` ADR 0004,
+    decision 4);
+  - 7A2 dispatch is about 500 to 1,000 transmissions a day, about 75 MB;
+  - the archive in decision 3 started 2026-12-04 with 2,206 transmissions
+    (3.33 h);
+  - the Pi has 15 GB free.
+
+## Decision
+
+1. **The model is Qwen3-ASR-0.6B-mcfrs.**
+   - It is fine-tuned from the P25 model, at the revision pinned in
+     `infra/aws/versions.env`.
+   - Two baselines are measured beside it on the same test set:
+     - stock Qwen3-ASR-0.6B trained on the same data;
+     - the P25 model untrained, given the apparatus roster as context.
+2. **The bar is 99 %,** measured on the frozen gold test set (decision 4)
+   after matching:
+   - Precision of at least 99 % on what the system reports for units, call
+     type (incident type and level), assigned talkgroup and time.
+   - A call it cannot vouch for (failed checks, disagreeing hypotheses) is
+     flagged, not guessed.
+   - Recall, and the share of calls flagged, are reported beside it; their
+     targets are set after the first run.
+   - Telling 99 % from 97 % takes a few hundred units, so the test set holds
+     at least 200 gold calls.
+   - Until the bar is met, everything the system shows is marked unverified.
+3. **Data stays on the Pi, 7A2 dispatch only for now.**
+   - Every 7A2 transmission (audio and recorder JSON) is copied from the
+     scanner's spool into `corpus/archive/7A2/<UTC day>/`, before the 7-day
+     prune. That path is gitignored, owned by the Pi's login user, mode
+     0750, never served.
+   - It was started by hand on 2026-12-04. A daily timer, written test-first
+     in this repo, takes over.
+   - The radio IDs in the JSON stay on the Pi. Anything sent to a GPU is the
+     audio and a clip ID only.
+   - Fireground talkgroups come later, by a later decision.
+4. **Labels in two tiers, one style.**
+   - **Style guide first:** `docs/transcript-style.md`.
+     - Numbers as digits.
+     - Units as spoken with digits ("Paramedic Engine 714").
+     - The level as read ("ALS 1").
+     - The talkgroup as read ("7 Alpha 1").
+     - The time as four digits ("1432").
+     - The other dispatch terms in MCFRS's wording.
+
+     Every label, Frank's and the machine's, follows it.
+   - **Gold:** Frank's corrections in the app (decision 5).
+     - Whole days are set aside as the test split, and other whole days as
+       the dev split, so a repeated dispatch or one dispatcher's shift
+       cannot leak into training.
+     - The test split is frozen before the first training run and never
+       trained on.
+     - The 39 bake-off references join it.
+   - **Silver:** the volume.
+     - Three engines transcribe each archived call: Whisper `large-v3-turbo`
+       with the Pi's prompt, the P25 model and Parakeet.
+     - Claude merges them into one transcript in the style, given the closed
+       lists (apparatus roster, the county's 404 incident types, talkgroups;
+       county streets when they exist).
+     - Opus does the merging, or Sonnet if the gold check shows it as good.
+     - A silver label is kept only if the matcher's checks pass.
+     - Its error rate is measured against gold before it is trained on.
+5. **The correction app.**
+   - `bakeoff/refs_page.py` grows into it, written test-first. It runs on
+     the Pi only, on 127.0.0.1:8096, reached by SSH tunnel (the port table
+     row in `~/code/CLAUDE.md`).
+   - For each call it shows:
+     - the audio;
+     - the merged best guess, ready to edit;
+     - the three engines' transcripts;
+     - the matched fields to confirm.
+   - The queue puts first the calls where the engines disagree or a check
+     fails, so Frank's time goes where it teaches the most.
+   - Keyboard first. Saves go to `corpus/`.
+   - Before the app relies on the merged guess, it is compared on the 39
+     references with each engine alone (WER and units).
+6. **Engines run in batches on a GPU in Frank's AWS account,** under ADR
+   0007's protocol.
+   - Machine: `g6.xlarge`, already in the policy.
+   - Tags: `Workload=labeling`, `Run=mcfrs-asr-label-<n>`.
+   - A time cap per batch, and the stop scripts.
+   - All three engines take about 2 s per call on it.
+   - If AWS is unavailable, the Pi runs Parakeet and the P25 model. Two
+     engines, about 25 s per call.
+7. **Training.**
+   - Frank's fork of `QwenLM/Qwen3-ASR`, keeping its license and notices.
+     The fine-tuning script is used as shipped, and our changes go on a
+     branch:
+     - freezing the audio encoder;
+     - masking the prompt out of the loss, if the script does not already;
+     - the shared preprocessing.
+   - Recipe:
+     - text decoder only, learning rate at most 2e-5 on a cosine schedule;
+     - 2 to 3 epochs, stopping early on the dev split, in bf16;
+     - the same sox preprocessing at training time and live.
+   - Machine:
+     - one `g6.xlarge` (L4, 24 GB);
+     - tags `Workload=training`, `Run=mcfrs-asr-<n>`;
+     - a time cap per run, and the stop scripts.
+   - Each round runs train, test, error analysis, then the errors go back
+     into the app's queue.
+8. **Sharing.** The training audio is public: unencrypted dispatch,
+   broadcast in the clear and legal to receive (Frank, 2026-12-04: "the
+   radio data its training on is public"). Encrypted talkgroups are never
+   decoded, so they are never in it.
+   - **The weights can be published on Hugging Face,** at Frank's call, as
+     the P25 model was. The license is Apache-2.0, with the base models'
+     notices and the P25 model's attribution.
+   - **Before a release, a memorization check:**
+     - blank and noise inputs must not produce addresses or complaints from
+       the training set;
+     - probes for training addresses must not recall them.
+
+     Dispatch pairs addresses with medical complaints.
+   - **Audio, transcripts and labels still never go into git** (this repo's
+     CLAUDE.md). Publishing a dataset would be a separate decision.
+   - **Until a release,** the weights live on the Pi or in Frank's AWS
+     account.
+9. **Cost, estimated.**
+   - Merging with Opus: about $0.015 a call with three transcripts in, so
+     about $45 per 3,000 calls (Anthropic API, separate from the AWS
+     budget).
+   - GPU transcription: about $1 per few thousand calls.
+   - Training: a few dollars a run.
+   - Each AWS step stays inside the `Project=mcfrs` budget, or Frank raises
+     it first.
+
+## Alternatives considered
+
+- **More off-the-shelf testing:** ended. The best is 62 % of units, far
+  from 99 %.
+- **Fine-tuning Whisper `large-v3-turbo`,** the best untrained engine: much
+  larger and slower to train, with no published recipe for P25 audio. It is
+  the fallback if Qwen stalls.
+- **LoRA instead of full decoder fine-tuning:** kept in reserve, if a small
+  gold set overfits.
+- **Contextual biasing without training:** measured as a baseline
+  (decision 1), not chosen. It cannot reach the encoder's mishearings.
+- **Volunteers at the stations labeling:** later, by its own ADR (access,
+  consent, patient privacy).
+
+## Sources
+
+1. https://github.com/QwenLM/Qwen3-ASR/blob/main/finetuning/README.md
+   (`qwen3_asr_sft.py`, Apache-2.0), read 2026-12-04
+2. https://huggingface.co/AuggieActual/qwen3-asr-p25-0.6B, the model card
+   at the revision pinned in `infra/aws/versions.env`, read 2026-12-04
+3. https://arxiv.org/abs/2601.21337 (Qwen3-ASR technical report)
+4. ADR 0001 (AWS dispatch round), ADR 0007, ADR 0008

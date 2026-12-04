@@ -1,8 +1,22 @@
 # RESUME — mcfrs-dispatch-transcribe
 
-## Status (2026-12-03)
+## Status (2026-12-04)
 
-Decisions: ADRs 0001–0006 (index below). Direction (ADR 0006, 2026-12-03):
+**2026-12-04:**
+- **AWS dispatch round done:** `g6.xlarge`, `g4dn.xlarge` and `c8g.4xlarge`
+  ran all 7 engines; `g6f` had no capacity. Results in ADR 0001, "AWS
+  dispatch round". All terminated, about $2.50.
+- **Matcher fixed and merged** (`20edd28`): Frank's dispatch order, the
+  level and talkgroup never units, new template fields, the county's 404
+  incident types (`mcfrs-incidents` `77d6b48`). On Frank's references it
+  misfiles 3 units instead of 24. Everything re-scored.
+- **Frank ended the bake-off:** the best engine finds 62 % of units against
+  a 99 % bar. Next is training Qwen3-ASR-0.6B-mcfrs (ADR 0009, ACCEPTED).
+- **The 7A2 archive started** (ADR 0009, decision 3): 2,206 transmissions
+  (3.33 h) in `corpus/archive/7A2/` on the Pi, copied by hand until the
+  timer exists.
+
+Decisions: ADRs 0001–0009 (index below). Direction (ADR 0006, 2026-12-03):
 a fireground aid for chief officers that a county could buy, running on
 premises or in the cloud; the Pi is the receiver for Frank's setup.
 Built on 2026-12-02:
@@ -36,6 +50,12 @@ ADR index:
   picked by a GPU bake-off on fireground audio.
 - `docs/adr/0007-aws-bakeoff-protocol.md` (ACCEPTED 2026-12-03): the AWS
   bake-off's identity, tags, machines and run protocol.
+- `docs/adr/0008-bakeoff-machines-in-parallel.md` (ACCEPTED 2026-12-04): one
+  instance of each type at a time; outcome of the round.
+- `docs/adr/0009-train-qwen3-asr-mcfrs.md` (ACCEPTED 2026-12-04): train
+  Qwen3-ASR-0.6B-mcfrs from the P25 model. Covers the 99 % bar, the archive,
+  the style guide, gold and silver labels, the correction app and GPU
+  batches. Supersedes ADR 0006 decision 5.
 
 **Corpus unit:** one dispatcher transmission on 7A2, 8 s or longer. Frank,
 2026-12-02: about 95 % of 7A2 transmissions carry one dispatch; a busy
@@ -45,63 +65,58 @@ step is needed, but matching must handle two dispatches in one transcript
 
 ## Next steps
 
-1. **Bake-off on the Pi: done 2026-12-03** (ADR 0001, "Bake-off results").
-   No engine is good enough yet, and the pick moves to step 3.
-2. **Matcher: teach it the call template.** Frank, 2026-12-03: a dispatch
-   reads address, cross street, call type (sometimes with ALS or BLS), units,
-   radio talkgroup (almost always 7A1 unless a major incident), box area,
-   time (24-hour clock). On his references the matcher read the talkgroup as
-   a unit 13 times and the ALS/BLS level twice (24 of 79 units misfiled), and
-   found no call type for 7 of 39. Found 2026-12-03: the matcher's
-   instructions state the wrong order ("units, call type, address, then cross
-   street", `_INSTRUCTIONS` in `mcfrs_transcribe/match.py`). Fix there and in
-   `SCHEMA`: Frank's order, the talkgroup and ALS/BLS named as never units,
-   and fields for cross street, level, talkgroup, box area and time.
-   - **Plausibility checks** (Frank, 2026-12-03, "semi-truths"): the box
-     area and the units should agree (unless a unit is already on a call or
-     borders the county); the time read at the end is at or near the
-     transmission time; a call type gets its plan's unit types.
-   - **Sources found 2026-12-03:**
-     - *MCFRS Incident Type and Response Plan Matrix*: a public Google Sheet,
-       `https://docs.google.com/spreadsheets/d/1HEMQ15XzLcjDfvdDVfSCr4j0qtDXFILpcpShw3_YGWY`,
-       linked from the old Quicklinks page (Wayback copy, 2025). The county's
-       redesigned site no longer has Quicklinks. Its tabs:
-       - 576 incident types (code, description, response plan, priority,
-         response package);
-       - 153 response plans (units due);
-       - ProQA determinant to incident type, priority and plan (as of
-         2024-08-08);
-       - unit-type designations.
-     - *County fire boxes*:
+1. **Bake-offs: ended 2026-12-04** (Frank). Results in ADR 0001: the Pi
+   2026-12-03, AWS 2026-12-04. Two follow-ups, test-first, fold into ADR
+   0009's work:
+   - Both setup scripts stop at their last step: `read` exits 1 on an IMDS
+     token with no newline.
+   - `bakeoff.aws terminate` exits 1 while another instance is alive.
+2. **Matcher: template fixed 2026-12-04** (`20edd28`). Left:
+   - **Plausibility checks** (Frank, 2026-12-03, "semi-truths"): the units
+     should fit the box area (unless already on a call, or bordering the
+     county); the time read last is the transmission time, or within a
+     minute; an incident type gets its response plan's unit types.
+     Sources:
+     - the response plans in the county's matrix (`mcfrs-incidents` now
+       ships its CONSOLIDATED INCIDENT TYPES tab);
+     - the fire boxes,
        `https://gis3.montgomerycountymd.gov/arcgis/rest/services/GDX/fire_box/MapServer/0`
-       has 1,241 polygons with `BEAT` (box), `SECTOR` (station area) and
-       `BATTALION`.
+       (1,241 polygons);
+     - the apparatus roster in `mcfrs-incidents` (`data/stations.json`).
 
-     Where a copy lives (`mcfrs-incidents` reference data, with provenance)
-     is decided with that work.
-   - **The check is a re-match:** run the 39 references Frank already
-     corrected again, before and after. No new editing (Frank, 2026-12-03:
-     not redoing transcript editing).
-3. **Bake-off on a GPU** (ADR 0006, decision 5) on AWS, by ADR 0007's
-   protocol: dispatch round first, then fireground. Done 2026-12-03: the IAM
-   user and profile, quotas checked, the key pair and the security group
-   (policy limits proven by dry-run launches), the engine servers
-   (`bakeoff/serve.py`, `bakeoff/client.py`) and the launcher
-   (`bakeoff/aws.py`: launch, address, terminate, sweep, ssh-ip; dry-runs
-   allowed for all five machines), all merged 2026-12-03. Frank's emergency
-   stop: `infra/aws/stop-all.sh` (`status.sh` lists only; `infra/aws/README.md`).
-   Left: Frank's billing step (tags, budget), a setup script per image and
-   the GPU and CPU engine lists. Frank expects capacity from about 05:00 on
-   2026-12-04. **The fireground round has no references:** Frank will not
-   correct more transcripts (2026-12-03), so ADR 0006 decision 5 ("pick by
-   field accuracy on the fireground corpus") needs another yardstick, for
-   example agreement with the dispatch-round winner, the plausibility checks
-   above, or Frank choosing between engines only where they disagree. To
-   decide before that round. Frank's PC
-   (PowerSpec G526: AMD Radeon RX 7600 8 GB, Ryzen 5 8400F, 16 GB, Windows 11
-   Home; where it sits: the private `home-network` repo) has no CUDA, so it
-   suits only Vulkan inference tests in whisper.cpp, not the NVIDIA tools or
-   fine-tuning.
+     Checking units against the roster comes first: it raises precision on
+     unit numbers for every model.
+   - **County streets** (Frank, 2026-12-04): the street centerline layer,
+     `https://gis3.montgomerycountymd.gov/arcgis/rest/services/GDX/street_centerline/MapServer/0`
+     (50,540 segments, 9,348 names, with address ranges). Code snaps the
+     extracted street to it, narrowed by the box area; it is not put in the
+     prompt (too large to choose from reliably). This is also the geocoding
+     ADR 0001 needs before addresses are scored. It lives in
+     `mcfrs-incidents` like the hydrants: an import script, not committed
+     data.
+   - **The matcher model:** Haiku with escalation to a stronger model when a
+     check fails. Opus found about 18 points more units than Haiku from
+     garbled transcripts (ADR 0001); ADR 0009 uses it to write training
+     labels.
+   - **Seven reference call types** where Haiku and Sonnet disagree need a
+     rule or Frank's choice before they serve as truth.
+3. **Train Qwen3-ASR-0.6B-mcfrs** (ADR 0009, ACCEPTED 2026-12-04), in
+   this order:
+   1. A daily archive timer for 7A2 (test-first). Until then, the copy is
+      repeated by hand within each week.
+   2. `docs/transcript-style.md`.
+   3. The correction app (`bakeoff/refs_page.py` grows into it), after
+      checking on the 39 references that the merged three-engine guess
+      beats each engine alone.
+   4. GPU labeling batches and silver labels.
+   5. Frank corrects over several days; the test split is frozen.
+   6. Training runs, each scored against the 99 % bar.
+
+   The fireground round waits until dispatch reaches the bar. Frank's PC
+   (PowerSpec G526: AMD Radeon RX 7600 8 GB, Ryzen 5 8400F, 16 GB, Windows
+   11 Home; where it sits: the private `home-network` repo) has no CUDA, so
+   it suits only Vulkan inference tests in whisper.cpp, not the NVIDIA
+   tools or fine-tuning.
 4. **Configuration seams** (ADR 0006, decisions 1–4): the Claude client
    (Bedrock, Claude Platform on AWS, or the Anthropic API), the audio source
    adapter, the engine per talkgroup.

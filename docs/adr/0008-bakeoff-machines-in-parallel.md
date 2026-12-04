@@ -60,3 +60,30 @@ a time" and its fixed order. Everything else in ADR 0007 stands.
   others from it: this saves setup time. But the policy grants no
   `ec2:CreateImage`, and the image and its snapshot would also need tagging
   and cleanup. Not worth it for one round.
+
+## Outcome (2026-12-04)
+
+- **Launches:**
+  - `g6.xlarge` at 12:16Z, `c8g.4xlarge` at 12:26Z and `g4dn.xlarge` at
+    12:32Z, each on the first try.
+  - `g6f.2xlarge` and `g6f.xlarge` never launched (no capacity, 12:32 to
+    13:47Z). Frank closed them out; ADR 0001, "AWS dispatch round", has the
+    inference and the notes.
+- **Decision 2 was changed on the day, by Frank (12:32Z).** The remaining
+  GPU machines launched before `g6.xlarge`'s setup had passed its GPU check,
+  because capacity is usually gone by 8 am ET. The cost accepted was about
+  $0.60 of machine time if the check failed. In the event:
+  - The check passed, but it only asked whether CUDA was available.
+  - The fault showed up in `g6.xlarge`'s run instead: every PyTorch engine
+    failed every clip, because the image's `LD_LIBRARY_PATH` broke cuDNN.
+  - The fix (`6aa7434`, which also made the check run a convolution)
+    reached `g4dn.xlarge` before its engines ran. So the fault was paid for
+    once, as decision 2 intended.
+- **Two faults left for after the round, test-first:**
+  - Both setup scripts stop at their last step (reading the instance
+    details from IMDS), because `read` exits 1 on a token with no trailing
+    newline. Each machine's `instance.txt` was written by hand, with a note
+    saying so.
+  - `python3 -m bakeoff.aws terminate` exits 1 whenever another bake-off
+    instance is alive. That rule was written for one machine at a time; it
+    should judge only the instance it terminated and that instance's volume.

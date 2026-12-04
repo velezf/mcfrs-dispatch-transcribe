@@ -158,6 +158,92 @@ The address is not scored until geocoding exists. Full report:
   (ADR 0006, Context).
 - Not checked: whether long engine runs cause OP25 audio underruns.
 
+## AWS dispatch round (2026-12-04)
+
+Run by ADR 0007's protocol, with the machines in parallel (ADR 0008).
+Scored with the fixed matcher (`20edd28`: Frank's dispatch order, the
+county's 404 incident types, the level and talkgroup never units), which
+also re-scored the Pi's engines. Full report: `corpus/report.md` on the Pi.
+On Frank's references the fixed matcher finds 59 of 62 units (the old one
+misfiled 24 of 79) and 35 of 39 call types. The truth is 58 units and 34
+scored call types. Call type is now the county's incident type, stricter
+than the 19 dashboard categories before, so these numbers are not
+comparable with the Pi table above.
+
+| Engine (machine) | Units recall | Units precision | Call type | WER | Median s per call |
+|---|---|---|---|---|---|
+| Whisper `large-v3-turbo` + prompt (`c8g.4xlarge`, per call) | 62.1 % (36/58) | 76.6 % | 67.6 % | 30.4 % | 81.1 |
+| Whisper `large-v3-turbo` + prompt (`g4dn.xlarge`) | 56.9 % | 70.2 % | 64.7 % | 33.4 % | 0.42 |
+| Qwen3-ASR P25 fine-tune (`g6.xlarge`) | 51.7 % | 69.8 % | 67.6 % | 34.0 % | 1.64 |
+| Whisper `large-v3-turbo` + prompt (`g6.xlarge`) | 51.7 % | 65.2 % | 55.9 % | 33.5 % | 0.26 |
+| Whisper `small.en` + prompt (`c8g.4xlarge`) | 51.7 % | 62.5 % | 64.7 % | 32.3 % | 17.0 |
+| Parakeet-TDT 0.6B v3 (`g6.xlarge`) | 46.6 % | 60.0 % | 55.9 % | 40.7 % | 0.13 |
+| Qwen3-ASR 1.7B (`g6.xlarge`) | 41.4 % | 54.5 % | 58.8 % | 39.5 % | 1.54 |
+| Qwen3-ASR 0.6B stock (`g6.xlarge`) | 32.8 % | 46.3 % | 44.1 % | 47.0 % | 1.42 |
+| Whisper `base.en` (`g6.xlarge`) | 22.4 % | 34.2 % | 38.2 % | 65.9 % | 0.19 |
+
+- **Still not good enough.** The best engine finds 62 % of units; the misses
+  are speech-to-text on unit numbers, not matching.
+- **Training on radio helps:** the P25 fine-tune against stock Qwen3-ASR
+  0.6B, same size, same clips: 30 units against 19, 23 call types against
+  15, WER 34 % against 47 %.
+- **The same Whisper model scored better per call on the CPU (36 units)
+  than behind `whisper-server` on the GPUs (33, 30).** The decoding settings
+  or the prompt may differ between the two; not yet checked.
+- **Speed on a GPU is solved:** every engine is under 2 s per call. Peak GPU
+  memory on `g6.xlarge`: 562 MiB (Whisper `base.en`) to 5,074 MiB
+  (Parakeet).
+- **CPU time is the padded window, not the model load:** whisper.cpp
+  encodes a full 30 s window per call. On `c8g.4xlarge`, `small.en` loads
+  in 0.17 s and encodes for 13.7 s of 16.6 s
+  (`corpus/versions.c8g.4xlarge/whisper-timings.txt`).
+- **The matcher model, on 28 references where all three ran** (majority
+  truth, 43 units): from the four best engines' transcripts, Opus found 31
+  more units than Haiku out of 172 (about 18 points) at higher precision;
+  Sonnet was in between. Call types: no winner. Opus disagreed with the
+  other two on 4 of 26, so choosing among 404 incident types is ambiguous
+  even on clean text. The Opus run was stopped at 134 of 195 transcripts,
+  when Frank ended the bake-off.
+- **What it cost:** `g6.xlarge` about $0.86, `g4dn.xlarge` $0.64,
+  `c8g.4xlarge` $0.95, about $2.50 with disks and addresses.
+- **Frank ended the bake-off on 2026-12-04:** the next step is training
+  (ADR 0009).
+
+### `g6f.2xlarge` and `g6f.xlarge`: not run, inferred
+
+- **No capacity.** In us-east-1, with AWS choosing the zone, every launch of
+  either type was refused with `InsufficientInstanceCapacity`: about 60
+  tries each, once a minute, from 12:32 to 13:47Z (7:32 to 8:47 am ET).
+  `g6.xlarge`, `c8g.4xlarge` and `g4dn.xlarge` each launched on the first
+  try between 12:16 and 12:33Z.
+- **Frank closed it out** at 13:47Z: "its fine to close out the g6f I think
+  we can infer but makes formal notes about it".
+- **Inferred from `g6.xlarge`**, which has the same L4 GPU. Its peak GPU
+  memory per engine, read from `nvidia-smi` during the run, is the whole
+  GPU's use: CUDA's own overhead and PyTorch's memory cache are included,
+  so each figure is an upper bound.
+
+  | Engine | Peak on `g6.xlarge` (MiB) | Fits ¼ L4, 5,722 MiB (`g6f.2xlarge`) | Fits ⅛ L4, 2,861 MiB (`g6f.xlarge`) |
+  |---|---|---|---|
+  | Whisper `base.en` | 562 | yes | yes |
+  | Whisper `small.en` + prompt | 992 | yes | yes |
+  | Whisper `large-v3-turbo` + prompt | 2,038 | yes | yes |
+  | Qwen3-ASR 0.6B | 2,084 | yes | yes |
+  | Qwen3-ASR P25 fine-tune | 2,254 | yes | yes |
+  | Qwen3-ASR 1.7B | 4,770 | yes | no |
+  | Parakeet-TDT 0.6B v3 (NeMo) | 5,074 | yes, with 648 MiB to spare | no |
+
+- **Not inferred:**
+  - the speed on a fraction of a GPU, where the compute share is also ¼
+    or ⅛;
+  - whether the GRID driver that `g6f` needs works with these runtimes.
+
+  The median per clip on the whole L4 was 0.13 to 1.6 s, so even a
+  several-fold slowdown would keep up with dispatch traffic. That is an
+  estimate, not a measurement.
+- **Availability is itself a finding:** a deployment that depends on `g6f`
+  capacity in us-east-1 cannot count on getting it.
+
 ## Consequences
 
 - Needs a working 800 MHz antenna first (`mcfrs-scanner` ADR 0002 evidence).
