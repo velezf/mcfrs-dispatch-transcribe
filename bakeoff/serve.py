@@ -43,7 +43,10 @@ class NemoBackend:
         import nemo.collections.asr as nemo_asr
         import torch
         self.model = model
-        self._asr = nemo_asr.models.ASRModel.from_pretrained(model_name=model)
+        if model.endswith(".nemo"):          # a pinned local file (infra/aws/versions.env)
+            self._asr = nemo_asr.models.ASRModel.restore_from(restore_path=model)
+        else:                                # a Hugging Face ID: its latest revision
+            self._asr = nemo_asr.models.ASRModel.from_pretrained(model_name=model)
         if torch.cuda.is_available():
             self._asr = self._asr.cuda()
         self._asr.eval()
