@@ -1,7 +1,8 @@
 """Matching (ADR 0005): Haiku extracts the fields, code checks every one, nothing is guessed.
 
 Every transcript and address here is invented; none is a real call. Dispatch is read in a
-fixed order (units, call type, address, cross street), and speech-to-text garbles numbers
+fixed order (Frank, 2026-12-03: address, cross street, call type with ALS or BLS
+sometimes, units, talkgroup, box area, time), and speech-to-text garbles numbers
 and street names, so the fixtures do too ("seven oh ate", "example rode").
 """
 
@@ -12,7 +13,8 @@ from pathlib import Path
 import httpx2
 import pytest
 from conftest import FAKE_KEY, MODEL, USAGE, FakeAPI, api_error, fields, message
-from mcfrs_api.parsers.call_type import CALL_TYPE_RULES, classify_call_type
+from mcfrs_api.parsers.call_type import classify_call_type
+from mcfrs_api.parsers.incident_type import families
 from mcfrs_api.parsers.unit import DEFAULT_NOMENCLATURE
 
 from mcfrs_transcribe.match import (
@@ -22,6 +24,7 @@ from mcfrs_transcribe.match import (
     Check,
     Outcome,
     TalkgroupField,
+    TemplateField,
     Transcript,
     Usage,
     match_transcript,
@@ -85,6 +88,102 @@ def test_fields_the_transcript_does_not_contain_are_absent_not_unmatched():
     assert (result.units, result.call_type, result.address) == ((), None, None)
 
 
+# --- the dispatch template (Frank, 2026-12-03; RESUME step 2) -------------------------------
+
+TEMPLATE_TEXT = ("Twelve oh four example rode, cross street sample lane, chest pain A L S one, medic seven oh "
+                 "two, engine seven fourteen, talkgroup seven alpha one, box area seven twelve, time "
+                 "fourteen thirty two.")
+TEMPLATE_REPLY = fields(
+    address=("Twelve oh four example rode", "1204 Example Road"),
+    cross_street=("sample lane", "Sample Lane"),
+    call_type=("chest pain", "CHEST PAIN"),
+    level=("A L S one", "ALS1"),
+    units=[("medic seven oh two", "M702"), ("engine seven fourteen", "E714")],
+    assigned_talkgroup=("seven alpha one", "7A1"),
+    box_area=("seven twelve", "712"),
+    time=("fourteen thirty two", "1432"),
+)
+
+
+def test_the_instructions_give_the_order_a_dispatch_is_read_in():
+    # The old instructions said "units, call type, address, then cross street", the wrong
+    # order; on Frank's references the matcher then misfiled 24 of 79 units (ADR 0001).
+    assert ("address, cross street, call type (sometimes followed by ALS 1, ALS 2 or BLS), units, "
+            "talkgroup, box area, then the time") in SYSTEM_PROMPT
+    assert "units, call type, address, then cross street" not in SYSTEM_PROMPT
+
+
+def test_the_instructions_say_the_talkgroup_and_the_level_are_never_units():
+    # 13 of the 24 misfiled units were the talkgroup read as a unit, 2 the ALS/BLS level.
+    assert "The talkgroup and the ALS or BLS level are never units." in SYSTEM_PROMPT
+
+
+def test_the_instructions_tell_the_dispatch_talkgroup_from_the_assigned_one():
+    # Frank, 2026-12-04: calls go out on dispatch, 7A2, which the stations and unassigned
+    # units listen to; the dispatch assigns the incident a talkgroup, almost always 7A1,
+    # the end stop of the APX8000's channel knob, so anyone can reach it in an emergency.
+    assert "Calls go out on the dispatch talkgroup, 7A2," in SYSTEM_PROMPT
+    assert "the talkgroup assigned to the incident" in SYSTEM_PROMPT
+    assert "almost always 7A1 unless the incident is a major one" in SYSTEM_PROMPT
+    assert "heard on" not in SYSTEM_PROMPT
+
+
+def test_the_instructions_say_the_last_item_is_the_time_of_the_dispatch_as_it_is_read():
+    # Frank, 2026-12-04: the time is the last item, the time of the dispatch on a 24-hour
+    # clock, and it matches the time it is being read (the plausibility check compares them).
+    assert "the time of the dispatch, the last item read, on a 24-hour clock" in SYSTEM_PROMPT
+    assert "the same as the time the dispatch is being read" in SYSTEM_PROMPT
+
+
+def test_the_schema_asks_for_every_field_of_the_template():
+    template = {"address", "cross_street", "call_type", "level", "units", "assigned_talkgroup",
+                "box_area", "time"}
+    assert set(SCHEMA["properties"]) == template
+    assert set(SCHEMA["required"]) == template
+    assert SCHEMA["properties"]["level"]["properties"]["normalized"]["enum"] == ["ALS1", "ALS2", "ALS", "BLS", ""]
+
+
+def test_the_template_fields_are_returned_and_checked():
+    result, _ = run(message(TEMPLATE_REPLY), text=TEMPLATE_TEXT)
+
+    assert result.outcome == Outcome.OK
+    assert [u.designator for u in result.units] == ["M702", "E714"]
+    assert result.cross_street == TemplateField("sample lane", "Sample Lane", Check.UNCHECKED)
+    assert result.level == TemplateField("A L S one", "ALS1", Check.MATCHED)
+    assert result.assigned_talkgroup == TemplateField("seven alpha one", "7A1", Check.MATCHED)  # in the table
+    assert result.box_area == TemplateField("seven twelve", "712", Check.UNCHECKED)
+    assert result.time == TemplateField("fourteen thirty two", "1432", Check.MATCHED)
+
+
+def test_a_time_that_is_not_a_24_hour_clock_is_kept_and_unmatched():
+    for said, normalized in (("twenty five seventy", "2570"), ("fourteen", "14"), ("two thirty pm", "230PM")):
+        result, _ = run(message(fields(time=(said, normalized))))
+        assert result.time == TemplateField(said, normalized, Check.UNMATCHED), normalized
+
+
+def test_an_assigned_talkgroup_not_in_the_table_is_kept_and_unmatched():
+    result, _ = run(message(fields(assigned_talkgroup=("seven alpha ninety", "7A90"))))
+
+    assert result.assigned_talkgroup == TemplateField("seven alpha ninety", "7A90", Check.UNMATCHED)
+
+
+def test_template_fields_the_transcript_lacks_are_absent():
+    result, _ = run(message(fields()), text="Engine seven fourteen, disregard.")
+
+    assert (result.cross_street, result.level, result.assigned_talkgroup, result.box_area,
+            result.time) == (None, None, None, None, None)
+
+
+def test_a_talkgroup_or_level_returned_as_a_unit_is_dropped_from_the_units():
+    # No unit type starts with a digit, so 7A1 is never a unit; ALS and BLS are levels.
+    reply = fields(units=[("engine seven fourteen", "E714"), ("seven alpha one", "7A1"),
+                          ("seven alpha twelve", "7 A 12"), ("A L S", "ALS"), ("b l s", "bls"),
+                          ("A L S one", "ALS1"), ("a l s two", "ALS 2")])
+    result, _ = run(message(reply))
+
+    assert [u.designator for u in result.units] == ["E714"]
+
+
 # --- code checks every field and never guesses ----------------------------------------------
 
 def test_a_unit_of_unknown_type_is_kept_as_said_and_marked_unmatched():
@@ -129,20 +228,59 @@ def test_a_call_type_no_rule_recognises_is_kept_as_said_and_marked_unmatched():
     assert result.call_type.info is None
 
 
-def test_a_call_type_matched_by_a_rule_counts_even_in_the_catch_all_category():
-    # "APPLIANCE FIRE" falls in category OTHER, as unrecognised text does, but a rule matched it.
-    result, _ = run(message(fields(call_type=("appliance fire", "APPLIANCE FIRE"))))
+def test_a_call_type_is_matched_to_the_countys_incident_types_narrowed_by_the_level():
+    # The county's CONSOLIDATED INCIDENT TYPES (mcfrs-api); the level picks the rows.
+    result, _ = run(message(fields(call_type=("chest pain", "CHEST PAIN"), level=("A L S", "ALS"))))
 
     assert result.call_type.check == Check.MATCHED
-    assert result.call_type.info.label == "Fire"
+    assert result.call_type.normalized == "CHEST PAIN"
+    assert [t.description for t in result.call_type.incident_types] == ["CHEST PAIN - ALS1", "CHEST PAIN - ALS2"]
 
 
-def test_no_call_type_rule_produces_what_the_fallback_produces():
-    # Matching decides "no rule matched" by comparing against the classifier with no rules.
-    # That only works while no rule returns the fallback's category, severity and major flag.
-    fallback = classify_call_type("anything", rules=())
-    for rule in CALL_TYPE_RULES:
-        assert (rule.category, rule.severity, rule.major) != (fallback.category, fallback.severity, fallback.major)
+def test_the_level_keeps_the_number_of_paramedics_and_picks_that_row():
+    # Frank, 2026-12-04: dispatch reads ALS 1 or ALS 2, the number of paramedics needed.
+    assert "ALS1 or ALS2 (the number of paramedics needed)" in SYSTEM_PROMPT
+    for level, rows in (("ALS1", ["CHEST PAIN - ALS1"]), ("ALS2", ["CHEST PAIN - ALS2"]),
+                        ("BLS", ["CHEST PAIN - BLS"])):
+        result, _ = run(message(fields(call_type=("chest pain", "CHEST PAIN"), level=(level, level))))
+        assert result.level.check == Check.MATCHED, level
+        assert [t.description for t in result.call_type.incident_types] == rows, level
+
+
+def test_without_a_level_every_row_of_the_incident_type_is_kept():
+    result, _ = run(message(fields(call_type=("chest pain", "chest  pain"))))
+
+    assert result.call_type.check == Check.MATCHED
+    assert result.call_type.normalized == "CHEST PAIN"               # the county's wording
+    assert len(result.call_type.incident_types) == 3
+
+
+def test_a_matched_incident_type_keeps_the_dashboard_category():
+    result, _ = run(message(fields(call_type=("house fire", "HOUSE FIRE"))))
+
+    assert [t.description for t in result.call_type.incident_types] == ["HOUSE FIRE (POL)"]
+    assert result.call_type.info.label == "Structure Fire"
+
+
+def test_a_county_incident_type_the_dashboard_has_no_rule_for_is_still_matched():
+    result, _ = run(message(fields(call_type=("airborne aircraft", "AIRBORNE AIRCRAFT"))))
+
+    assert result.call_type.check == Check.MATCHED
+    assert result.call_type.info.category == classify_call_type("anything", rules=()).category
+
+
+def test_a_call_type_the_county_does_not_have_is_unmatched_even_if_the_dashboard_knows_it():
+    # The dashboard's rules would file "APPLIANCE FIRE" under Fire; the county's type is
+    # CONFINED APPLIANCE FIRE, so nothing vouches for this wording.
+    result, _ = run(message(fields(call_type=("appliance fire", "APPLIANCE FIRE"))))
+
+    assert result.call_type.check == Check.UNMATCHED
+    assert result.call_type.info is None
+    assert result.call_type.incident_types == ()
+
+
+def test_the_instructions_ask_for_the_incident_type_as_listed():
+    assert "written exactly as it appears in the list of incident types below" in SYSTEM_PROMPT
 
 
 def test_a_talkgroup_not_in_the_table_is_unmatched_and_its_name_is_not_invented():
@@ -174,8 +312,9 @@ def test_the_reference_lists_come_from_mcfrs_api_and_sit_in_a_cached_system_prom
     assert system == [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}]
     for unit_type in DEFAULT_NOMENCLATURE:
         assert f"{unit_type.prefix}: {unit_type.type}\n" in SYSTEM_PROMPT
-    for rule in CALL_TYPE_RULES:
-        assert f"{rule.label}: {rule.pattern.pattern}\n" in SYSTEM_PROMPT
+    for family in families():                     # the county's incident types (mcfrs-api)
+        assert f"{family}\n" in SYSTEM_PROMPT
+    assert "Call types the dashboard recognises" not in SYSTEM_PROMPT
 
 
 def test_the_system_prompt_is_byte_identical_across_transcripts_so_the_cache_can_hit():
@@ -249,6 +388,8 @@ MUST_SURFACE = {
 
 def assert_no_fields(result):
     assert (result.units, result.call_type, result.address) == ((), None, None)
+    assert (result.cross_street, result.level, result.assigned_talkgroup, result.box_area,
+            result.time) == (None, None, None, None, None)
     # The talkgroup check is code only, so it is reported whatever the API did.
     assert result.talkgroup == TalkgroupField(DISPATCH_TG, "TEST 7A2 Disp", Check.MATCHED)
 
@@ -278,6 +419,7 @@ BAD_REPLIES = {
     "not json": message(text="Units: E714. Call type: house fire."),
     "json of the wrong shape": message({"units": "E714", "call_type": "HOUSE FIRE", "address": ""}),
     "a field missing": message({k: v for k, v in REPLY.items() if k != "address"}),
+    "a template field missing": message({k: v for k, v in REPLY.items() if k != "time"}),
     "a unit without a designator": message({**REPLY, "units": [{"said": "Engine seven fourteen"}]}),
     "a json array": message(text="[]"),
     "no text block": message(blocks=[{"type": "thinking", "thinking": "", "signature": "sig-test"}]),

@@ -93,6 +93,16 @@ class AddressField:
 
 
 @dataclass(frozen=True)
+class TemplateField:
+    """A field of the dispatch template beyond units, call type and address: the cross
+    street, the ALS/BLS level, the assigned talkgroup, the box area and the time."""
+
+    said: str
+    normalized: str
+    check: Check
+
+
+@dataclass(frozen=True)
 class Usage:
     input_tokens: int = 0
     output_tokens: int = 0

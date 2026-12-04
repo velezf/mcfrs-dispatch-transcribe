@@ -45,10 +45,10 @@ def test_units_are_written_in_canonical_form_and_unknown_ones_kept_unmatched():
                             {"matched": False, "value": "ZQ9"}]
 
 
-def test_a_matched_call_type_is_written_as_its_rule_label_so_wordings_compare_equal():
+def test_a_matched_call_type_is_written_as_the_countys_incident_type_so_wordings_compare_equal():
     a = corpus_match.fields_document(matched(fields(call_type=("house fire", "HOUSE FIRE"))))
-    b = corpus_match.fields_document(matched(fields(call_type=("structure fire house", "HOUSE FIRE "))))
-    assert a["call_type"]["matched"] and a["call_type"] == b["call_type"]
+    b = corpus_match.fields_document(matched(fields(call_type=("a house fire", "house  fire "))))
+    assert a["call_type"] == b["call_type"] == {"matched": True, "value": "HOUSE FIRE"}
 
 
 def test_an_unrecognised_call_type_is_unmatched_and_keeps_what_was_said():
@@ -64,7 +64,21 @@ def test_the_address_is_never_claimed_as_matched_until_geocoding_exists():
 
 def test_fields_the_transcript_lacks_are_null():
     doc = corpus_match.fields_document(matched(fields()))
-    assert doc == {"units": [], "call_type": None, "address": None}
+    assert doc == {"units": [], "call_type": None, "address": None, "cross_street": None, "level": None,
+                   "assigned_talkgroup": None, "box_area": None, "time": None}
+
+
+def test_the_template_fields_are_written_with_their_checks_for_later_plausibility_checks():
+    # The scorer ignores keys it does not know (bakeoff/fields.py), so these ride along.
+    doc = corpus_match.fields_document(matched(fields(
+        cross_street=("sample lane", "Sample Lane"), level=("A L S", "ALS"),
+        assigned_talkgroup=("seven alpha two", "7A2"), box_area=("seven twelve", "712"),
+        time=("fourteen thirty two", "1432"))))
+    assert doc["cross_street"] == {"matched": False, "value": "Sample Lane"}
+    assert doc["level"] == {"matched": True, "value": "ALS"}
+    assert doc["assigned_talkgroup"] == {"matched": True, "value": "7A2"}
+    assert doc["box_area"] == {"matched": False, "value": "712"}
+    assert doc["time"] == {"matched": True, "value": "1432"}
 
 
 # --- the corpus run ------------------------------------------------------------------------
@@ -120,7 +134,8 @@ def test_an_empty_engine_transcript_is_written_as_nothing_said_without_an_api_ca
     match = Recorder(matched(REPLY))
     corpus_match.match_corpus(c, match)
     doc = json.loads((c / "runs" / "eng-a" / "c1.fields.json").read_text())
-    assert doc == {"units": [], "call_type": None, "address": None}
+    assert doc == {"units": [], "call_type": None, "address": None, "cross_street": None, "level": None,
+                   "assigned_talkgroup": None, "box_area": None, "time": None}
     assert match.calls == []
 
 

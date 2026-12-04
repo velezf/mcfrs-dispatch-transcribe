@@ -62,12 +62,21 @@ class FakeAPI:
         return json.loads(self.requests[n].content)
 
 
-def fields(units=(), call_type=("", ""), address=("", "")) -> dict:
-    """The JSON object the schema asks Haiku for. `units` are (said, designator) pairs."""
+def fields(units=(), call_type=("", ""), address=("", ""), cross_street=("", ""), level=("", ""),
+           assigned_talkgroup=("", ""), box_area=("", ""), time=("", "")) -> dict:
+    """The JSON object the schema asks Haiku for. `units` are (said, designator) pairs; every
+    other field is a (said, normalized) pair."""
+    def pair(p):
+        return {"said": p[0], "normalized": p[1]}
     return {
+        "address": pair(address),
+        "cross_street": pair(cross_street),
+        "call_type": pair(call_type),
+        "level": pair(level),
         "units": [{"said": said, "designator": designator} for said, designator in units],
-        "call_type": {"said": call_type[0], "normalized": call_type[1]},
-        "address": {"said": address[0], "normalized": address[1]},
+        "assigned_talkgroup": pair(assigned_talkgroup),
+        "box_area": pair(box_area),
+        "time": pair(time),
     }
 
 
