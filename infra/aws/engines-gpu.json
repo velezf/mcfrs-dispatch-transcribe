@@ -1,0 +1,140 @@
+{
+ "about": "GPU engine list for bakeoff.machine_run (ADR 0007, decision 4). Every engine keeps its model loaded in a local server; {asr} is where infra/aws/setup-gpu.sh put runtimes and models, {port} the entry's port. The Whisper prompt is the one used on the Pi (ADR 0001).",
+ "engines": [
+  {
+   "name": "parakeet-tdt-0.6b-v3",
+   "port": 18001,
+   "timeout_s": 120,
+   "server": [
+    "{asr}/venv-nemo/bin/python",
+    "-m",
+    "bakeoff.serve",
+    "--backend",
+    "nemo",
+    "--model",
+    "{asr}/models/parakeet-tdt-0.6b-v3.nemo",
+    "--port",
+    "{port}"
+   ],
+   "notes": "NeMo, full precision (the Pi ran the q8_0 GGUF in whisper.cpp)"
+  },
+  {
+   "name": "whisper-base.en",
+   "port": 18002,
+   "timeout_s": 120,
+   "server": [
+    "{asr}/whisper.cpp/build/bin/whisper-server",
+    "-m",
+    "{asr}/models/ggml-base.en.bin",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "{port}",
+    "-t",
+    "4",
+    "-l",
+    "en"
+   ],
+   "notes": "whisper.cpp CUDA, no prompt (as on the Pi)"
+  },
+  {
+   "name": "whisper-small.en-prompt",
+   "port": 18003,
+   "timeout_s": 120,
+   "server": [
+    "{asr}/whisper.cpp/build/bin/whisper-server",
+    "-m",
+    "{asr}/models/ggml-small.en.bin",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "{port}",
+    "-t",
+    "4",
+    "-l",
+    "en",
+    "--prompt",
+    "Montgomery County Fire and Rescue dispatch. Engine, Paramedic Engine, Truck, Tower, Aerial Tower, Rescue Squad, Medic, Ambulance, Battalion Chief, EMS Duty Officer, box area, respond to, cross street, talkgroup Seven Alpha."
+   ],
+   "notes": "whisper.cpp CUDA, the Pi's vocabulary prompt"
+  },
+  {
+   "name": "whisper-large-v3-turbo-prompt",
+   "port": 18004,
+   "timeout_s": 120,
+   "server": [
+    "{asr}/whisper.cpp/build/bin/whisper-server",
+    "-m",
+    "{asr}/models/ggml-large-v3-turbo.bin",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    "{port}",
+    "-t",
+    "4",
+    "-l",
+    "en",
+    "--prompt",
+    "Montgomery County Fire and Rescue dispatch. Engine, Paramedic Engine, Truck, Tower, Aerial Tower, Rescue Squad, Medic, Ambulance, Battalion Chief, EMS Duty Officer, box area, respond to, cross street, talkgroup Seven Alpha."
+   ],
+   "notes": "new on GPU; the same prompt"
+  },
+  {
+   "name": "qwen3-asr-0.6b",
+   "port": 18005,
+   "timeout_s": 120,
+   "server": [
+    "{asr}/venv-qwen/bin/python",
+    "-m",
+    "bakeoff.serve",
+    "--backend",
+    "qwen",
+    "--model",
+    "{asr}/models/qwen3-asr-0.6b",
+    "--port",
+    "{port}",
+    "--language",
+    "English"
+   ],
+   "notes": "qwen-asr, bfloat16"
+  },
+  {
+   "name": "qwen3-asr-1.7b",
+   "port": 18006,
+   "timeout_s": 120,
+   "server": [
+    "{asr}/venv-qwen/bin/python",
+    "-m",
+    "bakeoff.serve",
+    "--backend",
+    "qwen",
+    "--model",
+    "{asr}/models/qwen3-asr-1.7b",
+    "--port",
+    "{port}",
+    "--language",
+    "English"
+   ],
+   "notes": "new on GPU; qwen-asr, bfloat16"
+  },
+  {
+   "name": "qwen3-asr-p25-0.6b",
+   "port": 18007,
+   "timeout_s": 120,
+   "server": [
+    "{asr}/venv-qwen/bin/python",
+    "-m",
+    "bakeoff.serve",
+    "--backend",
+    "qwen",
+    "--model",
+    "{asr}/models/qwen3-asr-p25-0.6b",
+    "--port",
+    "{port}",
+    "--language",
+    "English"
+   ],
+   "notes": "trunk-reporter P25 fine-tune; qwen-asr, bfloat16"
+  }
+ ]
+}

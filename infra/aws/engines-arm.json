@@ -1,0 +1,109 @@
+{
+ "about": "CPU engine list for bakeoff.machine_run (ADR 0007, decision 4): the Pi's commands (ADR 0001, 'Engines on the Pi') with 4 threads, one process per clip, plus the two models the Pi could not run. {asr} is where infra/aws/setup-arm.sh put runtimes and models. Four threads on the 16-vCPU c8g.4xlarge approximate a c8g.xlarge.",
+ "engines": [
+  {
+   "name": "parakeet-tdt-0.6b-v3-q8",
+   "timeout_s": 600,
+   "command": [
+    "{asr}/whisper.cpp/build/bin/parakeet-cli",
+    "-m",
+    "{asr}/models/ggml-parakeet-tdt-0.6b-v3-q8_0.bin",
+    "-t",
+    "4",
+    "-f",
+    "{wav}"
+   ]
+  },
+  {
+   "name": "whisper-base.en",
+   "timeout_s": 600,
+   "command": [
+    "{asr}/whisper.cpp/build/bin/whisper-cli",
+    "-m",
+    "{asr}/models/ggml-base.en.bin",
+    "-t",
+    "4",
+    "-nt",
+    "-np",
+    "-f",
+    "{wav}"
+   ]
+  },
+  {
+   "name": "whisper-small.en-prompt",
+   "timeout_s": 900,
+   "command": [
+    "{asr}/whisper.cpp/build/bin/whisper-cli",
+    "-m",
+    "{asr}/models/ggml-small.en.bin",
+    "-t",
+    "4",
+    "-nt",
+    "-np",
+    "--prompt",
+    "Montgomery County Fire and Rescue dispatch. Engine, Paramedic Engine, Truck, Tower, Aerial Tower, Rescue Squad, Medic, Ambulance, Battalion Chief, EMS Duty Officer, box area, respond to, cross street, talkgroup Seven Alpha.",
+    "-f",
+    "{wav}"
+   ]
+  },
+  {
+   "name": "whisper-large-v3-turbo-prompt",
+   "timeout_s": 1800,
+   "command": [
+    "{asr}/whisper.cpp/build/bin/whisper-cli",
+    "-m",
+    "{asr}/models/ggml-large-v3-turbo.bin",
+    "-t",
+    "4",
+    "-nt",
+    "-np",
+    "--prompt",
+    "Montgomery County Fire and Rescue dispatch. Engine, Paramedic Engine, Truck, Tower, Aerial Tower, Rescue Squad, Medic, Ambulance, Battalion Chief, EMS Duty Officer, box area, respond to, cross street, talkgroup Seven Alpha.",
+    "-f",
+    "{wav}"
+   ]
+  },
+  {
+   "name": "qwen3-asr-0.6b",
+   "timeout_s": 900,
+   "command": [
+    "{asr}/qwen-asr/qwen_asr",
+    "-d",
+    "{asr}/models/qwen3-asr-0.6b",
+    "-t",
+    "4",
+    "-i",
+    "{wav}",
+    "--silent"
+   ]
+  },
+  {
+   "name": "qwen3-asr-1.7b",
+   "timeout_s": 1800,
+   "command": [
+    "{asr}/qwen-asr/qwen_asr",
+    "-d",
+    "{asr}/models/qwen3-asr-1.7b",
+    "-t",
+    "4",
+    "-i",
+    "{wav}",
+    "--silent"
+   ]
+  },
+  {
+   "name": "qwen3-asr-p25-0.6b",
+   "timeout_s": 900,
+   "command": [
+    "{asr}/qwen-asr/qwen_asr",
+    "-d",
+    "{asr}/models/qwen3-asr-p25-0.6b",
+    "-t",
+    "4",
+    "-i",
+    "{wav}",
+    "--silent"
+   ]
+  }
+ ]
+}

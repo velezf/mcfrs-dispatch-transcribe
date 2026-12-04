@@ -7,6 +7,10 @@ The protocol, the identity and the machines are `docs/adr/0007-aws-bakeoff-proto
 | `bakeoff-policy.json` | The IAM policy of the bake-off user, applied by Frank in IAM. It is the authority for what may be launched. |
 | `stop-all.sh` | **Emergency stop.** Terminates every instance tagged `Project=mcfrs`, deletes leftover tagged volumes, and shows what is left. It asks first unless given `--yes`. |
 | `status.sh` | Lists what is alive and changes nothing. |
+| `versions.env` | Every pinned commit and model revision; both setup scripts read it. |
+| `setup-gpu.sh`, `setup-arm.sh` | Set up a GPU machine (the DLAMI) or the Graviton machine (Ubuntu arm64): runtimes, models and versions, in `~/asr`. |
+| `engines-gpu.json`, `engines-arm.json` | Each machine's engine list for `python3 -m bakeoff.machine_run`. |
+| `hf_fetch.py` | Downloads model files at a pinned revision (stdlib only). |
 
 From the Mac:
 
@@ -24,3 +28,55 @@ is (or the answer was not `yes`), and 2 means bad arguments.
 
 Day-to-day launching and terminating is `python3 -m bakeoff.aws` (its
 docstring), which also refuses to start a second machine while one is alive.
+
+## Run checklist (ADR 0007, decision 7)
+
+One machine at a time, in the ADR's order. Commands run from the Mac in the repo,
+except where a step says "on the instance". `<type>` is the instance type, `<id>`
+its instance ID, `<ip>` its address. The run value for the first round is
+`dispatch-2026-12`.
+
+```
+bk() { ssh -i ~/.ssh/mcfrs-bakeoff -o StrictHostKeyChecking=accept-new \
+         -o UserKnownHostsFile=~/.ssh/known_hosts.mcfrs-bakeoff "ubuntu@$IP" "$@"; }
+```
+
+0. **Before:** `infra/aws/status.sh --profile mcfrs-transcribe` must say that
+   nothing is alive. If the home address changed, run
+   `python3 -m bakeoff.aws ssh-ip`.
+1. **Launch:**
+   - `python3 -m bakeoff.aws launch <type> --run dispatch-2026-12 | tee launch.<type>.json`
+     (the file is a record, not committed; it goes to the Pi in step 7).
+   - `python3 -m bakeoff.aws address <id>` until it gives an address, then
+     `IP=<ip>`.
+   - The instance terminates itself at its time cap.
+2. **Setup, on the instance:**
+   - Run `git clone https://github.com/velezf/mcfrs-dispatch-transcribe`,
+     then `cd mcfrs-dispatch-transcribe` and `git checkout <commit>`.
+   - Run `nohup infra/aws/setup-gpu.sh >/dev/null 2>&1 &`. On `c8g.4xlarge`
+     it is `setup-arm.sh` instead.
+   - Watch it with `tail -f ~/asr/setup.log` until it prints `done`. The GPU
+     script stops early if an environment cannot see the GPU.
+3. **Clips:** stream them from the Pi to the instance. Nothing is written on the
+   Mac, and only the manifest and the audio go:
+   `ssh apogee-gs 'tar -C ~/mcfrs-dispatch-transcribe/corpus -cf - manifest.json clips' | bk 'mkdir -p ~/corpus && tar -C ~/corpus -xf -'`
+4. **Smoke test, then run, on the instance in the checkout:**
+   - Run one engine first, add `--engine whisper-base.en`, and read a
+     transcript or two.
+   - Then run the rest:
+     `nohup python3 -m bakeoff.machine_run --spec infra/aws/engines-gpu.json --asr ~/asr --corpus ~/corpus --prefix <type> > ~/machine-run.log 2>&1 &`
+     (`engines-arm.json` on `c8g.4xlarge`).
+   - An engine that fails gets one fix, then `--engine <name>` again.
+5. **Copy back** to the Pi:
+   - `bk 'cp -r ~/asr/versions ~/corpus/versions.<type> && tar -C ~/corpus -cf - runs logs versions.<type> engines.<type>.json machine-run.<type>.json' | ssh apogee-gs 'tar -C ~/mcfrs-dispatch-transcribe/corpus -xf -'`
+   - Then check that each engine has 39 transcripts:
+     `ssh apogee-gs 'cd ~/mcfrs-dispatch-transcribe/corpus/runs && for d in <type>.*; do echo "$d $(ls $d/*.txt | wc -l)"; done'`
+6. **Terminate:** `python3 -m bakeoff.aws terminate <id>` waits until the
+   instance is gone, then sweeps, and exits 1 if anything is left.
+7. **Record:** `ssh apogee-gs 'cat > ~/mcfrs-dispatch-transcribe/corpus/launch.<type>.json' < launch.<type>.json && rm launch.<type>.json`
+
+**At the end of the session:** `infra/aws/status.sh --profile mcfrs-transcribe`.
+Then, on the Pi:
+- match the new transcripts with `uv run python -m mcfrs_transcribe.corpus_match --corpus corpus`,
+  with the matching settings in the environment (`config/match.env.example`);
+- write the report with `python3 -m bakeoff report --corpus corpus`.
