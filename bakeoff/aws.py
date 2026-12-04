@@ -147,10 +147,13 @@ def _security_group(runner):
 
 
 def launch(machine_type, run, dry_run=False, runner=aws_cli):
-    """Launch one bake-off machine and return its record (ADR 0007, run protocol step 1)."""
-    alive = sweep(runner)["instances"]
+    """Launch one bake-off machine and return its record (ADR 0007, run protocol step 1).
+
+    Refuses while an instance of the same type is alive: one of each type at a time (ADR 0008).
+    """
+    alive = [i for i in sweep(runner)["instances"] if i["type"] == machine_type]
     if alive:
-        raise AwsError("one instance at a time (ADR 0007): still alive: %s"
+        raise AwsError("one instance of each type at a time (ADR 0008): still alive: %s"
                        % ", ".join("%s (%s, %s)" % (i["id"], i["type"], i["state"]) for i in alive))
     sg = _security_group(runner)["GroupId"]
     args = run_instances_args(machine_type, run, sg, dry_run=dry_run)
