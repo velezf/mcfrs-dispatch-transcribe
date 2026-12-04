@@ -1,11 +1,14 @@
 {
- "about": "GPU engine list for bakeoff.machine_run (ADR 0007, decision 4). Every engine keeps its model loaded in a local server; {asr} is where infra/aws/setup-gpu.sh put runtimes and models, {port} the entry's port. The Whisper prompt is the one used on the Pi (ADR 0001).",
+ "about": "GPU engine list for bakeoff.machine_run (ADR 0007, decision 4). Every engine keeps its model loaded in a local server; {asr} is where infra/aws/setup-gpu.sh put runtimes and models, {port} the entry's port. The Whisper prompt is the one used on the Pi (ADR 0001). The Python servers (bakeoff.serve) run without the image's LD_LIBRARY_PATH: its CUDA 13.5 libraries break PyTorch's own cuDNN (CUDNN_STATUS_SUBLIBRARY_LOADING_FAILED, g6.xlarge 2026-12-04); whisper-server is built against that CUDA and keeps it.",
  "engines": [
   {
    "name": "parakeet-tdt-0.6b-v3",
    "port": 18001,
    "timeout_s": 120,
    "server": [
+    "env",
+    "-u",
+    "LD_LIBRARY_PATH",
     "{asr}/venv-nemo/bin/python",
     "-m",
     "bakeoff.serve",
@@ -84,6 +87,9 @@
    "port": 18005,
    "timeout_s": 120,
    "server": [
+    "env",
+    "-u",
+    "LD_LIBRARY_PATH",
     "{asr}/venv-qwen/bin/python",
     "-m",
     "bakeoff.serve",
@@ -103,6 +109,9 @@
    "port": 18006,
    "timeout_s": 120,
    "server": [
+    "env",
+    "-u",
+    "LD_LIBRARY_PATH",
     "{asr}/venv-qwen/bin/python",
     "-m",
     "bakeoff.serve",
@@ -122,6 +131,9 @@
    "port": 18007,
    "timeout_s": 120,
    "server": [
+    "env",
+    "-u",
+    "LD_LIBRARY_PATH",
     "{asr}/venv-qwen/bin/python",
     "-m",
     "bakeoff.serve",

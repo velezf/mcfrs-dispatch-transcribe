@@ -57,9 +57,18 @@ venv nemo "nemo_toolkit[asr]==$NEMO_TOOLKIT_VERSION" librosa
 step "Python environment for qwen-asr $QWEN_ASR_VERSION"
 venv qwen "qwen-asr==$QWEN_ASR_VERSION" librosa
 
-step "each environment imports its runtime and sees the GPU"
-"$ASR/venv-nemo/bin/python" -c "import torch, nemo.collections.asr; print('nemo  torch', torch.__version__, 'cuda', torch.version.cuda, 'gpu', torch.cuda.is_available()); assert torch.cuda.is_available()"
-"$ASR/venv-qwen/bin/python" -c "import torch, qwen_asr; print('qwen  torch', torch.__version__, 'cuda', torch.version.cuda, 'gpu', torch.cuda.is_available()); assert torch.cuda.is_available()"
+gpucheck() {  # gpucheck VENV MODULE
+  # In the servers' environment (engines-gpu.json): without the image's LD_LIBRARY_PATH, whose
+  # CUDA breaks PyTorch's own cuDNN. A convolution proves cuDNN loads; is_available() alone did not.
+  env -u LD_LIBRARY_PATH "$ASR/venv-$1/bin/python" -c "
+import torch, $2
+assert torch.cuda.is_available(), 'no GPU'
+y = torch.nn.functional.conv2d(torch.randn(1, 1, 32, 32, device='cuda'), torch.randn(4, 1, 3, 3, device='cuda'))
+print('$1  torch', torch.__version__, 'cuda', torch.version.cuda, 'cudnn', torch.backends.cudnn.version(), 'conv2d', tuple(y.shape))"
+}
+step "each environment imports its runtime, sees the GPU and runs cuDNN"
+gpucheck nemo nemo.collections.asr
+gpucheck qwen qwen_asr
 
 step "versions (run protocol step 2)"
 V="$ASR/versions"
