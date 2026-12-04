@@ -3,6 +3,8 @@
 Status: ACCEPTED 2026-12-03 (Frank). Carries out ADR 0006 decision 5 (the
 engine is picked by a bake-off on a GPU). Nothing is launched until Frank's
 steps below are done and the engine servers are committed.
+Decision 7's "One instance at a time" and its fixed order are superseded by
+ADR 0008 (2026-12-04): one instance of each type at a time.
 
 ## Context
 

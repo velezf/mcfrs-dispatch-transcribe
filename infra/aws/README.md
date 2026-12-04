@@ -31,7 +31,9 @@ docstring), which also refuses to start a second machine while one is alive.
 
 ## Run checklist (ADR 0007, decision 7)
 
-One machine at a time, in the ADR's order. Commands run from the Mac in the repo,
+One instance of each type at a time (ADR 0008). `g6.xlarge` goes first; the other
+GPU machines once its setup has passed the GPU check; `c8g.4xlarge` at any time.
+Each machine gets its own shell with its own `IP`. Commands run from the Mac in the repo,
 except where a step says "on the instance". `<type>` is the instance type, `<id>`
 its instance ID, `<ip>` its address. The run value for the first round is
 `dispatch-2026-12`.
