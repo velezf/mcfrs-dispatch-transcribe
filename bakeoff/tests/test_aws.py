@@ -172,13 +172,22 @@ class TestLaunch(unittest.TestCase):
         self.assertIn("Name=group-name,Values=mcfrs-bakeoff-ssh", sg_call)
         self.assertIn("Name=tag:Project,Values=mcfrs", sg_call)
 
-    def test_refuses_while_another_bakeoff_instance_is_alive(self):
+    def test_refuses_while_an_instance_of_the_same_type_is_alive(self):
+        for state in ("pending", "running", "shutting-down"):
+            fake = FakeAws(dict(CLEAN, **{"ec2 describe-instances": describe_instances(instance("i-old", state)),
+                                          "ec2 run-instances": self.launched}))
+            with self.subTest(state=state), self.assertRaises(aws.AwsError) as cm:
+                aws.launch("g6.xlarge", RUN, runner=fake)
+            self.assertIn("i-old", str(cm.exception))
+            self.assertEqual(fake.called("ec2 run-instances"), [])
+
+    def test_launches_beside_an_instance_of_another_type(self):
+        # ADR 0008: one instance of each type at a time, so the machines can run in parallel.
         fake = FakeAws(dict(CLEAN, **{"ec2 describe-instances": describe_instances(instance("i-old", "running")),
                                       "ec2 run-instances": self.launched}))
-        with self.assertRaises(aws.AwsError) as cm:
-            aws.launch("g6.xlarge", RUN, runner=fake)
-        self.assertIn("i-old", str(cm.exception))
-        self.assertEqual(fake.called("ec2 run-instances"), [])
+        aws.launch("g6f.2xlarge", RUN, runner=fake)
+        [call] = fake.called("ec2 run-instances")
+        self.assertEqual(call[call.index("--instance-type") + 1], "g6f.2xlarge")
 
     def test_refuses_without_exactly_one_security_group(self):
         for groups in ([], [{"GroupId": "sg-1"}, {"GroupId": "sg-2"}]):
