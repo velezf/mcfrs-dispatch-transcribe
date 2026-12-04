@@ -5,8 +5,8 @@ ADR 0001 scores fields after matching, on the reference transcript and on each e
 left (`bakeoff/README.md`), and writes each result in the shape `bakeoff/fields.py` reads:
 
     units      the parser's normalised designator; unknown types stay unmatched
-    call type  the matched rule's label, so two wordings of one call type compare equal;
-               unmatched keeps the normalised words
+    call type  the county's incident type (mcfrs-api's incident_type), so two wordings of one
+               incident type compare equal; unmatched keeps the normalised words
     address    never matched: nothing geocodes yet (ADR 0001 needs the address point), so
                the scorer leaves it unscored instead of comparing free text
 
@@ -34,7 +34,8 @@ from pathlib import Path
 from bakeoff import corpus as bakeoff_corpus
 from mcfrs_transcribe.match import Check, MatchResult, Outcome, Transcript
 
-NOTHING_SAID = {"units": [], "call_type": None, "address": None}
+TEMPLATE_FIELDS = ("cross_street", "level", "assigned_talkgroup", "box_area", "time")
+NOTHING_SAID = {"units": [], "call_type": None, "address": None, **dict.fromkeys(TEMPLATE_FIELDS)}
 STOPPING = (Outcome.AUTH_FAILED, Outcome.REJECTED)     # retrying the next transcript cannot help
 
 
@@ -55,10 +56,13 @@ def fields_document(result: MatchResult) -> dict:
     call_type = None
     if result.call_type is not None:
         ct = result.call_type
-        call_type = ({"matched": True, "value": ct.info.label} if ct.check is Check.MATCHED and ct.info
-                     else {"matched": False, "value": ct.normalized})
+        call_type = {"matched": ct.check is Check.MATCHED, "value": ct.normalized}   # the county's wording when matched
     address = None if result.address is None else {"matched": False, "value": result.address.normalized}
-    return {"units": units, "call_type": call_type, "address": address}
+    doc = {"units": units, "call_type": call_type, "address": address}
+    for name in TEMPLATE_FIELDS:      # ignored by the scorer; kept for the plausibility checks
+        f = getattr(result, name)
+        doc[name] = None if f is None else {"matched": f.check is Check.MATCHED, "value": f.normalized}
+    return doc
 
 
 def _write(path: Path, doc: dict) -> None:
