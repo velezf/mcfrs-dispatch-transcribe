@@ -15,7 +15,9 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
+from unittest import mock
 
 from bakeoff import client, engines, serve
 from bakeoff.tests.helpers import write_wav
@@ -269,6 +271,139 @@ class TestClientAgainstOtherServers(unittest.TestCase):
         code, _, err = run_client([dead, str(self.wav)])
         self.assertNotEqual(code, 0)
         self.assertIn("cannot reach", err)
+
+
+# ------------------------------------------------------------ the backends ----
+# The real speech libraries are not installed here; fakes stand in for them in
+# sys.modules, so the backends' calls into NeMo, qwen-asr, torch and librosa are
+# checked before a GPU ever runs them.
+
+
+class FakeLibs:
+    def __init__(self, cuda=False):
+        self.calls = []
+        calls = self.calls
+
+        def load(path, sr=None, mono=None):
+            calls.append(("librosa.load", path, sr, mono))
+            return [0.0] * 16000, sr
+
+        class Hyp:
+            def __init__(self, text):
+                self.text = text
+
+        class NemoModel:
+            def cuda(self):
+                calls.append(("nemo.cuda",))
+                return self
+
+            def eval(self):
+                calls.append(("nemo.eval",))
+                return self
+
+            def transcribe(self, audio, verbose=True):
+                calls.append(("nemo.transcribe", len(audio), verbose))
+                return [Hyp(" medic seven fourteen ")]
+
+        class ASRModel:
+            @staticmethod
+            def from_pretrained(model_name):
+                calls.append(("nemo.from_pretrained", model_name))
+                return NemoModel()
+
+            @staticmethod
+            def restore_from(restore_path):
+                calls.append(("nemo.restore_from", restore_path))
+                return NemoModel()
+
+        class QwenModel:
+            def transcribe(self, audio, language=None):
+                calls.append(("qwen.transcribe", audio[1], language))
+                return [types.SimpleNamespace(text="engine seven oh ate", language="English")]
+
+        class Qwen3ASRModel:
+            @staticmethod
+            def from_pretrained(model, **kw):
+                calls.append(("qwen.from_pretrained", model, kw))
+                return QwenModel()
+
+        torch = types.ModuleType("torch")
+        torch.cuda = types.SimpleNamespace(is_available=lambda: cuda)
+        torch.bfloat16, torch.float32 = "bfloat16", "float32"
+        librosa = types.ModuleType("librosa")
+        librosa.load = load
+        asr = types.ModuleType("nemo.collections.asr")
+        asr.models = types.SimpleNamespace(ASRModel=ASRModel)
+        nemo = types.ModuleType("nemo")
+        collections = types.ModuleType("nemo.collections")
+        nemo.collections, collections.asr = collections, asr
+        qwen_asr = types.ModuleType("qwen_asr")
+        qwen_asr.Qwen3ASRModel = Qwen3ASRModel
+        self.modules = {"torch": torch, "librosa": librosa, "nemo": nemo, "nemo.collections": collections,
+                        "nemo.collections.asr": asr, "qwen_asr": qwen_asr}
+
+    def installed(self):
+        return mock.patch.dict(sys.modules, self.modules)
+
+    def names(self):
+        return [c[0] for c in self.calls]
+
+
+class TestNemoBackend(unittest.TestCase):
+    def test_a_local_nemo_file_is_restored_not_fetched(self):
+        libs = FakeLibs()
+        with libs.installed():
+            serve.NemoBackend("/home/ubuntu/asr/models/parakeet-tdt-0.6b-v3.nemo")
+        self.assertIn(("nemo.restore_from", "/home/ubuntu/asr/models/parakeet-tdt-0.6b-v3.nemo"), libs.calls)
+        self.assertNotIn("nemo.from_pretrained", libs.names())
+
+    def test_a_hub_id_is_fetched(self):
+        libs = FakeLibs()
+        with libs.installed():
+            serve.NemoBackend("nvidia/parakeet-tdt-0.6b-v3")
+        self.assertIn(("nemo.from_pretrained", "nvidia/parakeet-tdt-0.6b-v3"), libs.calls)
+
+    def test_moves_to_the_gpu_when_there_is_one_and_evaluates(self):
+        libs = FakeLibs(cuda=True)
+        with libs.installed():
+            serve.NemoBackend("nvidia/parakeet-tdt-0.6b-v3")
+        self.assertIn("nemo.cuda", libs.names())
+        self.assertIn("nemo.eval", libs.names())
+
+    def test_transcribes_16k_mono_audio_and_returns_the_text(self):
+        libs = FakeLibs()
+        with libs.installed():
+            b = serve.NemoBackend("nvidia/parakeet-tdt-0.6b-v3")
+            text = b.transcribe("/tmp/clip.wav")
+        self.assertEqual(text, " medic seven fourteen ")
+        self.assertIn(("librosa.load", "/tmp/clip.wav", 16000, True), libs.calls)
+        self.assertIn(("nemo.transcribe", 1, False), libs.calls)
+
+
+class TestQwenBackend(unittest.TestCase):
+    def test_on_a_gpu_loads_bfloat16_on_cuda(self):
+        libs = FakeLibs(cuda=True)
+        with libs.installed():
+            serve.QwenBackend("/home/ubuntu/asr/models/qwen3-asr-1.7b", language="English")
+        [(_, model, kw)] = [c for c in libs.calls if c[0] == "qwen.from_pretrained"]
+        self.assertEqual(model, "/home/ubuntu/asr/models/qwen3-asr-1.7b")
+        self.assertEqual((kw["dtype"], kw["device_map"]), ("bfloat16", "cuda:0"))
+
+    def test_without_a_gpu_loads_float32_on_the_cpu(self):
+        libs = FakeLibs(cuda=False)
+        with libs.installed():
+            serve.QwenBackend("Qwen/Qwen3-ASR-0.6B")
+        [(_, _, kw)] = [c for c in libs.calls if c[0] == "qwen.from_pretrained"]
+        self.assertEqual((kw["dtype"], kw["device_map"]), ("float32", "cpu"))
+
+    def test_passes_16k_audio_and_the_language_and_returns_the_text(self):
+        libs = FakeLibs(cuda=True)
+        with libs.installed():
+            b = serve.QwenBackend("Qwen/Qwen3-ASR-0.6B", language="English")
+            text = b.transcribe("/tmp/clip.wav")
+        self.assertEqual(text, "engine seven oh ate")
+        self.assertIn(("librosa.load", "/tmp/clip.wav", 16000, True), libs.calls)
+        self.assertIn(("qwen.transcribe", 16000, "English"), libs.calls)
 
 
 if __name__ == "__main__":
