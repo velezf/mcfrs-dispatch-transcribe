@@ -227,6 +227,28 @@ class TestRepoSpecs(unittest.TestCase):
                 self.assertTrue(used)
                 self.assertEqual(used - fetched, set())
 
+    def test_python_servers_on_the_gpu_run_without_the_images_library_path(self):
+        # The DLAMI's LD_LIBRARY_PATH (its CUDA 13.5) breaks PyTorch's own cuDNN:
+        # CUDNN_STATUS_SUBLIBRARY_LOADING_FAILED on every clip (g6.xlarge, 2026-12-04).
+        # whisper-server is built against that CUDA and keeps it.
+        spec = machine_run.load_spec(REPO / "infra/aws/engines-gpu.json", "/ASR")
+        python = [s for s in spec if "bakeoff.serve" in s.server]
+        self.assertEqual(len(python), 4)
+        for s in spec:
+            with self.subTest(engine=s.name):
+                if s in python:
+                    self.assertEqual(s.server[:3], ("env", "-u", "LD_LIBRARY_PATH"))
+                else:
+                    self.assertNotEqual(s.server[0], "env")
+
+    def test_the_gpu_setup_checks_cudnn_in_the_servers_environment(self):
+        # A check that only asked torch.cuda.is_available() passed while cuDNN could not load.
+        text = (REPO / "infra/aws/setup-gpu.sh").read_text()
+        self.assertIn('env -u LD_LIBRARY_PATH "$ASR/venv-$1/bin/python"', text)
+        self.assertIn("conv2d", text)
+        for venv in ("nemo", "qwen"):
+            self.assertRegex(text, r"(?m)^gpucheck %s " % venv)
+
     def test_gpu_server_ports_are_distinct(self):
         spec = machine_run.load_spec(REPO / "infra/aws/engines-gpu.json", "/ASR")
         ports = [s.port for s in spec]
