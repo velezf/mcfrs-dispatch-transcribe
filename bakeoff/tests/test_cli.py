@@ -89,6 +89,48 @@ class Select(CliCase):
         self.assertIn("not found", err)
 
 
+class Archive(CliCase):
+    def setUp(self):
+        super().setUp()
+        self.dest = self.root / "archive" / "7A2"
+
+    def test_archive_prints_counts_only(self):
+        rc, out, _ = main("archive", str(self.spool), str(self.dest), "--tg", str(DISPATCH))
+        self.assertEqual(rc, 0)
+        self.assertIn("archived 2 new transmissions", out)
+        self.assertIn("other talkgroups 1", out)
+        self.assertNotIn(str(RADIO_ID), out)
+        self.assertEqual(len(list(self.dest.rglob("*.json"))), 2)
+        rc, out, _ = main("archive", str(self.spool), str(self.dest), "--tg", str(DISPATCH))
+        self.assertIn("archived 0 new transmissions", out)
+        self.assertIn("already archived 2", out)
+
+    def test_the_archive_is_created_private_whatever_the_callers_umask(self):
+        old = os.umask(0o002)
+        try:
+            rc, _, _ = main("archive", str(self.spool), str(self.dest), "--tg", str(DISPATCH))
+        finally:
+            os.umask(old)
+        self.assertEqual(rc, 0)
+        self.assertTrue(self.dest.is_dir())
+        for path in [self.dest.parent, self.dest, *self.dest.rglob("*")]:
+            mode = stat.S_IMODE(path.stat().st_mode)
+            self.assertEqual(mode, 0o750 if path.is_dir() else 0o640, "%s is %o" % (path, mode))
+
+    def test_talkgroups_are_required(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as cm:
+                cli.main(["archive", str(self.spool), str(self.dest)])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("--tg", err.getvalue())
+
+    def test_missing_spool_exits_2(self):
+        rc, _, err = main("archive", str(self.root / "nope"), str(self.dest), "--tg", str(DISPATCH))
+        self.assertEqual(rc, 2)
+        self.assertIn("not found", err)
+
+
 class Run(CliCase):
     def setUp(self):
         super().setUp()
@@ -182,7 +224,7 @@ class ModuleEntry(unittest.TestCase):
         p = subprocess.run([sys.executable, "-m", "bakeoff", "--help"], cwd=REPO,
                            capture_output=True, text=True)
         self.assertEqual(p.returncode, 0, p.stderr)
-        for word in ("select", "run", "report"):
+        for word in ("select", "run", "report", "archive"):
             self.assertIn(word, p.stdout)
 
 

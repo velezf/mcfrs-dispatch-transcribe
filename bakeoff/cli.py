@@ -45,6 +45,11 @@ def parse_args(argv):
                    help="port on 127.0.0.1 (default: %(default)s; ~/code/CLAUDE.md lists the box's ports)")
     t.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
 
+    v = sub.add_parser("archive", help="stub")
+    v.add_argument("spool")
+    v.add_argument("dest")
+    v.add_argument("--tg", type=_talkgroups, action="append")
+
     p = sub.add_parser("report", help="score every run and write report.md into the corpus")
     p.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
     return ap.parse_args(argv)
@@ -104,6 +109,10 @@ def cmd_refs(a):
     return 0
 
 
+def cmd_archive(a):
+    return 0
+
+
 def cmd_report(a):
     corpus.check_private(a.corpus)
     print("wrote %s" % report.write(a.corpus))
@@ -116,7 +125,8 @@ def main(argv=None):
     # 0640, like the recorder's spool (mcfrs-scanner ADR 0004 decision 5).
     old_umask = os.umask(0o027)
     try:
-        return {"select": cmd_select, "run": cmd_run, "refs": cmd_refs, "report": cmd_report}[a.cmd](a)
+        return {"select": cmd_select, "run": cmd_run, "refs": cmd_refs, "report": cmd_report,
+                "archive": cmd_archive}[a.cmd](a)
     except (corpus.SelectionError, corpus.PrivacyError, engines.ConfigError, fields.FieldsError) as e:
         return _err(str(e))
     finally:
