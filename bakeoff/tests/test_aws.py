@@ -77,6 +77,17 @@ class TestRunInstancesArgs(unittest.TestCase):
             self.assertEqual(tags_of(s), {"Project": "mcfrs", "Workload": "bakeoff", "Run": RUN,
                                           "ManagedBy": "claude-code", "Name": "mcfrs-bakeoff-g6.xlarge"})
 
+    def test_a_labeling_run_carries_adr_0009s_tags(self):
+        args = aws.run_instances_args("g6.xlarge", "mcfrs-asr-label-1", SG)
+        for s in json.loads(arg(args, "--tag-specifications")):
+            self.assertEqual(tags_of(s), {"Project": "mcfrs", "Workload": "labeling", "Run": "mcfrs-asr-label-1",
+                                          "ManagedBy": "claude-code", "Name": "mcfrs-labeling-g6.xlarge"})
+
+    def test_a_malformed_labeling_run_is_refused(self):
+        for bad in ("mcfrs-asr-label-", "mcfrs-asr-label-x", "mcfrs-asr-label-1 x", "label-1"):
+            with self.subTest(run=bad), self.assertRaises(ValueError):
+                aws.run_instances_args("g6.xlarge", bad, SG)
+
     def test_user_data_schedules_shutdown_at_the_time_cap(self):
         self.assertIn("shutdown -h +180", arg(self.args, "--user-data"))
 

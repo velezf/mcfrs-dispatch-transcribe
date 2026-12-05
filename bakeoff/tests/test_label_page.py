@@ -1,0 +1,171 @@
+"""The correction page (ADR 0009 decision 5): play a clip, edit the best guess, save a gold
+label record. A real server on a free loopback port, over a corpus selected from a synthetic
+spool. Labels here are invented."""
+import contextlib
+import io
+import json
+import pathlib
+import tempfile
+import threading
+import unittest
+
+from bakeoff import cli, corpus, label_page, labels
+from bakeoff.tests.helpers import add_transmission, utc
+from bakeoff.tests.test_refs_page import PageCase as _RefsCase
+
+TG = 4005
+
+
+class PageCase(unittest.TestCase):
+    """Four clips: two on shift day Dec 2 (one by day, one at night), two on Dec 3 by day."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        root = pathlib.Path(self._tmp.name)
+        self.spool, self.corpus = root / "spool", root / "corpus"
+        for start, seconds in ((utc(2026, 12, 2, 15, 0, 0), 2.0),     # Dec 2 10:00 EST, day
+                               (utc(2026, 12, 2, 16, 0, 0), 2.5),     # Dec 2 11:00 EST, day
+                               (utc(2026, 12, 3, 3, 0, 0), 3.0),      # Dec 2 22:00 EST, night
+                               (utc(2026, 12, 3, 15, 0, 0), 3.5)):    # Dec 3 10:00 EST, day
+            add_transmission(self.spool, start, TG, seconds, tag="Test Disp")
+        self.ids = [c["id"] for c in corpus.select(self.spool, self.corpus, {TG}).selected]
+        self.d2a, self.d2b, self.n2, self.d3 = self.ids
+        self.server = label_page.make_server(self.corpus, port=0, by="frank")
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05},
+                         daemon=True).start()
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self._tmp.cleanup()
+
+    request = _RefsCase.request
+
+    def clips(self):
+        status, _, body = self.request("GET", "/api/clips")
+        self.assertEqual(status, 200)
+        return json.loads(body)
+
+    def clip(self, clip_id):
+        return next(c for c in self.clips() if c["id"] == clip_id)
+
+    def save(self, clip_id, text, fields=None, headers=None, host=None):
+        body = json.dumps({"text": text, "fields": fields or {}})
+        return self.request("PUT", "/labels/" + clip_id, body,
+                            {"Content-Type": "application/json", **(headers or {})}, host=host)
+
+    def guess(self, clip_id, text):
+        labels.add_label(self.corpus, clip_id, text, tier="silver", model="opus", checks=False)
+
+
+class Listing(PageCase):
+    def test_the_queue_takes_turns_across_shift_days_and_day_and_night(self):
+        self.assertEqual([c["id"] for c in self.clips()], [self.d2a, self.n2, self.d3, self.d2b])
+
+    def test_each_clip_names_its_shift_day_and_band(self):
+        c = self.clip(self.n2)
+        self.assertEqual((c["shift_day"], c["band"]), ("2026-12-02", "night"))
+        self.assertEqual(c["duration_s"], 3.0)
+
+    def test_a_merged_guess_is_offered_as_the_draft(self):
+        self.guess(self.d2a, "Engine 714.")
+        c = self.clip(self.d2a)
+        self.assertEqual((c["draft"], c["text"], c["gold"]), ("Engine 714.", "", False))
+        self.assertIsNone(self.clip(self.d2b)["draft"])
+
+    def test_the_engines_transcripts_are_listed_beside_it(self):
+        labels.add_transcript(self.corpus, self.d2a, "p25", "engine 714")
+        labels.add_transcript(self.corpus, self.d2a, "parakeet", "engine seven fourteen")
+        self.assertEqual(self.clip(self.d2a)["engines"], {"p25": "engine 714", "parakeet": "engine seven fourteen"})
+
+    def test_a_clip_selected_after_the_page_started_appears(self):
+        add_transmission(self.spool, utc(2026, 12, 4, 15, 0, 0), TG, 4.0, tag="Test Disp")
+        corpus.select(self.spool, self.corpus, {TG})
+        self.assertEqual(len(self.clips()), 5)
+        status, ctype, _ = self.request("GET", "/clips/20261204T150000000Z_%d.wav" % TG)
+        self.assertEqual((status, ctype), (200, "audio/wav"))
+
+
+class Saving(PageCase):
+    def test_a_save_is_a_gold_revision_with_the_guides_fields_and_the_labeler(self):
+        self.guess(self.d2a, "Engine 741.")
+        status, _, body = self.save(self.d2a, " Engine 714. ", {"quality": "rough", "clipped": True})
+        self.assertEqual(status, 200)
+        label = labels.current(self.corpus, self.d2a)
+        self.assertEqual((label["tier"], label["by"], label["text"]), ("gold", "frank", "Engine 714."))
+        self.assertEqual(label["fields"], {"quality": "rough", "clipped": True})
+        self.assertEqual(len(labels.history(self.corpus, self.d2a)), 2)      # the guess is kept
+        reply = json.loads(body)
+        self.assertEqual((reply["text"], reply["gold"], reply["draft"]), ("Engine 714.", True, None))
+        self.assertEqual(self.clip(self.d2a)["fields"], {"quality": "rough", "clipped": True})
+
+    def test_a_correction_is_another_revision(self):
+        self.save(self.d2a, "Engine 741.")
+        self.save(self.d2a, "Engine 714.")
+        self.assertEqual([h["text"] for h in labels.history(self.corpus, self.d2a)], ["Engine 741.", "Engine 714."])
+        self.assertEqual(self.clip(self.d2a)["text"], "Engine 714.")
+
+    def test_saving_the_same_label_again_adds_nothing(self):
+        self.save(self.d2a, "Engine 714.", {"quality": "clear"})
+        self.save(self.d2a, "Engine 714.", {"quality": "clear"})
+        self.assertEqual(len(labels.history(self.corpus, self.d2a)), 1)
+
+    def test_no_speech_is_saved_with_empty_text(self):
+        status, _, _ = self.save(self.d2a, "", {"no_speech": True})
+        self.assertEqual(status, 200)
+        self.assertTrue(self.clip(self.d2a)["gold"])
+
+    def test_a_label_that_breaks_the_guide_is_refused_with_the_reason_and_nothing_written(self):
+        for text, fields in (("Engine [inaudible].", {}), ("Engine 714.", {"quality": "bad"}),
+                             ("Engine 714.", {"no_speech": True}), ("Engine 714.", {"loud": True})):
+            status, _, body = self.save(self.d2a, text, fields)
+            self.assertEqual(status, 400, (text, fields))
+            self.assertTrue(body.strip())
+        self.assertEqual(labels.history(self.corpus, self.d2a), [])
+
+    def test_a_body_that_is_not_the_json_asked_for_is_refused(self):
+        for body in ("Engine 714.", "[]", '{"text": 5, "fields": {}}', '{"text": "x", "fields": []}'):
+            status, _, _ = self.request("PUT", "/labels/" + self.d2a, body)
+            self.assertEqual(status, 400, body)
+        self.assertEqual(labels.history(self.corpus, self.d2a), [])
+
+    def test_an_unknown_clip_is_not_found(self):
+        self.assertEqual(self.save("20260101T000000000Z_1", "Engine 714.")[0], 404)
+        self.assertEqual(self.save("..%2Fx", "Engine 714.")[0], 404)
+
+
+class Serving(PageCase):
+    def test_listens_on_loopback_only(self):
+        self.assertEqual(self.server.server_address[0], "127.0.0.1")
+
+    def test_the_page_is_html_with_a_content_security_policy_and_names_the_guides_fields(self):
+        status, ctype, body = self.request("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertTrue(ctype.startswith("text/html"))
+        for word in ("clear", "rough", "poor", "clipped", "overlap", "no_speech", "unsure", "[?]"):
+            self.assertIn(word.encode(), body)
+
+    def test_audio_is_served_for_manifest_clips_only(self):
+        status, ctype, body = self.request("GET", "/clips/%s.wav" % self.d2a)
+        self.assertEqual((status, ctype), (200, "audio/wav"))
+        self.assertEqual(body, (self.corpus / "clips" / (self.d2a + ".wav")).read_bytes())
+        self.assertEqual(self.request("GET", "/clips/nope.wav")[0], 404)
+        self.assertEqual(self.request("GET", "/manifest.json")[0], 404)
+
+    def test_another_host_or_origin_is_refused(self):
+        self.assertEqual(self.request("GET", "/api/clips", host="evil.example")[0], 403)
+        self.assertEqual(self.request("GET", "/api/clips", headers={"Origin": "http://evil.example"})[0], 403)
+        self.assertEqual(self.save(self.d2a, "Engine 714.", host="evil.example")[0], 403)
+        self.assertEqual(self.save(self.d2a, "Engine 714.", headers={"Origin": "http://evil.example"})[0], 403)
+        self.assertEqual(labels.history(self.corpus, self.d2a), [])
+
+
+class Cli(unittest.TestCase):
+    def test_label_refuses_a_corpus_without_a_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["label", "--corpus", tmp, "--port", "0"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

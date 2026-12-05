@@ -1,0 +1,110 @@
+"""Merging three engines' transcripts of one call into a best guess in the style guide's
+form (ADR 0009 decision 4, silver). Transcripts here are invented; no test reaches the network."""
+
+from __future__ import annotations
+
+import httpx2
+import pytest
+
+from mcfrs_transcribe import merge
+from mcfrs_transcribe.match import Outcome
+from tests.conftest import FakeAPI, api_error, message
+
+ENGINES = {
+    "whisper": "twelve oh four example road chest pain a l s one paramedic engine seven fourteen",
+    "p25": "1204 Example Rd chest pain ALS 1 paramedic engine 714 seven alpha one",
+    "parakeet": "twelve oh for example road chess pain paramedic engine seven fourteen",
+}
+GUESS = "1204 Example Road, chest pain, ALS 1, Paramedic Engine 714, 7 Alpha 1."
+
+
+def merged(reply, transcripts=ENGINES, **kw):
+    api = FakeAPI(message({"text": reply}) if isinstance(reply, str) else reply)
+    result = merge.merge_transcripts(transcripts, client=api.client, talkgroup_name="7A2", **kw)
+    return result, api
+
+
+def test_returns_the_models_best_guess_and_usage():
+    result, _ = merged(GUESS)
+    assert result.outcome is Outcome.OK
+    assert result.text == GUESS
+    assert result.model == merge.DEFAULT_MERGE_MODEL
+    assert result.usage.cache_read_input_tokens == 1400
+
+
+def test_the_request_names_the_model_and_carries_every_engines_transcript():
+    _, api = merged(GUESS, model="claude-test-model")
+    body = api.body()
+    assert body["model"] == "claude-test-model"
+    user = body["messages"][0]["content"]
+    for name, text in ENGINES.items():
+        assert name in user and text in user
+    assert "7A2" in user
+
+
+def test_the_system_prompt_is_the_style_guide_and_the_closed_lists_and_is_cached():
+    _, api = merged(GUESS)
+    system = api.body()["system"]
+    assert len(system) == 1 and system[0]["cache_control"] == {"type": "ephemeral"}
+    text = system[0]["text"]
+    assert merge.STYLE_GUIDE.read_text() in text          # the guide itself, not a restatement
+    assert "PE: " in text                                  # the unit nomenclature
+    assert text == merge.SYSTEM_PROMPT                     # nothing per request: the cache can hit
+
+
+def test_the_reply_is_asked_for_as_json_with_one_text_field():
+    _, api = merged(GUESS)
+    schema = api.body()["output_config"]["format"]["schema"]
+    assert schema["required"] == ["text"] and schema["additionalProperties"] is False
+
+
+def test_line_breaks_and_runs_of_spaces_in_the_guess_become_single_spaces():
+    result, _ = merged("  Engine 714,\n  Truck 708.  ")
+    assert result.text == "Engine 714, Truck 708."
+
+
+def test_engines_that_wrote_nothing_are_left_out_and_no_transcripts_means_no_call():
+    _, api = merged(GUESS, {"whisper": "engine seven fourteen", "p25": "  ", "parakeet": ""})
+    user = api.body()["messages"][0]["content"]
+    assert "whisper" in user and "p25" not in user and "parakeet" not in user
+    result, api = merged(GUESS, {"whisper": "", "p25": " "})
+    assert result.outcome is Outcome.OK and result.text == ""
+    assert api.requests == []
+
+
+def test_a_guess_with_a_marker_the_guide_does_not_allow_is_a_bad_reply():
+    result, _ = merged("Engine [inaudible], Truck 708.")
+    assert result.outcome is Outcome.BAD_REPLY
+    result, _ = merged("Engine [?], Truck 708.")
+    assert result.outcome is Outcome.OK
+
+
+def test_a_reply_that_is_not_the_json_asked_for_is_a_bad_reply():
+    for reply in (message(text="Engine 714."), message({"words": "Engine 714."}),
+                  message({"text": GUESS}, stop_reason="max_tokens")):
+        result, _ = merged(reply)
+        assert result.outcome is Outcome.BAD_REPLY and result.text == ""
+
+
+def test_a_refusal_is_reported_not_raised():
+    result, _ = merged(message(blocks=[], stop_reason="refusal"))
+    assert result.outcome is Outcome.REFUSED
+
+
+@pytest.mark.parametrize("reply, outcome", [
+    (api_error(401, "authentication_error"), Outcome.AUTH_FAILED),
+    (api_error(403, "permission_error"), Outcome.AUTH_FAILED),
+    (api_error(429, "rate_limit_error"), Outcome.RETRY_LATER),
+    (api_error(529, "overloaded_error"), Outcome.RETRY_LATER),
+    (api_error(400, "invalid_request_error"), Outcome.REJECTED),
+    (httpx2.ConnectError("no route"), Outcome.RETRY_LATER),
+])
+def test_api_trouble_is_an_outcome_never_an_exception(reply, outcome):
+    result, _ = merged(reply)
+    assert result.outcome is outcome and result.text == ""
+
+
+def test_the_default_model_is_the_one_the_example_env_file_states():
+    from tests.conftest import FIXTURES
+    example = (FIXTURES.parent.parent / "config" / "match.env.example").read_text()
+    assert f"\nMERGE_MODEL={merge.DEFAULT_MERGE_MODEL}\n" in example

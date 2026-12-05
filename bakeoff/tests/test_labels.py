@@ -157,6 +157,10 @@ class Refused(LabelCase):
     def test_no_speech_with_text(self):
         self.assertRefused(fields={"no_speech": True})
 
+    def test_empty_text_that_is_not_marked_no_speech(self):
+        self.assertRefused(text="")
+        self.assertRefused(text="   ", fields={"quality": "poor"})
+
     def test_marker_other_than_the_guides(self):
         self.assertRefused(text="Engine [inaudible], Truck 708.")
 
