@@ -125,6 +125,8 @@ def _check_fields(fields, text):
             raise LabelError("unknown field %r (the guide's fields: quality, %s)" % (key, ", ".join(FLAGS)))
     if fields.get("no_speech") and text:
         raise LabelError("a no-speech label has empty text")
+    if not text and not fields.get("no_speech"):
+        raise LabelError("empty text means no speech: mark it no speech, or write what was said")
 
 
 def _check_text(text):

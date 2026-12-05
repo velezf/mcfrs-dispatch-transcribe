@@ -1,10 +1,10 @@
-"""python3 -m bakeoff {select,run,refs,report,archive,dataset}: the ADR 0001 bake-off, and the
+"""python3 -m bakeoff {select,run,refs,label,report,archive,dataset}: the ADR 0001 bake-off, and the
 ADR 0009 archive and dataset build. Usage: bakeoff/README.md."""
 import argparse
 import os
 import sys
 
-from bakeoff import archive, corpus, dataset, engines, fields, labels, refs_page, report
+from bakeoff import archive, corpus, dataset, engines, fields, label_page, labels, refs_page, report
 
 DEFAULT_CORPUS = "corpus"     # gitignored in this repo
 
@@ -45,6 +45,13 @@ def parse_args(argv):
     t.add_argument("--port", type=int, default=refs_page.DEFAULT_PORT,
                    help="port on 127.0.0.1 (default: %(default)s; ~/code/CLAUDE.md lists the box's ports)")
     t.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
+
+    lb = sub.add_parser("label", help="serve the correction page on loopback: edit the best guess, "
+                                       "save gold label records (ADR 0009)")
+    lb.add_argument("--port", type=int, default=label_page.DEFAULT_PORT,
+                    help="port on 127.0.0.1 (default: %(default)s; ~/code/CLAUDE.md lists the box's ports)")
+    lb.add_argument("--by", default="frank", help="the labeler named in every gold record (default: %(default)s)")
+    lb.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
 
     v = sub.add_parser("archive", help="copy talkgroups out of the recorder's spool before its "
                                         "prune, keeping what is already archived (ADR 0009)")
@@ -121,6 +128,24 @@ def cmd_refs(a):
     return 0
 
 
+def cmd_label(a):
+    corpus.check_private(a.corpus)
+    try:
+        server = label_page.make_server(a.corpus, a.port, a.by)
+    except OSError as e:
+        return _err("cannot listen on 127.0.0.1:%d: %s" % (a.port, e))
+    port = server.server_address[1]
+    print("correction page: http://127.0.0.1:%d/ (loopback only; from another machine: "
+          "ssh -N -L %d:127.0.0.1:%d <this host>). Ctrl-C stops." % (port, port, port), flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
 def cmd_archive(a):
     result = archive.archive(a.spool, a.dest, set().union(*a.tg))
     c = result.counts
@@ -156,7 +181,7 @@ def main(argv=None):
     old_umask = os.umask(0o027)
     try:
         return {"select": cmd_select, "run": cmd_run, "refs": cmd_refs, "report": cmd_report,
-                "archive": cmd_archive, "dataset": cmd_dataset}[a.cmd](a)
+                "archive": cmd_archive, "dataset": cmd_dataset, "label": cmd_label}[a.cmd](a)
     except (corpus.SelectionError, corpus.PrivacyError, engines.ConfigError, fields.FieldsError,
             archive.ArchiveError, dataset.DatasetError, labels.LabelError) as e:
         return _err(str(e))

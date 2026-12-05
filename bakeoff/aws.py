@@ -9,6 +9,7 @@ refuses anything else, and the tests keep `MACHINES` equal to that policy's allo
 and to ADR 0007's machine table.
 
     python3 -m bakeoff.aws launch g6.xlarge --run dispatch-2026-12 [--dry-run]
+    python3 -m bakeoff.aws launch g6.xlarge --run mcfrs-asr-label-1      # an ADR 0009 labeling batch
     python3 -m bakeoff.aws address i-...     # public IP, once running
     python3 -m bakeoff.aws terminate i-...
     python3 -m bakeoff.aws sweep              # exit 1 if anything tagged Project=mcfrs is left
@@ -35,6 +36,7 @@ IMAGES = {
 }
 ALIVE = "pending,running,stopping,stopped,shutting-down"
 _RUN = re.compile(r"(dispatch|fireground)-\d{4}-\d{2}")
+_LABEL_RUN = re.compile(r"mcfrs-asr-label-\d+")     # ADR 0009 decision 6
 
 
 @dataclass(frozen=True)
@@ -79,10 +81,20 @@ def _json(runner, args):
     return json.loads(out) if out.strip() else {}
 
 
+def workload(run):
+    """The Workload tag a run value stands for: bakeoff (ADR 0007) or labeling (ADR 0009); ValueError otherwise."""
+    if isinstance(run, str) and _RUN.fullmatch(run):
+        return "bakeoff"
+    if isinstance(run, str) and _LABEL_RUN.fullmatch(run):
+        return "labeling"
+    raise ValueError("run must look like dispatch-2026-12, fireground-2026-12 or mcfrs-asr-label-1, got %r" % (run,))
+
+
 def tags(machine_type, run):
-    return [{"Key": "Project", "Value": "mcfrs"}, {"Key": "Workload", "Value": "bakeoff"},
+    w = workload(run)
+    return [{"Key": "Project", "Value": "mcfrs"}, {"Key": "Workload", "Value": w},
             {"Key": "Run", "Value": run}, {"Key": "ManagedBy", "Value": "claude-code"},
-            {"Key": "Name", "Value": "mcfrs-bakeoff-%s" % machine_type}]
+            {"Key": "Name", "Value": "mcfrs-%s-%s" % (w, machine_type)}]
 
 
 def user_data(cap_h):
@@ -96,8 +108,6 @@ def run_instances_args(machine_type, run, sg_id, dry_run=False):
     """The `aws ec2 run-instances` arguments for one machine of the table; ValueError otherwise."""
     if machine_type not in MACHINES:
         raise ValueError("%r is not a bake-off machine (allowed: %s)" % (machine_type, ", ".join(MACHINES)))
-    if not isinstance(run, str) or not _RUN.fullmatch(run):
-        raise ValueError("run must look like dispatch-2026-12 or fireground-2026-12, got %r" % (run,))
     m = MACHINES[machine_type]
     t = tags(machine_type, run)
     args = ["ec2", "run-instances"] + _common() + [

@@ -272,6 +272,29 @@ def make_client(**overrides) -> anthropic.Anthropic:
     return anthropic.Anthropic(**options)
 
 
+def send(client: anthropic.Anthropic, request: dict):
+    """One Messages API call: (response, None, "") or (None, outcome, error). Never raises for
+    API trouble."""
+    try:
+        return client.messages.create(**request), None, ""
+    except anthropic.APIConnectionError:          # includes timeouts
+        return None, Outcome.RETRY_LATER, "could not reach the Anthropic API"
+    except anthropic.AuthenticationError:
+        return None, Outcome.AUTH_FAILED, "Anthropic rejected the API key"
+    except anthropic.PermissionDeniedError:
+        return None, Outcome.AUTH_FAILED, "the API key lacks permission"
+    except anthropic.RateLimitError:              # includes the spend-cap 429s
+        return None, Outcome.RETRY_LATER, "rate limited or spend cap reached"
+    except anthropic.PaymentRequiredError:
+        return None, Outcome.RETRY_LATER, "out of API credit"
+    except (anthropic.InternalServerError,        # every 5xx, overloaded (529) included
+            anthropic.RequestTimeoutError,        # 408 and 409: transient in the SDK's own retry policy
+            anthropic.ConflictError) as exc:
+        return None, Outcome.RETRY_LATER, f"Anthropic API error {exc.status_code}"
+    except anthropic.APIStatusError as exc:
+        return None, Outcome.REJECTED, f"the API rejected the request ({exc.status_code} {exc.type or ''})".strip()
+
+
 # --- matching ------------------------------------------------------------------------------
 
 class _BadReply(Exception):
@@ -287,25 +310,9 @@ def match_transcript(
 ) -> MatchResult:
     """Extract and check the fields of one transcript. Never raises for API trouble."""
     talkgroup = _check_talkgroup(transcript.tgid, talkgroups)
-    try:
-        response = client.messages.create(**_request(model, _user_content(transcript.text, talkgroup.name)))
-    except anthropic.APIConnectionError:          # includes timeouts
-        return MatchResult(Outcome.RETRY_LATER, model, talkgroup, error="could not reach the Anthropic API")
-    except anthropic.AuthenticationError:
-        return MatchResult(Outcome.AUTH_FAILED, model, talkgroup, error="Anthropic rejected the API key")
-    except anthropic.PermissionDeniedError:
-        return MatchResult(Outcome.AUTH_FAILED, model, talkgroup, error="the API key lacks permission")
-    except anthropic.RateLimitError:              # includes the spend-cap 429s
-        return MatchResult(Outcome.RETRY_LATER, model, talkgroup, error="rate limited or spend cap reached")
-    except anthropic.PaymentRequiredError:
-        return MatchResult(Outcome.RETRY_LATER, model, talkgroup, error="out of API credit")
-    except (anthropic.InternalServerError,        # every 5xx, overloaded (529) included
-            anthropic.RequestTimeoutError,        # 408 and 409: transient in the SDK's own retry policy
-            anthropic.ConflictError) as exc:
-        return MatchResult(Outcome.RETRY_LATER, model, talkgroup, error=f"Anthropic API error {exc.status_code}")
-    except anthropic.APIStatusError as exc:
-        return MatchResult(Outcome.REJECTED, model, talkgroup,
-                           error=f"the API rejected the request ({exc.status_code} {exc.type or ''})".strip())
+    response, outcome, error = send(client, _request(model, _user_content(transcript.text, talkgroup.name)))
+    if response is None:
+        return MatchResult(outcome, model, talkgroup, error=error)
 
     usage = _usage(response)
     if response.stop_reason == "refusal":

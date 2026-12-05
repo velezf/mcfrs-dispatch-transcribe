@@ -274,6 +274,30 @@ journalctl --user-unit mcfrs-transcribe-archive -n 3     # counts, while the jou
 `journalctl --user -u` shows nothing where the journal is volatile, because
 per-user journal files need persistent storage.
 
+## Labeling: drafts, then the correction page
+
+ADR 0009, decisions 4 to 6. The labeling corpus is its own folder, `corpus/label`, selected
+from the archive (`select corpus/archive/7A2 --tg 4005 --min-s 8 --corpus corpus/label`).
+
+1. **Engines, on a GPU in AWS, never on the Pi.** A labeling batch follows the run
+   checklist in `infra/aws/README.md` with `--run mcfrs-asr-label-<n>` (tags
+   `Workload=labeling`), the clips of `corpus/label`, and `machine_run --engine` for the
+   three engines ADR 0009 names. Their transcripts come back into `corpus/label/runs/`.
+   The Pi's supply resets it under a 4-thread engine (papercuts 2026-12-05).
+2. **Merge, on the Pi** (API calls only):
+   `uv run python -m mcfrs_transcribe.corpus_merge --corpus corpus/label --engine <name> ...`
+   stores each engine's transcript and Claude's one best guess as label records. The guess
+   is a silver label with `checks: false`: a draft, never trained on. Its docstring is the
+   statement of what it does.
+3. **Correct:** `python3 -m bakeoff label --corpus corpus/label` serves the correction page
+   on loopback (the SSH tunnel is in the docstring of `bakeoff/label_page.py`). It opens
+   each call with the guess, lists the engines' transcripts, has a key for each of the
+   style guide's fields, and saves gold label records. The queue takes turns across shift
+   days and day and night.
+
+`python3 -m bakeoff refs` is the older page of the bake-off: it writes `refs/<clip>.txt`
+and knows nothing of label records.
+
 ## Dataset
 
 ADR 0009 trains on the label records. One build, into a new folder:

@@ -170,6 +170,25 @@ step is needed, but matching must handle two dispatches in one transcript
       - **Per shift** means per shift day (crews rotate), plus day hours
         (07–19) against night (19–07) for the night-only dispatchers. Crew
         letters go on top if the rotation is ever known.
+   **2026-12-05, evening (Frank: "I want to start editing the golden
+   transcripts while I have time", with the best guess preloaded):**
+   - **The Pi must not run speech-to-text.** A 4-thread Parakeet job reset
+     it at 17:12 ET (under-voltage, the PiSugar path gives 3 A); the scanner
+     came back by `sdr-mode scanner` at 17:17 with Frank's leave. Engines
+     run on the GPU batch only (papercuts 2026-12-05).
+   - **The labeling corpus** is `corpus/label` on the Pi: every archived 7A2
+     transmission of 8 s or longer (938 on 2026-12-05).
+   - **Built on `feat/labeling-batch`:** the launcher takes labeling runs
+     (`mcfrs-asr-label-<n>`, `Workload=labeling`); the merge step
+     (`mcfrs_transcribe/merge.py`, `corpus_merge.py`, Opus by default,
+     `MERGE_MODEL`); the correction page (`python3 -m bakeoff label`,
+     `bakeoff/label_page.py`). How they fit: `bakeoff/README.md`,
+     "Labeling". An empty label must be marked no speech.
+   - **Taken out of order, Frank's call:** the check on the 39 references
+     that the merged guess beats each engine alone has not run yet.
+   - **Not built yet:** the daily update (select new archive calls, a GPU
+     batch for them, merge); the apparatus roster in the merge prompt; a
+     systemd unit for the page (it runs as a transient user unit).
    4. The correction app (`bakeoff/refs_page.py` grows into it), on those
       records, with playback speed and the style guide's field keys. It
       comes after checking on the 39 references that the merged
