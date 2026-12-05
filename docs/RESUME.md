@@ -150,8 +150,18 @@ step is needed, but matching must handle two dispatches in one transcript
       every label a new revision with the style guide's fields and version
       (`Version:` in `docs/transcript-style.md`, equal to `STYLE_VERSION` by
       test). Gold outranks silver; a damaged file blocks appends.
-      **Next:** the dataset build, test-first. It writes the Qwen JSONL and a
-      NeMo manifest, with stats and a duplicate check, reproducibly.
+      **Done 2026-12-05: the dataset build** (`python3 -m bakeoff dataset`,
+      `bakeoff/dataset.py`, its docstring is the rules; `bakeoff/README.md`,
+      "Dataset"). Qwen JSONL and NeMo manifests per split, stats per shift
+      day and band, a duplicate-audio check, the same bytes from the same
+      inputs. Open, Frank's call when the first real build is near:
+      - calls with `[?]`, no speech or unsure are left out of every split,
+        test included, and counted. The scorer will need a rule for them,
+        or the test set loses its hardest calls.
+      - no-speech clips could instead train as empty text, against
+        hallucination on tones and noise.
+      - which shift days are test and dev (the splits file), and freezing
+        the test split.
       - **Split unit: the shift day, 07:00 to 07:00 Eastern,** named by the
         date it starts (Frank, 2026-12-05). This refines "Eastern dates":
         MCFRS dispatchers work 24-hour shifts, 7 am to 7 am (Frank, "i

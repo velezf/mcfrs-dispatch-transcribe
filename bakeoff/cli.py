@@ -1,10 +1,10 @@
-"""python3 -m bakeoff {select,run,refs,report,archive}: the ADR 0001 bake-off and the ADR 0009
-archive. Usage: bakeoff/README.md."""
+"""python3 -m bakeoff {select,run,refs,report,archive,dataset}: the ADR 0001 bake-off, and the
+ADR 0009 archive and dataset build. Usage: bakeoff/README.md."""
 import argparse
 import os
 import sys
 
-from bakeoff import archive, corpus, engines, fields, refs_page, report
+from bakeoff import archive, corpus, dataset, engines, fields, labels, refs_page, report
 
 DEFAULT_CORPUS = "corpus"     # gitignored in this repo
 
@@ -53,6 +53,14 @@ def parse_args(argv):
     v.add_argument("--tg", type=_talkgroups, action="append", required=True,
                    help="talkgroup ID(s) to keep, repeatable or comma-separated "
                         "(IDs: mcfrs-scanner/config/mcfrs.tsv)")
+
+    d = sub.add_parser("dataset", help="write the Qwen JSONL and NeMo manifests from the label "
+                                        "records, split by shift day (ADR 0009)")
+    d.add_argument("--splits", required=True, help='JSON: {"test": [shift days], "dev": [shift days]}')
+    d.add_argument("--out", required=True, help="a new folder for this build, e.g. corpus/datasets/v1")
+    d.add_argument("--audio-prefix", default="", help="put before every audio path (default: paths "
+                                                      "relative to the corpus)")
+    d.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
 
     p = sub.add_parser("report", help="score every run and write report.md into the corpus")
     p.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
@@ -123,6 +131,18 @@ def cmd_archive(a):
     return 0
 
 
+def cmd_dataset(a):
+    stats = dataset.build(a.corpus, dataset.load_splits(a.splits), a.out, a.audio_prefix)
+    for split in dataset.SPLITS:
+        s = stats["splits"][split]
+        print("%s %d clips, %.2f h" % (split, s["clips"], s["seconds"] / 3600))
+    left = ", ".join("%s %d" % kv for kv in sorted(stats["excluded"].items())) or "none"
+    print("left out: %s" % left)
+    print("training texts also in test: %d" % stats["train_texts_also_in_test"])
+    print("wrote %s" % a.out)
+    return 0
+
+
 def cmd_report(a):
     corpus.check_private(a.corpus)
     print("wrote %s" % report.write(a.corpus))
@@ -136,9 +156,9 @@ def main(argv=None):
     old_umask = os.umask(0o027)
     try:
         return {"select": cmd_select, "run": cmd_run, "refs": cmd_refs, "report": cmd_report,
-                "archive": cmd_archive}[a.cmd](a)
+                "archive": cmd_archive, "dataset": cmd_dataset}[a.cmd](a)
     except (corpus.SelectionError, corpus.PrivacyError, engines.ConfigError, fields.FieldsError,
-            archive.ArchiveError) as e:
+            archive.ArchiveError, dataset.DatasetError, labels.LabelError) as e:
         return _err(str(e))
     finally:
         os.umask(old_umask)

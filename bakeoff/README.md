@@ -96,6 +96,7 @@ corpus/
   runs/<engine>/out/             the engine's own files, stdout and stderr per clip
   labels/<clip>.jsonl            label records: engine transcripts and label revisions,
                                  appended, never rewritten (format: bakeoff/labels.py)
+  datasets/<build>/              one dataset build: Qwen JSONL, NeMo manifests, stats.json
   report.md
 ```
 
@@ -272,6 +273,25 @@ journalctl --user-unit mcfrs-transcribe-archive -n 3     # counts, while the jou
 
 `journalctl --user -u` shows nothing where the journal is volatile, because
 per-user journal files need persistent storage.
+
+## Dataset
+
+ADR 0009 trains on the label records. One build, into a new folder:
+
+```
+python3 -m bakeoff dataset --splits splits.json --out corpus/datasets/v1
+```
+
+- **`splits.json`** names the held-out shift days: `{"test": ["2026-12-03"], "dev": ["2026-12-04"]}`.
+  Every other day trains.
+- **What goes where, what is left out and what is refused:** the docstring of
+  `bakeoff/dataset.py` is the one statement of the rules.
+- **Shift day:** where it starts is `SHIFT_START_HOUR` in `bakeoff/dataset.py`.
+- **Audio paths** are relative to the corpus; `--audio-prefix` puts a folder in front for
+  the machine that trains.
+- **It prints counts only.** `stats.json` holds them per split, shift day and day or night,
+  with the sha256 of each file; the same inputs give the same bytes.
+- **A build is never overwritten.** Build again into a new folder.
 
 ## Tests
 
