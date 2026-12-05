@@ -1,5 +1,7 @@
 # Transcript style: how a 7A2 transmission is written down
 
+Version: 1
+
 Every label follows this guide: Frank's corrections (gold), the machine's merged
 labels (silver), and the model's training text. ADR 0009 decision 4 sets the main
 rules; this file is their one full statement. The examples are invented, never
@@ -110,3 +112,7 @@ gives each a key.
 
 A rule change applies to every label, old and new. Gold labels are kept as typed,
 with the guide version they followed, so a conversion can be redone and checked.
+
+- **A rule change raises the version** at the top of this file, and
+  `STYLE_VERSION` in `bakeoff/labels.py` with it (a test keeps the two equal).
+- **Every label records the version it followed** (`style` in its record).

@@ -94,6 +94,8 @@ corpus/
   runs/<engine>/<clip>.txt       transcript (only when the clip's status is ok)
   runs/<engine>/<clip>.fields.json   matched fields of that transcript (matching step)
   runs/<engine>/out/             the engine's own files, stdout and stderr per clip
+  labels/<clip>.jsonl            label records: engine transcripts and label revisions,
+                                 appended, never rewritten (format: bakeoff/labels.py)
   report.md
 ```
 

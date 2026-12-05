@@ -1,27 +1,174 @@
-"""Label records for training Qwen3-ASR-0.6B-mcfrs (ADR 0009 decision 4)."""
+"""Label records for training Qwen3-ASR-0.6B-mcfrs (ADR 0009 decision 4).
 
+One file per clip, `<corpus>/labels/<clip>.jsonl`, one revision per line, appended and
+never rewritten:
+
+- `kind: "transcript"`: an engine's output for the clip, kept exactly as the engine wrote
+  it. A rerun appends a new line; the latest per engine is the one in force.
+- `kind: "label"`: a transcript in the style of docs/transcript-style.md, with the guide's
+  fields beside it and the guide version it followed (`style`). `tier` is `gold` (a
+  person's, `by`) or `silver` (a model's merge, `model`, with `checks`: whether the
+  matcher's checks passed). A correction is a new label line.
+
+The label in force is the latest gold, else the latest silver. The files hold real calls,
+so they live under the gitignored corpus (`corpus.check_private`), 0640 in a 0750 folder.
+A damaged file (a torn last line after a crash, a line that is not a revision) is reported
+with its line number; nothing reads past it or appends to it until a person repairs it.
+"""
+import datetime
+import fcntl
+import json
+import os
+import pathlib
+import re
+
+from bakeoff import corpus
+
+# The version docs/transcript-style.md states (its "Version:" line); a test keeps them equal.
 STYLE_VERSION = 1
+
+LABELS = "labels"
+TIERS = ("gold", "silver")
+QUALITY = ("clear", "rough", "poor")
+FLAGS = ("clipped", "overlap", "no_speech", "unsure")
+MARKER = "[?]"      # the only marker the guide allows in the text
+
+_CLIP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
 class LabelError(Exception):
     """A label record cannot be written or read as asked."""
 
 
-def add_transcript(corpus_dir, clip_id, engine, text, now=None):
-    raise NotImplementedError
+def _path(corpus_dir, clip_id):
+    if not isinstance(clip_id, str) or not _CLIP_ID.fullmatch(clip_id):
+        raise LabelError("not a clip ID: %r" % (clip_id,))
+    return pathlib.Path(corpus_dir) / LABELS / (clip_id + ".jsonl")
 
 
-def add_label(corpus_dir, clip_id, text, tier, fields=None, by=None, model=None, checks=None, now=None):
-    raise NotImplementedError
+def _utc(now):
+    t = (now or (lambda: datetime.datetime.now(datetime.timezone.utc)))()
+    return t.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse(path, data):
+    """The revisions in a file's bytes; LabelError naming the first bad line."""
+    out = []
+    lines = data.split(b"\n")
+    if lines[-1] == b"":
+        lines.pop()
+    elif lines:
+        raise LabelError("%s line %d: torn (no line end), probably a write cut short; "
+                         "repair the file by hand" % (path, len(lines)))
+    for n, line in enumerate(lines, 1):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            entry = None
+        if not (isinstance(entry, dict) and isinstance(entry.get("rev"), int)
+                and entry.get("kind") in ("transcript", "label")):
+            raise LabelError("%s line %d: not a label revision" % (path, n))
+        out.append(entry)
+    return out
 
 
 def history(corpus_dir, clip_id):
-    raise NotImplementedError
+    """Every revision of the clip, oldest first; [] if it has none."""
+    path = _path(corpus_dir, clip_id)
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return []
+    return _parse(path, data)
+
+
+def _append(corpus_dir, clip_id, entry, now):
+    path = _path(corpus_dir, clip_id)
+    corpus.check_private(corpus_dir)
+    path.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
+    # Each call opens its own file description, so the flock orders threads and processes
+    # alike (the app and a batch import may write at once).
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o640)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with open(fd, "rb", closefd=False) as f:
+            existing = _parse(path, f.read())
+        record = {"rev": len(existing) + 1, "at": _utc(now)}
+        record.update(entry)
+        os.write(fd, (json.dumps(record, ensure_ascii=False) + "\n").encode())
+        os.fsync(fd)
+    finally:
+        os.close(fd)     # also releases the flock
+    return record
+
+
+def add_transcript(corpus_dir, clip_id, engine, text, now=None):
+    """Append an engine's transcript of the clip, unchanged."""
+    if not (isinstance(engine, str) and engine):
+        raise LabelError("engine name required")
+    if not isinstance(text, str):
+        raise LabelError("transcript must be text")
+    return _append(corpus_dir, clip_id, {"kind": "transcript", "engine": engine, "text": text}, now)
+
+
+def _check_fields(fields, text):
+    if not isinstance(fields, dict):
+        raise LabelError("fields must be a mapping")
+    for key, value in fields.items():
+        if key == "quality":
+            if value not in QUALITY:
+                raise LabelError("quality is one of %s, not %r" % (", ".join(QUALITY), value))
+        elif key in FLAGS:
+            if not isinstance(value, bool):
+                raise LabelError("%s is true or false, not %r" % (key, value))
+        else:
+            raise LabelError("unknown field %r (the guide's fields: quality, %s)" % (key, ", ".join(FLAGS)))
+    if fields.get("no_speech") and text:
+        raise LabelError("a no-speech label has empty text")
+
+
+def _check_text(text):
+    if not isinstance(text, str):
+        raise LabelError("label text must be text")
+    if "\n" in text or "\r" in text:
+        raise LabelError("a label is one line")
+    if "[" in text.replace(MARKER, "") or "]" in text.replace(MARKER, ""):
+        raise LabelError("%s is the only marker allowed in a label (docs/transcript-style.md)" % MARKER)
+
+
+def add_label(corpus_dir, clip_id, text, tier, fields=None, by=None, model=None, checks=None, now=None):
+    """Append a label revision in the current style. Refused, with nothing written, if it
+    breaks the guide's fields or markers or lacks its tier's provenance."""
+    _path(corpus_dir, clip_id)
+    _check_text(text)
+    text = text.strip()
+    fields = dict(fields or {})
+    _check_fields(fields, text)
+    entry = {"kind": "label", "tier": tier, "style": STYLE_VERSION, "text": text, "fields": fields}
+    if tier == "gold":
+        if not (isinstance(by, str) and by):
+            raise LabelError("a gold label names who wrote it (by)")
+        entry["by"] = by
+    elif tier == "silver":
+        if not (isinstance(model, str) and model):
+            raise LabelError("a silver label names the model that merged it")
+        if not isinstance(checks, bool):
+            raise LabelError("a silver label records whether the matcher's checks passed")
+        entry.update(model=model, checks=checks)
+    else:
+        raise LabelError("tier is gold or silver, not %r" % (tier,))
+    return _append(corpus_dir, clip_id, entry, now)
 
 
 def transcripts(corpus_dir, clip_id):
-    raise NotImplementedError
+    """{engine: transcript}, the latest of each engine."""
+    return {h["engine"]: h["text"] for h in history(corpus_dir, clip_id) if h["kind"] == "transcript"}
 
 
 def current(corpus_dir, clip_id):
-    raise NotImplementedError
+    """The label in force: the latest gold, else the latest silver, else None."""
+    found = {}
+    for h in history(corpus_dir, clip_id):
+        if h["kind"] == "label":
+            found[h.get("tier")] = h
+    return found.get("gold") or found.get("silver")

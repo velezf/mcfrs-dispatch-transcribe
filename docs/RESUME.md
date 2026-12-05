@@ -13,8 +13,9 @@
   the text (now in the style guide); an append-only revision history;
   checks on Frank's own labels (blind repeats, a second listen on test
   calls where he and the model disagree); test days split on Eastern
-  dates; playback speed; a NeMo-format export beside Qwen's. Not taken:
-  Label Studio (its Community Edition has no roles, review step or
+  dates (since refined to shift days, step 3); playback speed; a
+  NeMo-format export beside Qwen's. Not taken: Label Studio (its
+  Community Edition has no roles, review step or
   agreement metrics; those are paid tiers), paid annotators, S3.
 
 **2026-12-04:**
@@ -137,17 +138,28 @@ step is needed, but matching must handle two dispatches in one transcript
      between 7 pm and 7 am Eastern.
    - The 39 references come from two windows (Dec 1, 6–8 pm; Dec 2, 7–10 am).
      That makes them a first check, not a measure of other voices.
-   - **Test days:** whole Eastern days, spread over different weekdays and
-     weeks so other crews are on shift.
+   - **Test days:** whole shift days (07:00 to 07:00 Eastern), spread over
+     different weekdays and weeks so other crews are on shift.
    - **Labeling queue and machine labels:** a quota per shift, so night
      calls are not crowded out by the busier day.
    - **Results:** reported per shift as well as overall.
 
-   3. **Next:** the label records, test-first. Each engine's transcript
-      is kept unchanged, and every correction is added as a revision.
-      Fields follow the style guide. A reproducible dataset build writes
-      the Qwen JSONL and a NeMo manifest, with stats and a duplicate
-      check; test days are Eastern dates spread across shifts.
+   3. **Done 2026-12-05: the label records**
+      (`bakeoff/labels.py`, its docstring is the format). One append-only
+      `labels/<clip>.jsonl` per clip: engine transcripts kept unchanged,
+      every label a new revision with the style guide's fields and version
+      (`Version:` in `docs/transcript-style.md`, equal to `STYLE_VERSION` by
+      test). Gold outranks silver; a damaged file blocks appends.
+      **Next:** the dataset build, test-first. It writes the Qwen JSONL and a
+      NeMo manifest, with stats and a duplicate check, reproducibly.
+      - **Split unit: the shift day, 07:00 to 07:00 Eastern,** named by the
+        date it starts (Frank, 2026-12-05). This refines "Eastern dates":
+        MCFRS dispatchers work 24-hour shifts, 7 am to 7 am (Frank, "i
+        think"), so one split day is one crew, and a night is never cut in
+        two. The 07:00 start is one setting.
+      - **Per shift** means per shift day (crews rotate), plus day hours
+        (07–19) against night (19–07) for the night-only dispatchers. Crew
+        letters go on top if the rotation is ever known.
    4. The correction app (`bakeoff/refs_page.py` grows into it), on those
       records, with playback speed and the style guide's field keys. It
       comes after checking on the 39 references that the merged
