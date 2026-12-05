@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily 7A2 archive (mcfrs-dispatch-transcribe ADR 0009 decision 3)
+
+[Timer]
+# The recorder keeps 7 days, so a daily run leaves 6 days to notice a failure.
+OnCalendar=daily
+# A run missed while the Pi was off happens at the next boot.
+Persistent=true
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

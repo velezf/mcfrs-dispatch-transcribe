@@ -4,6 +4,8 @@ Runs the bake-off in `docs/adr/0001-speech-to-text-engine.md` (Decision): pick a
 corpus of dispatch transmissions from the recorder's spool, run each candidate
 engine over it with wall time and peak RSS measured per clip, score the transcripts
 and the matched fields, and write a report.
+It also keeps 7A2 dispatch past the recorder's prune for training (ADR 0009;
+see "Archive").
 
 Stdlib only, Python 3.11 or newer, no venv: it runs on the Pi's system Python.
 Run it from the repo root as `python3 -m bakeoff ...`.
@@ -224,6 +226,37 @@ Applied to both sides before WER, so every rule is symmetric. The word lists are
 
 Known quirks, all symmetric: `seven hundred oh eight` → `70008`; `one second` →
 `12th`.
+
+## Archive
+
+The recorder keeps 7 days. ADR 0009 (decision 3) keeps 7A2 dispatch for training:
+
+```
+python3 -m bakeoff archive /var/lib/mcfrs-scanner/calls corpus/archive/7A2 --tg 4005
+```
+
+- **What it copies:** every ready transmission of the talkgroups into
+  `<dest>/<UTC day>/`, unchanged and under the recorder's names, so `select`
+  reads the archive like a spool copy.
+- **The raw record stays on the Pi.** The names and sidecars carry radio IDs.
+- **Each run copies only what is new.** It prints counts only, never names.
+- **Copy order:** WAV first, JSON last, so a copy cut short is finished by the
+  next run.
+- **Where it can write:** a git work tree is refused unless gitignored, as
+  for `select`.
+
+`systemd/mcfrs-transcribe-archive.{service,timer}` run it daily as a systemd
+user unit. The login user must have lingering on (`loginctl show-user` shows
+`Linger=yes`). Install on the Pi from this checkout:
+
+```
+mkdir -p ~/.config/systemd/user
+cp systemd/mcfrs-transcribe-archive.service systemd/mcfrs-transcribe-archive.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now mcfrs-transcribe-archive.timer
+systemctl --user start mcfrs-transcribe-archive.service      # one run now
+journalctl --user -u mcfrs-transcribe-archive -n 5          # its counts
+```
 
 ## Tests
 

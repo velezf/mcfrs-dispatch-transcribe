@@ -102,8 +102,10 @@ step is needed, but matching must handle two dispatches in one transcript
      rule or Frank's choice before they serve as truth.
 3. **Train Qwen3-ASR-0.6B-mcfrs** (ADR 0009, ACCEPTED 2026-12-04), in
    this order:
-   1. A daily archive timer for 7A2 (test-first). Until then, the copy is
-      repeated by hand within each week.
+   1. The daily 7A2 archive: `python3 -m bakeoff archive` with a systemd
+      user timer (`systemd/`; install: `bakeoff/README.md`, "Archive").
+      Install it on the Pi once merged, then check its first run's counts.
+      Until then, the copy is repeated by hand within each week.
    2. `docs/transcript-style.md`.
    3. The correction app (`bakeoff/refs_page.py` grows into it), after
       checking on the 39 references that the merged three-engine guess

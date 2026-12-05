@@ -1,9 +1,10 @@
-"""python3 -m bakeoff {select,run,report}: the ADR 0001 bake-off. Usage: bakeoff/README.md."""
+"""python3 -m bakeoff {select,run,refs,report,archive}: the ADR 0001 bake-off and the ADR 0009
+archive. Usage: bakeoff/README.md."""
 import argparse
 import os
 import sys
 
-from bakeoff import corpus, engines, fields, refs_page, report
+from bakeoff import archive, corpus, engines, fields, refs_page, report
 
 DEFAULT_CORPUS = "corpus"     # gitignored in this repo
 
@@ -45,10 +46,13 @@ def parse_args(argv):
                    help="port on 127.0.0.1 (default: %(default)s; ~/code/CLAUDE.md lists the box's ports)")
     t.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
 
-    v = sub.add_parser("archive", help="stub")
-    v.add_argument("spool")
-    v.add_argument("dest")
-    v.add_argument("--tg", type=_talkgroups, action="append")
+    v = sub.add_parser("archive", help="copy talkgroups out of the recorder's spool before its "
+                                        "prune, keeping what is already archived (ADR 0009)")
+    v.add_argument("spool", help="the recorder's spool (per-UTC-day folders)")
+    v.add_argument("dest", help="the archive for these talkgroups, e.g. corpus/archive/7A2")
+    v.add_argument("--tg", type=_talkgroups, action="append", required=True,
+                   help="talkgroup ID(s) to keep, repeatable or comma-separated "
+                        "(IDs: mcfrs-scanner/config/mcfrs.tsv)")
 
     p = sub.add_parser("report", help="score every run and write report.md into the corpus")
     p.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
@@ -110,6 +114,12 @@ def cmd_refs(a):
 
 
 def cmd_archive(a):
+    result = archive.archive(a.spool, a.dest, set().union(*a.tg))
+    c = result.counts
+    left = ", ".join("%s %d" % (k, c[k]) for k in (archive.TALKGROUP, archive.NOT_READY,
+                                                     archive.NO_WAV, archive.BAD_SIDECAR) if c[k])
+    print("archived %d new transmissions into %s; already archived %d; left: %s"
+          % (c[archive.COPIED], a.dest, c[archive.ALREADY], left or "none"))
     return 0
 
 
@@ -127,7 +137,8 @@ def main(argv=None):
     try:
         return {"select": cmd_select, "run": cmd_run, "refs": cmd_refs, "report": cmd_report,
                 "archive": cmd_archive}[a.cmd](a)
-    except (corpus.SelectionError, corpus.PrivacyError, engines.ConfigError, fields.FieldsError) as e:
+    except (corpus.SelectionError, corpus.PrivacyError, engines.ConfigError, fields.FieldsError,
+            archive.ArchiveError) as e:
         return _err(str(e))
     finally:
         os.umask(old_umask)
