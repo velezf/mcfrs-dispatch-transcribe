@@ -105,7 +105,7 @@ step is needed, but matching must handle two dispatches in one transcript
       archive`, a systemd user timer, `a47bc21`), installed on the Pi.
       3,079 transmissions after its first run. Check it from the files
       (`bakeoff/README.md`, "Archive"); the Pi's journal holds only hours.
-   2. `docs/transcript-style.md`.
+   2. `docs/transcript-style.md`: drafted 2026-12-05, for Frank's review.
 
    **Spread every sample across dispatcher shifts** (Frank, 2026-12-05:
    dispatchers work shifts, and some only work nights, so one time window
