@@ -1,6 +1,21 @@
 # RESUME — mcfrs-dispatch-transcribe
 
-## Status (2026-12-04)
+## Status (2026-12-05)
+
+**2026-12-05:**
+- **7A2 archive timer** (`a47bc21`): `python3 -m bakeoff archive` daily as a
+  systemd user unit on the Pi; 3,079 transmissions after its first run.
+- **Transcript style guide** (`757da5d`): `docs/transcript-style.md`.
+- **Samples spread across dispatcher shifts** (Frank): see step 3 below.
+- **An outside plan compared** (a generic Label Studio, Parakeet and paid
+  annotator pipeline). Frank: ours is similar but specific to the project.
+  Taken from it, inside ADR 0009 with no new ADR: flags as fields beside
+  the text (now in the style guide); an append-only revision history;
+  checks on Frank's own labels (blind repeats, a second listen on test
+  calls where he and the model disagree); test days split on Eastern
+  dates; playback speed; a NeMo-format export beside Qwen's. Not taken:
+  Label Studio (its Community Edition has no roles, review step or
+  agreement metrics; those are paid tiers), paid annotators, S3.
 
 **2026-12-04:**
 - **AWS dispatch round done:** `g6.xlarge`, `g4dn.xlarge` and `c8g.4xlarge`
@@ -105,7 +120,15 @@ step is needed, but matching must handle two dispatches in one transcript
       archive`, a systemd user timer, `a47bc21`), installed on the Pi.
       3,079 transmissions after its first run. Check it from the files
       (`bakeoff/README.md`, "Archive"); the Pi's journal holds only hours.
-   2. `docs/transcript-style.md`: drafted 2026-12-05, for Frank's review.
+   2. **Done 2026-12-05:** `docs/transcript-style.md` (`757da5d`). Four
+      questions for Frank are open; the guide's current rule stands until
+      he answers:
+      - unit letter suffixes: said "bravo" or "B" (guide: as said);
+      - box area: read as one number, "1402" (guide: yes);
+      - call types: lower case as said, or the county list's wording
+        (guide: as said);
+      - the roster settling unclear audio, or by ear only for the test
+        set (guide: the roster may settle it).
 
    **Spread every sample across dispatcher shifts** (Frank, 2026-12-05:
    dispatchers work shifts, and some only work nights, so one time window
@@ -120,12 +143,20 @@ step is needed, but matching must handle two dispatches in one transcript
      calls are not crowded out by the busier day.
    - **Results:** reported per shift as well as overall.
 
-   3. The correction app (`bakeoff/refs_page.py` grows into it), after
-      checking on the 39 references that the merged three-engine guess
-      beats each engine alone.
-   4. GPU labeling batches and silver labels.
-   5. Frank corrects over several days; the test split is frozen.
-   6. Training runs, each scored against the 99 % bar.
+   3. **Next:** the label records, test-first. Each engine's transcript
+      is kept unchanged, and every correction is added as a revision.
+      Fields follow the style guide. A reproducible dataset build writes
+      the Qwen JSONL and a NeMo manifest, with stats and a duplicate
+      check; test days are Eastern dates spread across shifts.
+   4. The correction app (`bakeoff/refs_page.py` grows into it), on those
+      records, with playback speed and the style guide's field keys. It
+      comes after checking on the 39 references that the merged
+      three-engine guess beats each engine alone (about $0.60 of Opus).
+   5. GPU labeling batches and silver labels.
+   6. Frank corrects over several days, with blind repeats; the test
+      split is frozen.
+   7. Training runs, each scored against the 99 % bar and reported per
+      shift.
 
    The fireground round waits until dispatch reaches the bar. Frank's PC
    (PowerSpec G526: AMD Radeon RX 7600 8 GB, Ryzen 5 8400F, 16 GB, Windows
