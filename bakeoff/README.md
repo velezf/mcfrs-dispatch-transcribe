@@ -255,8 +255,21 @@ cp systemd/mcfrs-transcribe-archive.service systemd/mcfrs-transcribe-archive.tim
 systemctl --user daemon-reload
 systemctl --user enable --now mcfrs-transcribe-archive.timer
 systemctl --user start mcfrs-transcribe-archive.service      # one run now
-journalctl --user -u mcfrs-transcribe-archive -n 5          # its counts
 ```
+
+To check it, read the files, not the log. A volatile journal (kept in memory,
+as on the Pi) rolls over within hours, so a midnight run's counts are gone by
+morning.
+
+```
+systemctl --user list-timers mcfrs-transcribe-archive.timer                 # last and next run
+systemctl --user show mcfrs-transcribe-archive.service -p Result -p ExecMainStatus
+for d in corpus/archive/7A2/*/; do echo "$d $(ls "$d" | grep -c '\.json$')"; done
+journalctl --user-unit mcfrs-transcribe-archive -n 3     # counts, while the journal has them
+```
+
+`journalctl --user -u` shows nothing where the journal is volatile, because
+per-user journal files need persistent storage.
 
 ## Tests
 

@@ -12,9 +12,8 @@
   misfiles 3 units instead of 24. Everything re-scored.
 - **Frank ended the bake-off:** the best engine finds 62 % of units against
   a 99 % bar. Next is training Qwen3-ASR-0.6B-mcfrs (ADR 0009, ACCEPTED).
-- **The 7A2 archive started** (ADR 0009, decision 3): 2,206 transmissions
-  (3.33 h) in `corpus/archive/7A2/` on the Pi, copied by hand until the
-  timer exists.
+- **The 7A2 archive** (ADR 0009, decision 3) is in `corpus/archive/7A2/` on
+  the Pi, kept by a daily timer since 2026-12-05 (3,079 transmissions then).
 
 Decisions: ADRs 0001–0009 (index below). Direction (ADR 0006, 2026-12-03):
 a fireground aid for chief officers that a county could buy, running on
@@ -102,11 +101,25 @@ step is needed, but matching must handle two dispatches in one transcript
      rule or Frank's choice before they serve as truth.
 3. **Train Qwen3-ASR-0.6B-mcfrs** (ADR 0009, ACCEPTED 2026-12-04), in
    this order:
-   1. The daily 7A2 archive: `python3 -m bakeoff archive` with a systemd
-      user timer (`systemd/`; install: `bakeoff/README.md`, "Archive").
-      Install it on the Pi once merged, then check its first run's counts.
-      Until then, the copy is repeated by hand within each week.
+   1. **Done 2026-12-05:** the daily 7A2 archive (`python3 -m bakeoff
+      archive`, a systemd user timer, `a47bc21`), installed on the Pi.
+      3,079 transmissions after its first run. Check it from the files
+      (`bakeoff/README.md`, "Archive"); the Pi's journal holds only hours.
    2. `docs/transcript-style.md`.
+
+   **Spread every sample across dispatcher shifts** (Frank, 2026-12-05:
+   dispatchers work shifts, and some only work nights, so one time window
+   gives the same few voices).
+   - The archive already keeps all 24 hours: 36 % of 7A2 traffic falls
+     between 7 pm and 7 am Eastern.
+   - The 39 references come from two windows (Dec 1, 6–8 pm; Dec 2, 7–10 am).
+     That makes them a first check, not a measure of other voices.
+   - **Test days:** whole Eastern days, spread over different weekdays and
+     weeks so other crews are on shift.
+   - **Labeling queue and machine labels:** a quota per shift, so night
+     calls are not crowded out by the busier day.
+   - **Results:** reported per shift as well as overall.
+
    3. The correction app (`bakeoff/refs_page.py` grows into it), after
       checking on the 39 references that the merged three-engine guess
       beats each engine alone.
