@@ -166,6 +166,36 @@ baseline to beat. ADR 0006's other decisions stand. Decision 6 there
    - Each AWS step stays inside the `Project=mcfrs` budget, or Frank raises
      it first.
 
+## As built (2026-12-05)
+
+The decisions above stand except where this section says otherwise.
+
+- **Decision 4, split unit:** the shift day, 07:00 to 07:00 Eastern, named
+  by the date it starts, not the calendar day (Frank: dispatchers work
+  24-hour shifts, 7 am to 7 am, "i think"). Results are reported per shift
+  day and per band, day (07–19) and night (19–07). Authority:
+  `bakeoff/dataset.py`.
+- **Decision 4, silver:** a merged transcript is stored as a silver label
+  with `checks: false`, a draft for the correction page. The dataset build
+  leaves drafts out. The matcher's checks are not wired in yet.
+- **Decision 5, order:** the page went live before the comparison on the 39
+  references (Frank: "I want to start editing the golden transcripts while
+  I have time"). The comparison is still owed. The queue rotates over
+  shift days and bands; ordering by disagreement is not built.
+- **Decision 6, Pi fallback withdrawn:** the Pi never runs speech-to-text.
+  A 4-thread Parakeet job reset it by under-voltage (its supply path gives
+  3 A), which also took the scanner off the air. If AWS is unavailable,
+  labeling waits.
+- **Decision 6, measured:** batch `mcfrs-asr-label-1` on `g6.xlarge`, 938
+  calls of 8 s or longer. Seconds per call: Parakeet 0.15, Whisper
+  `large-v3-turbo` with the prompt 0.28, the P25 model 1.71. About 2.1 s
+  for all three, as estimated.
+- **Decision 9, measured:** merging 712 calls with Opus took 261,617
+  input, 7,535,096 cache-read and 362,585 output tokens. The first 172
+  calls cost about $2.40 by estimate; the dollar total is on the Anthropic
+  Console and was not confirmed here. The run stops on the account's
+  spend limit or an empty credit balance and resumes where it stopped.
+
 ## Alternatives considered
 
 - **More off-the-shelf testing:** ended. The best is 62 % of units, far

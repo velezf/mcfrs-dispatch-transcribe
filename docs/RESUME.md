@@ -2,6 +2,27 @@
 
 ## Status (2026-12-05)
 
+**2026-12-05, end of day:**
+- **Frank can correct now.** The correction page runs on the Pi
+  (`bakeoff/README.md`, "Labeling") over `corpus/label`: 938 calls, 885
+  with a merged best guess, no gold labels saved yet.
+- **The merge is 53 calls short.** It stopped twice on the Anthropic
+  account: first the spend limit (Frank raised it), then at 885 on "Your
+  credit balance is too low". Both arrive as a 400, so the run stops
+  cleanly and a rerun skips the finished calls. **Next: Frank adds
+  credit, then rerun the merge command in `bakeoff/README.md`.** The live
+  matcher uses the same key.
+- **GPU batch `mcfrs-asr-label-1`** ran the three engines on all 938 calls
+  and is terminated (results: ADR 0009, "As built"). `infra/aws/status.sh
+  --profile mcfrs-transcribe` was clean at close.
+- **One call got `bad_reply` twice** in the first run (the reply ran past
+  the 4,096-token cap). Not rechecked after the restart.
+- **Never verified in a browser by Claude:** the page's JavaScript was
+  syntax-checked and its API exercised with curl only.
+- **Follow-up, test-first:** `infra/aws/status.sh` without `--profile`
+  failed to authenticate and still printed "Nothing … is alive" with exit
+  0. It must fail when it cannot ask.
+
 **2026-12-05:**
 - **7A2 archive timer** (`a47bc21`): `python3 -m bakeoff archive` daily as a
   systemd user unit on the Pi; 3,079 transmissions after its first run.
@@ -189,13 +210,20 @@ step is needed, but matching must handle two dispatches in one transcript
    - **Not built yet:** the daily update (select new archive calls, a GPU
      batch for them, merge); the apparatus roster in the merge prompt; a
      systemd unit for the page (it runs as a transient user unit).
-   4. The correction app (`bakeoff/refs_page.py` grows into it), on those
-      records, with playback speed and the style guide's field keys. It
-      comes after checking on the 39 references that the merged
-      three-engine guess beats each engine alone (about $0.60 of Opus).
-   5. GPU labeling batches and silver labels.
-   6. Frank corrects over several days, with blind repeats; the test
-      split is frozen.
+   4. **Built 2026-12-05** (`be20d6a`): the correction page, with playback
+      speed and the style guide's field keys. Left: the check on the 39
+      references that the merged three-engine guess beats each engine
+      alone (about $0.60 of Opus); a permanent systemd user unit, then the
+      8096 row of the port table in `~/code/CLAUDE.md`; the queue ordered
+      by engine disagreement (today it rotates over shift days and bands).
+   5. **First batch done 2026-12-05** (`mcfrs-asr-label-1`); the merged
+      guesses are drafts (`checks: false`), never trained on. Left: the 53
+      unmerged calls; the daily update (new archive calls, a GPU batch for
+      them, merge), which needs engine runs that skip finished clips; the
+      apparatus roster in the merge prompt; the matcher's checks that turn
+      a draft into a silver label.
+   6. **Started 2026-12-05:** Frank corrects over several days, with blind
+      repeats (not built); the test split is frozen.
    7. Training runs, each scored against the 99 % bar and reported per
       shift.
 
