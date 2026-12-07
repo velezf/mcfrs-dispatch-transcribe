@@ -148,15 +148,13 @@ step is needed, but matching must handle two dispatches in one transcript
       archive`, a systemd user timer, `a47bc21`), installed on the Pi.
       3,079 transmissions after its first run. Check it from the files
       (`bakeoff/README.md`, "Archive"); the Pi's journal holds only hours.
-   2. **Done 2026-12-05:** `docs/transcript-style.md` (`757da5d`). Four
-      questions for Frank are open; the guide's current rule stands until
-      he answers:
-      - unit letter suffixes: said "bravo" or "B" (guide: as said);
-      - box area: read as one number, "1402" (guide: yes);
-      - call types: lower case as said, or the county list's wording
-        (guide: as said);
-      - the roster settling unclear audio, or by ear only for the test
-        set (guide: the roster may settle it).
+   2. **Done 2026-12-05:** `docs/transcript-style.md` (`757da5d`). Its four
+      open questions were answered by Frank on 2026-12-06, each as the
+      guide already had it, so the guide and its version are unchanged:
+      - unit letter suffixes as said: "Medic 708 Bravo";
+      - box area as one number: "1402";
+      - call types in lower case as said (Frank: not important);
+      - the roster may settle unclear audio, test set included.
 
    **Spread every sample across dispatcher shifts** (Frank, 2026-12-05:
    dispatchers work shifts, and some only work nights, so one time window
@@ -187,8 +185,7 @@ step is needed, but matching must handle two dispatches in one transcript
         or the test set loses its hardest calls.
       - no-speech clips could instead train as empty text, against
         hallucination on tones and noise.
-      - which shift days are test and dev (the splits file), and freezing
-        the test split.
+      - freezing the test split (the days are chosen: step 6).
       - **Split unit: the shift day, 07:00 to 07:00 Eastern,** named by the
         date it starts (Frank, 2026-12-05). This refines "Eastern dates":
         MCFRS dispatchers work 24-hour shifts, 7 am to 7 am (Frank, "i
@@ -217,11 +214,13 @@ step is needed, but matching must handle two dispatches in one transcript
      batch for them, merge); the apparatus roster in the merge prompt; a
      systemd unit for the page (it runs as a transient user unit).
    4. **Built 2026-12-05** (`be20d6a`): the correction page, with playback
-      speed and the style guide's field keys. Left: the check on the 39
+      speed and the style guide's field keys. **2026-12-06:** a permanent
+      systemd user unit (`systemd/mcfrs-label-page.service`), and the
+      held-out days served first (below). Left: the check on the 39
       references that the merged three-engine guess beats each engine
-      alone (about $0.60 of Opus); a permanent systemd user unit, then the
-      8096 row of the port table in `~/code/CLAUDE.md`; the queue ordered
-      by engine disagreement (today it rotates over shift days and bands).
+      alone (about $0.60 of Opus); the 8096 row of the port table in
+      `~/code/CLAUDE.md`, which still names the older page; the queue
+      ordered by engine disagreement.
    5. **First batch done 2026-12-05** (`mcfrs-asr-label-1`); the merged
       guesses are drafts (`checks: false`), never trained on. **Built
       2026-12-06:** engine runs that keep finished clips (`--resume`), so
@@ -230,8 +229,18 @@ step is needed, but matching must handle two dispatches in one transcript
       time, since the GPU leg needs Frank's MFA session; the apparatus
       roster in the merge prompt; the matcher's checks that turn
       a draft into a silver label.
-   6. **Started 2026-12-05:** Frank corrects over several days, with blind
-      repeats (not built); the test split is frozen.
+   6. **Started 2026-12-05:** Frank corrects over several days ("I'll
+      correct as I can but i will be slow"), with blind repeats (not
+      built); the test split is frozen.
+      - **Frank's target** (2026-12-06): about 350 usable gold calls to
+        start. Test 200 or more (ADR 0009 decision 2); dev about 100
+        (Claude's estimate). Calls with `[?]`, no speech or unsure do not
+        count, so about 250 corrections bank 200.
+      - **Held-out days** (Frank agreed 2026-12-06), in `config/splits.json`:
+        test is shift day 2026-12-03, about 150 calls now, plus about 100
+        from one day of the following week on another weekday, to be
+        added; dev is 2026-12-04. Every other day trains. Not frozen yet.
+      - The page serves those days first and counts gold on each.
    7. Training runs, each scored against the 99 % bar and reported per
       shift.
 

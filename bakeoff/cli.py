@@ -53,6 +53,8 @@ def parse_args(argv):
     lb.add_argument("--port", type=int, default=label_page.DEFAULT_PORT,
                     help="port on 127.0.0.1 (default: %(default)s; ~/code/CLAUDE.md lists the box's ports)")
     lb.add_argument("--by", default="frank", help="the labeler named in every gold record (default: %(default)s)")
+    lb.add_argument("--splits", help="a splits file (as for `dataset`); its test and dev shift days "
+                                     "are served first")
     lb.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
 
     v = sub.add_parser("archive", help="copy talkgroups out of the recorder's spool before its "
@@ -133,7 +135,7 @@ def cmd_refs(a):
 def cmd_label(a):
     corpus.check_private(a.corpus)
     try:
-        server = label_page.make_server(a.corpus, a.port, a.by)
+        server = label_page.make_server(a.corpus, a.port, a.by, a.splits)
     except OSError as e:
         return _err("cannot listen on 127.0.0.1:%d: %s" % (a.port, e))
     port = server.server_address[1]

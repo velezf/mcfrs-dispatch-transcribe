@@ -4,7 +4,10 @@ Play each clip, edit the best guess, save it as a gold label record (bakeoff/lab
 It opens each unlabeled clip with the merged guess (the clip's silver label) as the draft,
 shows each engine's transcript beside it, and has a key for each of the style guide's
 fields. The queue takes turns across shift days and day and night (bakeoff/dataset.py), so
-one busy day shift does not crowd out the other crews' voices.
+one busy day shift does not crowd out the other crews' voices. Given a splits file (the
+dataset build's, bakeoff/dataset.py), the test and dev shift days are served first: those
+are the labels the 99 % bar is measured on (ADR 0009 decision 2). The file is read on every
+listing, so a day added to it needs no restart.
 
 The clips are real calls, so it listens on loopback only and refuses a request that names
 another host or comes from another origin, like the reference page it grew from
@@ -28,8 +31,7 @@ DEFAULT_PORT = refs_page.DEFAULT_PORT
 _BANDS = {"day": 0, "night": 1}
 
 
-def queue(clips):
-    """The clips in labeling order: one from each (shift day, band) in turn, oldest first."""
+def _turns(clips):
     groups = {}
     for c in sorted(clips, key=lambda c: (c["start"], c["id"])):
         key = (dataset.shift_day(c["start"]), _BANDS[dataset.band(c["start"])])
@@ -41,18 +43,32 @@ def queue(clips):
     return out
 
 
+def queue(clips, first=()):
+    """The clips in labeling order: one from each (shift day, band) in turn, oldest first.
+    Clips on the shift days in `first` (the held-out days) come before all others."""
+    clips, first = list(clips), set(first)
+    held = [c for c in clips if dataset.shift_day(c["start"]) in first]
+    rest = [c for c in clips if dataset.shift_day(c["start"]) not in first]
+    return _turns(held) + _turns(rest)
+
+
 class Store:
     """The manifest's clips and their label records."""
 
-    def __init__(self, corpus_dir, by):
+    def __init__(self, corpus_dir, by, splits=None):
         self.dir = pathlib.Path(corpus_dir)
         self.by = by
+        self.splits_path = splits
+        self.split_of = {}                       # shift day -> "test" or "dev"
         self._lock = threading.Lock()
         self.by_id = {}
         self.reload()
 
     def reload(self):
         self.by_id = {c["id"]: c for c in corpus.load_manifest(self.dir)}
+        if self.splits_path is not None:
+            splits = dataset.load_splits(self.splits_path)
+            self.split_of = {day: name for name, days in splits.items() for day in days}
 
     def entry(self, clip):
         history = labels.history(self.dir, clip["id"])
@@ -68,6 +84,7 @@ class Store:
         return {"id": clip["id"], "tag": clip.get("tag"), "start": clip.get("start"),
                 "duration_s": clip.get("duration_s"),
                 "shift_day": dataset.shift_day(clip["start"]), "band": dataset.band(clip["start"]),
+                "split": self.split_of.get(dataset.shift_day(clip["start"]), "train"),
                 "gold": gold is not None, "text": gold["text"] if gold else "",
                 "fields": gold["fields"] if gold else {},
                 "draft": None if gold or not silver else silver["text"],
@@ -75,7 +92,7 @@ class Store:
 
     def listing(self):
         self.reload()
-        return [self.entry(c) for c in queue(self.by_id.values())]
+        return [self.entry(c) for c in queue(self.by_id.values(), first=self.split_of)]
 
     def wav(self, clip_id):
         return self.dir / self.by_id[clip_id]["wav"]
@@ -112,7 +129,7 @@ class Handler(refs_page.Handler):
         if path == "/api/clips":
             try:
                 return self._json(self.refs.listing())
-            except (labels.LabelError, corpus.SelectionError) as e:
+            except (labels.LabelError, corpus.SelectionError, dataset.DatasetError) as e:
                 return self._fail(500, str(e))
         clip_id = self._known("/clips/", ".wav")
         if clip_id is None:
@@ -150,11 +167,12 @@ class Handler(refs_page.Handler):
         sys.stderr.write("label page: %s\n" % (format % args))
 
 
-def make_server(corpus_dir, port=DEFAULT_PORT, by="frank"):
+def make_server(corpus_dir, port=DEFAULT_PORT, by="frank", splits=None):
     """The page's server on 127.0.0.1:port (port 0 picks a free one); raises SelectionError
-    if the corpus has no manifest and OSError if the port is taken. `by` names the labeler
-    in every gold record."""
-    handler = type("BoundHandler", (Handler,), {"refs": Store(corpus_dir, by)})
+    if the corpus has no manifest, DatasetError if the splits file cannot be used and
+    OSError if the port is taken. `by` names the labeler in every gold record; `splits` is
+    the path of a splits file whose days are served first."""
+    handler = type("BoundHandler", (Handler,), {"refs": Store(corpus_dir, by, splits)})
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
     server.daemon_threads = True
     return server
@@ -268,7 +286,9 @@ function showFields(f) {
 
 function render() {
   const n = clips.filter(c => c.gold).length, d = clips.filter(c => !c.gold && c.draft != null).length;
-  $("progress").textContent = n + " of " + clips.length + " done · " + d + " with a guess waiting";
+  const held = ["test", "dev"].map(s => [s, clips.filter(c => c.split === s)]).filter(x => x[1].length)
+    .map(x => x[0] + " " + x[1].filter(c => c.gold).length + " of " + x[1].length).join(" · ");
+  $("progress").textContent = n + " of " + clips.length + " done · " + (held ? held + " · " : "") + d + " with a guess waiting";
   const list = $("list");
   list.replaceChildren(...clips.map((c, i) => {
     const b = document.createElement("button");
@@ -317,7 +337,7 @@ async function go(i, commit) {
   cur = i;
   const c = clips[i];
   $("title").textContent = when(c);
-  $("meta").textContent = [c.tag, secs(c), "shift " + c.shift_day + " " + c.band, c.id].filter(Boolean).join(" · ");
+  $("meta").textContent = [c.tag, secs(c), "shift " + c.shift_day + " " + c.band, c.split, c.id].filter(Boolean).join(" · ");
   dirty = false; show(c); render();
   try {
     const r = await fetch("clips/" + encodeURIComponent(c.id) + ".wav");

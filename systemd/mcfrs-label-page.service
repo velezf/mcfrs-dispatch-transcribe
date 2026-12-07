@@ -1,0 +1,16 @@
+[Unit]
+Description=The correction page for gold transcripts, loopback only (mcfrs-dispatch-transcribe ADR 0009)
+# A systemd *user* unit, for the login user that owns the checkout and the corpus.
+# Install and reach it: bakeoff/README.md, "Labeling". The port is the CLI's default.
+
+[Service]
+WorkingDirectory=%h/mcfrs-dispatch-transcribe
+# Real calls: folders 0750, files 0640 (the CLI sets the same umask itself).
+UMask=0027
+# stdlib only: no venv needed. The held-out shift days in config/splits.json come first.
+ExecStart=/usr/bin/python3 -u -m bakeoff label --corpus corpus/label --splits config/splits.json
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

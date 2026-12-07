@@ -293,7 +293,17 @@ from the archive (`select corpus/archive/7A2 --tg 4005 --min-s 8 --corpus corpus
    on loopback (the SSH tunnel is in the docstring of `bakeoff/label_page.py`). It opens
    each call with the guess, lists the engines' transcripts, has a key for each of the
    style guide's fields, and saves gold label records. The queue takes turns across shift
-   days and day and night.
+   days and day and night. With `--splits config/splits.json` the test and dev shift days
+   come first, and the page's heading counts the gold labels on each: those are the
+   labels the bar is measured on. `config/splits.json` is also the file for `dataset`.
+
+   To keep the page up across reboots on the Pi, as a systemd user unit:
+
+   ```
+   cp systemd/mcfrs-label-page.service ~/.config/systemd/user/
+   systemctl --user daemon-reload
+   systemctl --user enable --now mcfrs-label-page.service
+   ```
 
 **When the archive has grown** (new calls since the last batch), in this order:
 
