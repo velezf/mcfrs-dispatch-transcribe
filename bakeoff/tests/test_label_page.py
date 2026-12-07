@@ -30,10 +30,14 @@ class PageCase(unittest.TestCase):
             add_transmission(self.spool, start, TG, seconds, tag="Test Disp")
         self.ids = [c["id"] for c in corpus.select(self.spool, self.corpus, {TG}).selected]
         self.d2a, self.d2b, self.n2, self.d3 = self.ids
-        self.server = label_page.make_server(self.corpus, port=0, by="frank")
+        self.splits = root / "splits.json"
+        self.server = self.make_server()
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.05},
                          daemon=True).start()
+
+    def make_server(self):
+        return label_page.make_server(self.corpus, port=0, by="frank")
 
     def tearDown(self):
         self.server.shutdown()
@@ -85,6 +89,45 @@ class Listing(PageCase):
         self.assertEqual(len(self.clips()), 5)
         status, ctype, _ = self.request("GET", "/clips/20261204T150000000Z_%d.wav" % TG)
         self.assertEqual((status, ctype), (200, "audio/wav"))
+
+
+class HeldOutDaysFirst(PageCase):
+    """With a splits file, the test and dev shift days are served before the rest."""
+
+    def make_server(self):
+        self.splits.write_text(json.dumps({"test": ["2026-12-03"], "dev": []}))
+        return label_page.make_server(self.corpus, port=0, by="frank", splits=self.splits)
+
+    def test_clips_on_held_out_days_come_first_then_the_usual_turns(self):
+        self.assertEqual([c["id"] for c in self.clips()], [self.d3, self.d2a, self.n2, self.d2b])
+
+    def test_each_clip_names_its_split(self):
+        self.assertEqual([c["split"] for c in self.clips()], ["test", "train", "train", "train"])
+
+    def test_held_out_days_take_turns_among_themselves(self):
+        self.splits.write_text(json.dumps({"test": ["2026-12-03"], "dev": ["2026-12-02"]}))
+        clips = self.clips()
+        self.assertEqual([c["id"] for c in clips], [self.d2a, self.n2, self.d3, self.d2b])
+        self.assertEqual([c["split"] for c in clips], ["dev", "dev", "test", "dev"])
+
+    def test_the_splits_file_is_read_on_every_listing(self):
+        self.splits.write_text(json.dumps({"test": [], "dev": []}))
+        self.assertEqual([c["id"] for c in self.clips()], [self.d2a, self.n2, self.d3, self.d2b])
+
+    def test_a_day_with_no_clips_yet_is_allowed(self):
+        self.splits.write_text(json.dumps({"test": ["2026-12-03", "2026-12-12"], "dev": []}))
+        self.assertEqual(self.clips()[0]["id"], self.d3)
+
+    def test_a_broken_splits_file_is_reported_not_ignored(self):
+        self.splits.write_text("{not json")
+        status, _, body = self.request("GET", "/api/clips")
+        self.assertEqual(status, 500)
+        self.assertIn("splits", body.decode() if isinstance(body, bytes) else body)
+
+
+class NoSplits(PageCase):
+    def test_without_a_splits_file_every_clip_is_train(self):
+        self.assertEqual({c["split"] for c in self.clips()}, {"train"})
 
 
 class Saving(PageCase):
@@ -165,6 +208,23 @@ class Cli(unittest.TestCase):
     def test_label_refuses_a_corpus_without_a_manifest(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(["label", "--corpus", tmp, "--port", "0"]), 2)
+
+    def test_label_refuses_a_missing_splits_file(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()) as err:
+            spool, corp = pathlib.Path(tmp) / "spool", pathlib.Path(tmp) / "corpus"
+            add_transmission(spool, utc(2026, 12, 2, 15, 0, 0), TG, 2.0, tag="Test Disp")
+            corpus.select(spool, corp, {TG})
+            rc = cli.main(["label", "--corpus", str(corp), "--port", "0", "--splits", str(corp / "none.json")])
+        self.assertEqual(rc, 2)
+        self.assertIn("no splits file", err.getvalue())
+
+
+class RepoSplits(unittest.TestCase):
+    def test_the_repos_splits_file_loads_and_holds_out_test_and_dev_days(self):
+        from bakeoff import dataset
+        splits = dataset.load_splits(pathlib.Path(__file__).resolve().parents[2] / "config" / "splits.json")
+        self.assertTrue(splits["test"])
+        self.assertTrue(splits["dev"])
 
 
 if __name__ == "__main__":

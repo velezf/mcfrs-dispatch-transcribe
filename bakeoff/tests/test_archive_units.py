@@ -37,5 +37,22 @@ class Units(unittest.TestCase):
         self.assertEqual(t["Install"]["WantedBy"], "timers.target")
 
 
+class LabelPageUnit(unittest.TestCase):
+    """systemd/mcfrs-label-page.service keeps the correction page up across reboots."""
+
+    def test_it_serves_the_labeling_corpus_with_the_repos_splits_and_restarts(self):
+        u = unit(REPO / "systemd" / "mcfrs-label-page.service")
+        s = u["Service"]
+        self.assertEqual(s["UMask"], "0027")
+        self.assertEqual(s["WorkingDirectory"], "%h/mcfrs-dispatch-transcribe")
+        self.assertEqual(s["Restart"], "on-failure")
+        argv = shlex.split(s["ExecStart"])
+        self.assertEqual(argv[:4], ["/usr/bin/python3", "-u", "-m", "bakeoff"])
+        a = cli.parse_args(argv[4:])
+        self.assertEqual((a.cmd, a.corpus, a.splits), ("label", "corpus/label", "config/splits.json"))
+        self.assertTrue((REPO / a.splits).is_file())
+        self.assertEqual(u["Install"]["WantedBy"], "default.target")
+
+
 if __name__ == "__main__":
     unittest.main()
