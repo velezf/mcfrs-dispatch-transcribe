@@ -173,6 +173,18 @@ class TestRunMachine(MachineCase):
         with self.assertRaises(engines.ConfigError):
             machine_run.run_machine(self.spec([self.call_entry()]), self.asr, self.corpus, "m1", only=["nope"])
 
+    def test_resume_keeps_finished_clips_and_transcribes_the_rest(self):
+        spec = self.spec([self.call_entry()])
+        machine_run.run_machine(spec, self.asr, self.corpus, "m1")
+        run = self.corpus / "runs" / "m1.fake-call"
+        kept, lost = sorted(self.ids)[0], sorted(self.ids)[1]
+        (run / (kept + ".txt")).write_text("kept transcript\n")
+        (run / (lost + ".txt")).unlink()
+        summary = machine_run.run_machine(spec, self.asr, self.corpus, "m1", resume=True)
+        self.assertEqual(summary["engines"][0]["status"], "ok")
+        self.assertEqual((run / (kept + ".txt")).read_text(), "kept transcript\n")
+        self.assertEqual(self.transcripts("m1.fake-call"), sorted(self.ids))
+
     def test_records_peak_gpu_memory_when_nvidia_smi_exists(self):
         bin_dir = self.root / "bin"
         bin_dir.mkdir()

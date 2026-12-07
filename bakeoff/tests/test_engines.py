@@ -300,6 +300,72 @@ class RunEngine(TempCase):
         self.assertFalse((run / "c2.fields.json").exists())
         self.assertEqual((run / "c2.txt").read_text(), "new transcript\n")
 
+    COUNTING = """
+            import pathlib, sys
+            log = pathlib.Path(sys.argv[1]).parent.parent / "calls.log"
+            with open(log, "a") as f:
+                f.write(pathlib.Path(sys.argv[1]).stem + "\\n")
+            print("fresh transcript")
+        """
+
+    def calls(self):
+        log = self.corpus / "calls.log"
+        return log.read_text().split() if log.exists() else []
+
+    def test_resume_skips_finished_clips_and_keeps_their_measurements(self):
+        e = self.engine(self.COUNTING)
+        engines.run_engine(e, self.corpus, self.CLIPS[:1])
+        first = self.results()["clips"][0]
+        run = self.corpus / "runs" / "fake"
+        (run / "c1.txt").write_text("kept transcript\n")
+        (run / "c1.fields.json").write_text("{}")
+        engines.run_engine(e, self.corpus, self.CLIPS, resume=True)
+        self.assertEqual(self.calls(), ["c1", "c2"])             # c1 ran once, in the first run
+        self.assertEqual((run / "c1.txt").read_text(), "kept transcript\n")
+        self.assertTrue((run / "c1.fields.json").exists())
+        self.assertEqual((run / "c2.txt").read_text(), "fresh transcript\n")
+        res = self.results()["clips"]
+        self.assertEqual([c["id"] for c in res], ["c1", "c2"])
+        self.assertEqual(res[0], first)
+
+    def test_resume_runs_again_what_failed_or_lost_its_transcript(self):
+        failing = self.engine("""
+            import sys
+            sys.exit(1 if sys.argv[1].endswith("c1.wav") else 0)
+        """)
+        engines.run_engine(failing, self.corpus, self.CLIPS)       # c1 failed, c2 ok
+        (self.corpus / "runs" / "fake" / "c2.txt").unlink()        # c2's transcript is lost
+        engines.run_engine(self.engine(self.COUNTING), self.corpus, self.CLIPS, resume=True)
+        self.assertEqual(self.calls(), ["c1", "c2"])
+        self.assertEqual([c["status"] for c in self.results()["clips"]], ["ok", "ok"])
+
+    def test_resume_runs_again_a_clip_recorded_as_failed_even_with_a_transcript_file(self):
+        e = self.engine(self.COUNTING)
+        engines.run_engine(e, self.corpus, self.CLIPS[:1])
+        path = self.corpus / "runs" / "fake" / "results.json"
+        res = json.loads(path.read_text())
+        res["clips"][0]["status"] = "timeout"
+        path.write_text(json.dumps(res))
+        engines.run_engine(e, self.corpus, self.CLIPS[:1], resume=True)
+        self.assertEqual(self.calls(), ["c1", "c1"])
+
+    def test_resume_drops_clips_no_longer_in_the_manifest_from_the_results(self):
+        e = self.engine(self.COUNTING)
+        engines.run_engine(e, self.corpus, self.CLIPS)
+        engines.run_engine(e, self.corpus, self.CLIPS[1:], resume=True)
+        self.assertEqual([c["id"] for c in self.results()["clips"]], ["c2"])
+        self.assertEqual(self.calls(), ["c1", "c2"])
+
+    def test_resume_with_no_earlier_run_runs_everything(self):
+        engines.run_engine(self.engine(self.COUNTING), self.corpus, self.CLIPS, resume=True)
+        self.assertEqual(self.calls(), ["c1", "c2"])
+
+    def test_without_resume_every_clip_runs_again(self):
+        e = self.engine(self.COUNTING)
+        engines.run_engine(e, self.corpus, self.CLIPS)
+        engines.run_engine(e, self.corpus, self.CLIPS)
+        self.assertEqual(self.calls(), ["c1", "c2", "c1", "c2"])
+
     def test_placeholders_reach_the_engine(self):
         e = self.engine("""
             import json, sys

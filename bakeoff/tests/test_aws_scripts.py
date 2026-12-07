@@ -123,6 +123,16 @@ class TestStatus(ScriptCase):
         for c in self.calls("ec2 describe"):
             self.assertIn("Name=tag:Project,Values=mcfrs", c)
 
+    def test_credentials_aws_refuses_are_not_reported_as_nothing_alive(self):
+        self.world([gpu("i-0aaa")], [])
+        for refused in ("sts get-caller-identity", "ec2 describe-instances", "ec2 describe-volumes"):
+            with self.subTest(refused=refused):
+                code, out = self.run_script(STATUS, FAKE_FAIL=refused)
+                self.assertEqual(code, 3, out)
+                self.assertNotIn("Nothing tagged", out)
+                self.assertIn("UnauthorizedOperation", out)
+                self.assertIn("could not ask AWS", out)
+
 
 class TestStopAll(ScriptCase):
     def setUp(self):
@@ -173,6 +183,12 @@ class TestStopAll(ScriptCase):
         code, out = self.run_script(STOP, "--yes", FAKE_FAIL="terminate-instances")
         self.assertNotEqual(code, 0)
         self.assertIn("UnauthorizedOperation", out)
+
+    def test_a_refused_listing_stops_before_anything_is_terminated(self):
+        code, out = self.run_script(STOP, "--yes", FAKE_FAIL="ec2 describe-volumes")
+        self.assertEqual(code, 3, out)
+        self.assertNotIn("Nothing tagged", out)
+        self.assertEqual(self.calls("ec2 terminate-instances"), [])
 
     def test_profile_flag_is_passed_to_aws(self):
         self.run_script(STOP, "--yes", "--profile", "mcfrs-transcribe")
