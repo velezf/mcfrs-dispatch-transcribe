@@ -11,7 +11,8 @@
 #
 # Without --profile the CLI's usual credentials apply (AWS_PROFILE, or CloudShell's).
 # Exit: 0 nothing tagged Project=mcfrs is left; 1 something is, or the answer was not
-# yes; 2 bad arguments. Any refused AWS call stops the script with its error.
+# yes; 2 bad arguments; 3 AWS could not be asked (credentials refused, no network), so
+# nothing is known. Any other refused AWS call stops the script with its error.
 set -euo pipefail
 
 REGION=us-east-1
@@ -49,10 +50,16 @@ volumes() {
   awsq ec2 describe-volumes --filters "$FILTER" --query 'Volumes[].[VolumeId,State,Size]'
 }
 
+unknown() {  # an answer AWS did not give is never "nothing is alive"
+  echo "could not ask AWS ($1): nothing is known about what is alive." >&2
+  echo "Check the credentials (--profile NAME; an MFA profile needs a fresh session)." >&2
+  exit 3
+}
+
 show() {  # print what is alive; return 0 only when nothing is
   local i v
-  i=$(instances)
-  v=$(volumes)
+  i=$(instances) || unknown "list instances"
+  v=$(volumes) || unknown "list volumes"
   if [ -z "$i" ] && [ -z "$v" ]; then
     echo "Nothing tagged Project=mcfrs is alive in $REGION."
     return 0
@@ -62,11 +69,13 @@ show() {  # print what is alive; return 0 only when nothing is
   return 1
 }
 
-echo "Acting as: $(awsq sts get-caller-identity --query Arn)"
+arn=$(awsq sts get-caller-identity --query Arn) || unknown "who am I"
+echo "Acting as: $arn"
 if show; then exit 0; fi
 if [ "$STATUS_ONLY" = yes ]; then exit 1; fi
 
-ids=$(instances | cut -f1 | tr '\n' ' ')
+listed=$(instances) || unknown "list instances"
+ids=$(printf '%s\n' "$listed" | cut -f1 | tr '\n' ' ')
 if [ "$YES" != yes ]; then
   printf 'Terminate every instance and delete every leftover volume listed above? Type yes: '
   read -r answer || answer=""
@@ -82,7 +91,8 @@ if [ -n "${ids// /}" ]; then
 fi
 
 # Root volumes go with their instances (DeleteOnTermination); delete any left detached.
-for vid in $(volumes | awk -F'\t' '$2 == "available" {print $1}'); do
+left=$(volumes) || unknown "list volumes"
+for vid in $(printf '%s\n' "$left" | awk -F'\t' '$2 == "available" {print $1}'); do
   echo "Deleting volume $vid"
   awsq ec2 delete-volume --volume-id "$vid" >/dev/null
 done

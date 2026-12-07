@@ -39,6 +39,8 @@ def parse_args(argv):
     r = sub.add_parser("run", help="run engines from a config over every clip in the manifest")
     r.add_argument("--config", required=True, help="engine config JSON (see bakeoff/engines.example.json)")
     r.add_argument("--engine", action="append", help="run only this engine (repeatable)")
+    r.add_argument("--resume", action="store_true",
+                   help="keep the clips an earlier run finished; transcribe only the rest")
     r.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
 
     t = sub.add_parser("refs", help="serve a page on loopback to play each clip and type its reference")
@@ -99,7 +101,7 @@ def cmd_run(a):
         chosen = [e for e in chosen if e.name in a.engine]
     rc = 0
     for e in chosen:
-        res = engines.run_engine(e, a.corpus, clips, progress=print)
+        res = engines.run_engine(e, a.corpus, clips, progress=print, resume=a.resume)
         counts = {}
         for c in res["clips"]:
             counts[c["status"]] = counts.get(c["status"], 0) + 1

@@ -1,27 +1,33 @@
 # RESUME — mcfrs-dispatch-transcribe
 
-## Status (2026-12-05)
+## Status (2026-12-06)
 
 **2026-12-05, end of day:**
 - **Frank can correct now.** The correction page runs on the Pi
-  (`bakeoff/README.md`, "Labeling") over `corpus/label`: 938 calls, 885
-  with a merged best guess, no gold labels saved yet.
-- **The merge is 53 calls short.** It stopped twice on the Anthropic
-  account: first the spend limit (Frank raised it), then at 885 on "Your
-  credit balance is too low". Both arrive as a 400, so the run stops
-  cleanly and a rerun skips the finished calls. **Next: Frank adds
-  credit, then rerun the merge command in `bakeoff/README.md`.** The live
-  matcher uses the same key.
+  (`bakeoff/README.md`, "Labeling") over `corpus/label`: 938 calls, all
+  with a merged best guess; no gold labels saved by the morning of
+  2026-12-06.
+- **The merge stopped twice on the Anthropic account:** first the spend
+  limit, then "Your credit balance is too low". Both arrive as a 400, so
+  the run stops cleanly and a rerun skips the finished calls. Frank added
+  credit and the last 53 went through. The live matcher uses the same key.
 - **GPU batch `mcfrs-asr-label-1`** ran the three engines on all 938 calls
   and is terminated (results: ADR 0009, "As built"). `infra/aws/status.sh
   --profile mcfrs-transcribe` was clean at close.
 - **One call got `bad_reply` twice** in the first run (the reply ran past
-  the 4,096-token cap). Not rechecked after the restart.
+  the 4,096-token cap); it went through on the last run.
 - **Never verified in a browser by Claude:** the page's JavaScript was
   syntax-checked and its API exercised with curl only.
-- **Follow-up, test-first:** `infra/aws/status.sh` without `--profile`
-  failed to authenticate and still printed "Nothing … is alive" with exit
-  0. It must fail when it cannot ask.
+- **Billing, 2026-12-06 (Frank):** `Workload` and `Run` are active cost
+  allocation tags, backfilled from 2026-12-01, and the project has its
+  monthly budget. The budget's limit and alerts are defined in the
+  `aws-billing` repo (`infra/budgets/`), which replaces the alert levels
+  in ADR 0007 decision 2. Billing work goes through that repo's role,
+  never this project's identity (`~/code/CLAUDE.md`, "Shared AWS account:
+  billing").
+- **Fixed 2026-12-06:** `infra/aws/status.sh` without `--profile` failed
+  to authenticate and still printed "Nothing … is alive" with exit 0. It
+  now exits 3 when AWS cannot be asked.
 
 **2026-12-05:**
 - **7A2 archive timer** (`a47bc21`): `python3 -m bakeoff archive` daily as a
@@ -217,10 +223,12 @@ step is needed, but matching must handle two dispatches in one transcript
       8096 row of the port table in `~/code/CLAUDE.md`; the queue ordered
       by engine disagreement (today it rotates over shift days and bands).
    5. **First batch done 2026-12-05** (`mcfrs-asr-label-1`); the merged
-      guesses are drafts (`checks: false`), never trained on. Left: the 53
-      unmerged calls; the daily update (new archive calls, a GPU batch for
-      them, merge), which needs engine runs that skip finished clips; the
-      apparatus roster in the merge prompt; the matcher's checks that turn
+      guesses are drafts (`checks: false`), never trained on. **Built
+      2026-12-06:** engine runs that keep finished clips (`--resume`), so
+      a grown corpus costs only its new calls (`bakeoff/README.md`, "When
+      the archive has grown"). Left: running that update, by hand each
+      time, since the GPU leg needs Frank's MFA session; the apparatus
+      roster in the merge prompt; the matcher's checks that turn
       a draft into a silver label.
    6. **Started 2026-12-05:** Frank corrects over several days, with blind
       repeats (not built); the test split is frozen.

@@ -181,9 +181,10 @@ def _stop_server(proc):
         return "killed"
 
 
-def _harness(config_path, corpus_dir, engine_name):
+def _harness(config_path, corpus_dir, engine_name, resume=False):
     p = subprocess.run([sys.executable, "-m", "bakeoff", "run", "--config", str(config_path), "--engine",
-                        engine_name, "--corpus", str(corpus_dir)], cwd=REPO, capture_output=True, text=True)
+                        engine_name, "--corpus", str(corpus_dir)] + (["--resume"] if resume else []),
+                       cwd=REPO, capture_output=True, text=True)
     return p.returncode, (p.stdout + p.stderr)[-2000:]
 
 
@@ -207,13 +208,13 @@ def _load_probe(s, corpus_dir):
     return m.wall_s if m.status == "ok" else None
 
 
-def _run_one(s, prefix, config_path, corpus_dir, logs):
+def _run_one(s, prefix, config_path, corpus_dir, logs, resume=False):
     full = "%s.%s" % (prefix, s.name)
     rec = {"name": s.name, "engine": full, "status": None, "error": None, "gpu_peak_mib": None}
     if s.server is None:
         rec["load_probe_s"] = _load_probe(s, corpus_dir)
         with GpuSampler() as gpu:
-            rc, tail = _harness(config_path, corpus_dir, full)
+            rc, tail = _harness(config_path, corpus_dir, full, resume)
         rec["gpu_peak_mib"] = gpu.peak
         rec["status"], rec["error"] = ("ok", None) if rc == 0 else ("harness-failed", tail)
         return rec
@@ -222,7 +223,7 @@ def _run_one(s, prefix, config_path, corpus_dir, logs):
     try:
         rec["ready_s"] = _wait_ready(proc, s.port, s.ready_path, s.ready_timeout_s)
         with GpuSampler() as gpu:
-            rc, tail = _harness(config_path, corpus_dir, full)
+            rc, tail = _harness(config_path, corpus_dir, full, resume)
         rec["gpu_peak_mib"] = gpu.peak
         rec["status"], rec["error"] = ("ok", None) if rc == 0 else ("harness-failed", tail)
     except RuntimeError as e:
@@ -232,8 +233,9 @@ def _run_one(s, prefix, config_path, corpus_dir, logs):
     return rec
 
 
-def run_machine(spec_path, asr, corpus_dir, prefix, only=None):
-    """Run the spec's engines (or only the named ones) one after another; return and write the summary."""
+def run_machine(spec_path, asr, corpus_dir, prefix, only=None, resume=False):
+    """Run the spec's engines (or only the named ones) one after another; return and write the summary.
+    `resume` keeps the clips an earlier run finished (engines.run_engine)."""
     corpus_dir = pathlib.Path(corpus_dir).resolve()
     spec = load_spec(spec_path, pathlib.Path(asr).resolve())
     if only:
@@ -249,7 +251,7 @@ def run_machine(spec_path, asr, corpus_dir, prefix, only=None):
                "started": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
                "engines": []}
     for s in spec:
-        summary["engines"].append(_run_one(s, prefix, config_path, corpus_dir, logs))
+        summary["engines"].append(_run_one(s, prefix, config_path, corpus_dir, logs, resume))
         (corpus_dir / ("machine-run.%s.json" % prefix)).write_text(json.dumps(summary, indent=1) + "\n")
     summary["finished"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     (corpus_dir / ("machine-run.%s.json" % prefix)).write_text(json.dumps(summary, indent=1) + "\n")
@@ -263,11 +265,13 @@ def main(argv=None):
     p.add_argument("--corpus", required=True)
     p.add_argument("--prefix", required=True, help="the machine's instance type, e.g. g6.xlarge")
     p.add_argument("--engine", action="append", help="run only this spec engine (repeatable)")
+    p.add_argument("--resume", action="store_true",
+                   help="keep the clips an earlier run finished; transcribe only the rest")
     args = p.parse_args(argv)
     if not _NAME.fullmatch(args.prefix):
         p.error("prefix must match %s" % _NAME.pattern)
     try:
-        summary = run_machine(args.spec, args.asr, args.corpus, args.prefix, only=args.engine)
+        summary = run_machine(args.spec, args.asr, args.corpus, args.prefix, only=args.engine, resume=args.resume)
     except engines.ConfigError as e:
         print("machine_run: %s" % e, file=sys.stderr)
         return 2

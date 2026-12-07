@@ -178,8 +178,23 @@ def _write_json(path, obj):
     os.replace(tmp, path)
 
 
-def run_engine(engine, corpus_dir, clips, progress=None):
+def _finished(run_dir):
+    """{clip ID: its results entry} for the clips an earlier run of this engine finished:
+    status ok and the transcript still there."""
+    try:
+        earlier = json.loads((run_dir / "results.json").read_text())["clips"]
+    except (FileNotFoundError, ValueError, KeyError, TypeError):
+        return {}
+    return {c["id"]: c for c in earlier
+            if isinstance(c, dict) and c.get("status") == "ok" and (run_dir / (c["id"] + ".txt")).is_file()}
+
+
+def run_engine(engine, corpus_dir, clips, progress=None, resume=False):
     """Run one engine over the manifest's clips; write runs/<engine>/ and return the results.
+
+    With `resume`, a clip an earlier run finished (status ok, transcript still there) is
+    not run again: its transcript, matched fields and measurements are kept. That is how
+    a corpus that grew gets only its new clips transcribed.
 
     Per clip: runs/<engine>/<clip>.txt is the transcript (only for status ok), the
     engine's own files go under runs/<engine>/out/, and results.json is rewritten after
@@ -201,8 +216,12 @@ def run_engine(engine, corpus_dir, clips, progress=None):
         "started": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
         "clips": [],
     }
+    finished = _finished(run_dir) if resume else {}
     for n, clip in enumerate(clips, 1):
         cid = clip["id"]
+        if cid in finished:
+            results["clips"].append(finished[cid])
+            continue
         transcript_path = run_dir / (cid + ".txt")
         _unlink(transcript_path)
         _unlink(run_dir / (cid + ".fields.json"))
@@ -231,4 +250,5 @@ def run_engine(engine, corpus_dir, clips, progress=None):
         if progress:
             progress("%s %d/%d %s: %s%s" % (engine.name, n, len(clips), cid, m.status,
                                             "" if m.error is None else " (%s)" % m.error))
+    _write_json(run_dir / "results.json", results)     # also when every clip was kept
     return results

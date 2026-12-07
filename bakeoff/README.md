@@ -295,6 +295,16 @@ from the archive (`select corpus/archive/7A2 --tg 4005 --min-s 8 --corpus corpus
    style guide's fields, and saves gold label records. The queue takes turns across shift
    days and day and night.
 
+**When the archive has grown** (new calls since the last batch), in this order:
+
+1. On the Pi, run the `select` line above again. It lists every archived call of 8 s or
+   longer; clip IDs do not change, so label records stay with their calls. From then on
+   the page shows the new calls without a guess, so do it just before the batch.
+2. A labeling batch as in step 1 above, with the corpus's `runs/` folders sent along and
+   `machine_run --resume`: clips an earlier batch finished are kept, only the new ones
+   are transcribed.
+3. The merge command, unchanged: it skips every call that already has a label.
+
 `python3 -m bakeoff refs` is the older page of the bake-off: it writes `refs/<clip>.txt`
 and knows nothing of label records.
 
