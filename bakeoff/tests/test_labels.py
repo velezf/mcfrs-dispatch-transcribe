@@ -186,6 +186,15 @@ class Refused(LabelCase):
         entry = labels.add_label(self.dir, CLIP, "", tier="gold", by="frank", fields={"no_speech": True})
         self.assertEqual(entry["text"], "")
 
+    def test_a_dispatch_read_with_a_part_left_out_can_be_marked(self):
+        entry = labels.add_label(self.dir, CLIP, "Engine 714, 7 Alpha 1, box area 14.", tier="gold",
+                                 by="frank", fields={"incomplete": True})
+        self.assertEqual(entry["fields"], {"incomplete": True})
+
+    def test_incomplete_is_true_or_false_like_the_other_flags(self):
+        with self.assertRaises(labels.LabelError):
+            labels.add_label(self.dir, CLIP, "Engine 714.", tier="gold", by="frank", fields={"incomplete": "yes"})
+
     def test_the_guides_marker_is_accepted(self):
         entry = labels.add_label(self.dir, CLIP, "Engine [?], Truck 708.", tier="gold", by="frank",
                                  fields={"quality": "poor", "unsure": True})

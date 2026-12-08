@@ -30,10 +30,11 @@ def make_corpus(tmp_path, runs):
 
 class Recorder:
     def __init__(self, *results):
-        self.results, self.calls = list(results), []
+        self.results, self.calls, self.clocks = list(results), [], []
 
-    def __call__(self, transcripts, tag):
+    def __call__(self, transcripts, tag, ended_at):
         self.calls.append((dict(transcripts), tag))
+        self.clocks.append(ended_at)
         return self.results.pop(0) if len(self.results) > 1 else self.results[0]
 
 
@@ -51,6 +52,35 @@ def test_each_clip_gets_its_engine_transcripts_and_a_silver_guess_that_is_not_vo
     assert (label["tier"], label["text"], label["model"], label["checks"]) == ("silver", "Engine 714.", "claude-test", False)
     assert merge.calls[0] == ({"whisper": "engine seven fourteen", "p25": "engine 714"}, "7A2")
     assert labels.current(d, B)["text"] == "Truck 708."
+
+
+def set_clip(d, clip_id, **changes):
+    m = json.loads((d / "manifest.json").read_text())
+    for c in m["clips"]:
+        if c["id"] == clip_id:
+            for k, v in changes.items():
+                if v is None:
+                    c.pop(k, None)
+                else:
+                    c[k] = v
+    (d / "manifest.json").write_text(json.dumps(m))
+
+
+def test_the_merge_is_told_the_local_hour_and_minute_the_transmission_ended(tmp_path):
+    d = make_corpus(tmp_path, {"p25": {A: "engine 714", B: "truck 708"}})
+    set_clip(d, A, start="2026-12-02T12:04:50.000Z", end="2026-12-02T12:05:31.250Z")    # 07:05 Eastern
+    set_clip(d, B, start="2026-12-03T04:59:55.000Z", duration_s=9.0)                    # no end: 00:00 next minute
+    merge = Recorder(ok())
+    corpus_merge.merge_corpus(d, ENGINES, merge)
+    assert merge.clocks == ["07:05", "00:00"]
+
+
+def test_a_clip_with_no_usable_times_is_merged_without_a_clock(tmp_path):
+    d = make_corpus(tmp_path, {"p25": {A: "engine 714"}})
+    set_clip(d, A, start="not a time", end=None)
+    merge = Recorder(ok())
+    s = corpus_merge.merge_corpus(d, ENGINES, merge)
+    assert merge.clocks == [None] and s.written == 1
 
 
 def test_an_empty_guess_is_stored_as_no_speech(tmp_path):

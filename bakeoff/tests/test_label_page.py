@@ -154,6 +154,11 @@ class Saving(PageCase):
         self.save(self.d2a, "Engine 714.", {"quality": "clear"})
         self.assertEqual(len(labels.history(self.corpus, self.d2a)), 1)
 
+    def test_incomplete_is_saved_beside_the_text(self):
+        status, _, _ = self.save(self.d2a, "Engine 714, box area 14.", {"incomplete": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(labels.current(self.corpus, self.d2a)["fields"], {"incomplete": True})
+
     def test_no_speech_is_saved_with_empty_text(self):
         status, _, _ = self.save(self.d2a, "", {"no_speech": True})
         self.assertEqual(status, 200)
@@ -186,7 +191,7 @@ class Serving(PageCase):
         status, ctype, body = self.request("GET", "/")
         self.assertEqual(status, 200)
         self.assertTrue(ctype.startswith("text/html"))
-        for word in ("clear", "rough", "poor", "clipped", "overlap", "no_speech", "unsure", "[?]"):
+        for word in ("clear", "rough", "poor", "clipped", "overlap", "no_speech", "unsure", "incomplete", "[?]"):
             self.assertIn(word.encode(), body)
 
     def test_audio_is_served_for_manifest_clips_only(self):

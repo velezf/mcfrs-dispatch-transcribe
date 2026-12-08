@@ -110,6 +110,12 @@ class Build(BuildCase):
         self.build()
         self.assertEqual(self.lines("train.nemo.jsonl")[0]["text"], "Engine 714.")
 
+    def test_a_dispatch_marked_incomplete_is_still_trained_on(self):
+        self.gold(self.ids[0], "Engine 714, box area 14.", incomplete=True)
+        stats = self.build()
+        self.assertEqual(sum(stats["splits"][s]["clips"] for s in dataset.SPLITS), 1)
+        self.assertEqual(stats["excluded"].get("unlabeled"), len(self.ids) - 1)
+
     def test_silver_trains_only_with_passed_checks_and_never_from_a_held_out_day(self):
         self.silver(self.a)
         self.silver(self.b, checks=False)

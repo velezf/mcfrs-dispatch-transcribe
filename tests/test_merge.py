@@ -42,6 +42,27 @@ def test_the_request_names_the_model_and_carries_every_engines_transcript():
     assert "7A2" in user
 
 
+def test_the_clock_time_the_recording_ended_goes_in_the_request_to_the_minute():
+    _, api = merged(GUESS, ended_at="07:05")
+    body = api.body()
+    assert "07:05" in body["messages"][0]["content"]
+    assert body["system"][0]["text"] == merge.SYSTEM_PROMPT     # per call, so not in the cached prompt
+    assert "recording ended" in merge.SYSTEM_PROMPT             # the prompt says what the clock is for
+
+
+def test_without_a_clock_time_the_request_says_nothing_about_one():
+    _, api = merged(GUESS)
+    assert "ended" not in api.body()["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("bad", ["07:05:31", "7:05", "0705", "2026-12-02T07:05", "25:00", "07:60", ""])
+def test_a_clock_time_that_is_not_hour_and_minute_is_refused_before_any_call(bad):
+    api = FakeAPI(message({"text": GUESS}))
+    with pytest.raises(ValueError):
+        merge.merge_transcripts(ENGINES, client=api.client, ended_at=bad)
+    assert api.requests == []
+
+
 def test_the_system_prompt_is_the_style_guide_and_the_closed_lists_and_is_cached():
     _, api = merged(GUESS)
     system = api.body()["system"]
