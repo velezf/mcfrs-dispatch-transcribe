@@ -2,8 +2,8 @@
 the form `docs/transcript-style.md` sets (ADR 0009 decision 4, the silver tier).
 
 The guess is a draft for a person to correct, or a machine label once the matcher's checks
-vouch for it. Only transcript text and the talkgroup name reach Claude, never audio (repo
-CLAUDE.md). The system prompt is the style guide itself (read from the checkout, so the
+vouch for it. Only transcript text, the talkgroup name and the hour and minute the
+recording ended reach Claude, never audio (repo CLAUDE.md). The system prompt is the style guide itself (read from the checkout, so the
 guide has one statement) and the pinned mcfrs-api lists the matcher uses; nothing per
 request goes in it, so the prompt cache can hit.
 
@@ -14,6 +14,7 @@ equal to `DEFAULT_MERGE_MODEL`.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +38,8 @@ style guide below sets.
 - Work from what the engines agree on. Where they differ, choose the reading that fits how a \
 dispatch is read (address, cross street, call type and its ALS or BLS level, units, talkgroup, \
 box area, time) and the lists below: a unit type that exists, an incident type the county uses.
+- The end of a dispatch is where engines garble most: the talkgroup, the box area and the time. The guide's section "How a dispatch is read" gives the order. Engines often run the box area and the time together or split one number in two; write them as the two numbers that were said, the time as four digits. A transmission that stops at the box area has no time.
+- When the request says when the recording ended (local time, hour and minute), use it only to tell numbers apart. A dispatch ends with the time of day, read within a minute or so of that clock: with the recording ended at 07:05, "box area 117 05" is "box area 11, 0705". Never write a time because of the clock alone; dispatchers sometimes leave the time out.
 - Write only what at least one engine supports. Never add an address, unit, time or other \
 detail that no transcript contains, and do not complete a dispatch from what dispatches usually say.
 - Where no reading can be chosen, write the guide's marker [?] for that stretch.
@@ -85,8 +88,13 @@ def _request(model: str, content: str) -> dict:
     }
 
 
-def _user_content(transcripts: Mapping[str, str], talkgroup_name: str | None) -> str:
+_CLOCK = re.compile(r"([01]\d|2[0-3]):[0-5]\d")     # hour and minute only: no date, no seconds
+
+
+def _user_content(transcripts: Mapping[str, str], talkgroup_name: str | None, ended_at: str | None) -> str:
     lines = [] if talkgroup_name is None else [f"Talkgroup: {talkgroup_name}"]
+    if ended_at is not None:
+        lines.append(f"The recording ended at {ended_at} local time.")
     for engine, text in transcripts.items():
         lines += [f'<transcript engine="{engine}">', text, "</transcript>"]
     return "\n".join(lines)
@@ -111,14 +119,19 @@ def merge_transcripts(
     *,
     client: anthropic.Anthropic,
     talkgroup_name: str | None = None,
+    ended_at: str | None = None,
     model: str = DEFAULT_MERGE_MODEL,
 ) -> MergeResult:
     """One best guess from `{engine: transcript}`. Never raises for API trouble. Engines
-    that wrote nothing are left out; with none left the guess is empty and no call is made."""
+    that wrote nothing are left out; with none left the guess is empty and no call is made.
+    `ended_at` is the local time the recording ended as HH:MM, nothing finer or longer
+    (ValueError otherwise): it lets the merge tell a time of day from a box area."""
+    if ended_at is not None and not (isinstance(ended_at, str) and _CLOCK.fullmatch(ended_at)):
+        raise ValueError(f"ended_at is HH:MM, hour and minute only, not {ended_at!r}")
     said = {engine: text.strip() for engine, text in transcripts.items() if text.strip()}
     if not said:
         return MergeResult(Outcome.OK, model)
-    response, outcome, error = send(client, _request(model, _user_content(said, talkgroup_name)))
+    response, outcome, error = send(client, _request(model, _user_content(said, talkgroup_name, ended_at)))
     if response is None:
         return MergeResult(outcome, model, error=error)
     usage = _usage(response)

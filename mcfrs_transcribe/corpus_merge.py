@@ -3,7 +3,8 @@ become label records (`bakeoff/labels.py`), the guess as a silver label.
 
 For every clip in the manifest without a label yet, this reads `runs/<engine>/<clip>.txt`
 for the engines named, stores each transcript unchanged, asks Claude for one best guess
-(`mcfrs_transcribe/merge.py`) and stores it with `checks: false`: nothing has vouched for it,
+(`mcfrs_transcribe/merge.py`, which is also told the local hour and minute the transmission
+ended, so a time of day can be told from a box area) and stores it with `checks: false`: nothing has vouched for it,
 so the dataset build never trains on it; it is the draft the correction page opens with.
 
 - A clip no named engine has transcribed waits for a later run.
@@ -21,13 +22,16 @@ from __future__ import annotations
 
 import argparse
 import collections
+import datetime
 import os
 import sys
+import zoneinfo
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from bakeoff import corpus as bakeoff_corpus
+from bakeoff import dataset
 from bakeoff import labels
 from mcfrs_transcribe.match import Outcome
 from mcfrs_transcribe.merge import DEFAULT_MERGE_MODEL, MergeResult
@@ -56,10 +60,26 @@ def _engine_transcripts(corpus_dir: Path, clip_id: str, engines: Sequence[str]) 
     return found
 
 
+def ended_at(clip: Mapping) -> str | None:
+    """The local hour and minute the transmission ended, "HH:MM", from the manifest's `end`
+    (or `start` plus `duration_s`); None when the manifest does not say."""
+    def utc(value):
+        return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    try:
+        if clip.get("end"):
+            end = utc(clip["end"])
+        else:
+            end = utc(clip["start"]) + datetime.timedelta(seconds=float(clip["duration_s"]))
+        return end.astimezone(zoneinfo.ZoneInfo(dataset.TIMEZONE)).strftime("%H:%M")
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+
+
 def merge_corpus(corpus_dir: Path, engines: Sequence[str],
-                 merge: Callable[[Mapping[str, str], str | None], MergeResult],
+                 merge: Callable[[Mapping[str, str], str | None, str | None], MergeResult],
                  force: bool = False, limit: int | None = None) -> Summary:
-    """Merge every unlabeled clip; `merge(transcripts, talkgroup tag)` is the merging step."""
+    """Merge every unlabeled clip; `merge(transcripts, talkgroup tag, ended_at)` is the
+    merging step."""
     corpus_dir = Path(corpus_dir)
     summary = Summary()
     calls = 0
@@ -75,7 +95,7 @@ def merge_corpus(corpus_dir: Path, engines: Sequence[str],
         if limit is not None and calls >= limit:
             break
         calls += 1
-        result = merge(transcripts, clip.get("tag"))
+        result = merge(transcripts, clip.get("tag"), ended_at(clip))
         summary.outcomes[result.outcome] += 1
         for key in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
             summary.tokens[key] += getattr(result.usage, key)
@@ -93,12 +113,13 @@ def merge_corpus(corpus_dir: Path, engines: Sequence[str],
     return summary
 
 
-def _merger(model: str) -> Callable[[Mapping[str, str], str | None], MergeResult]:
+def _merger(model: str) -> Callable[[Mapping[str, str], str | None, str | None], MergeResult]:
     from mcfrs_transcribe.match import make_client
     from mcfrs_transcribe.merge import merge_transcripts
 
     client = make_client()
-    return lambda transcripts, tag: merge_transcripts(transcripts, client=client, talkgroup_name=tag, model=model)
+    return lambda transcripts, tag, clock: merge_transcripts(
+        transcripts, client=client, talkgroup_name=tag, ended_at=clock, model=model)
 
 
 def main(argv: list[str] | None = None) -> int:

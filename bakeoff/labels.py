@@ -30,7 +30,7 @@ STYLE_VERSION = 1
 LABELS = "labels"
 TIERS = ("gold", "silver")
 QUALITY = ("clear", "rough", "poor")
-FLAGS = ("clipped", "overlap", "no_speech", "unsure")
+FLAGS = ("clipped", "overlap", "no_speech", "unsure", "incomplete")
 MARKER = "[?]"      # the only marker the guide allows in the text
 
 _CLIP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")

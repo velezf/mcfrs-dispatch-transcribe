@@ -45,8 +45,9 @@ python3 -m unittest discover -s bakeoff/tests -t .       # bake-off harness (std
   organization's own AWS account. Never a speech vendor or any other outside
   service. Where the engines run is configuration
   (`docs/adr/0006-product-direction.md`, 2026-12-03). Only transcript text,
-  the talkgroup name and the reference lists go to Claude, for matching,
-  through the deploying account (Amazon Bedrock; the Anthropic API in
+  the talkgroup name, the reference lists and the time of day a transmission
+  ended (hour and minute, no date or seconds; Frank, 2026-12-08) go to Claude,
+  for matching and merging, through the deploying account (Amazon Bedrock; the Anthropic API in
   development) (`docs/adr/0005-matching-with-claude.md`, ADR 0006).
 - **Never touch `mcfrs-scanner`'s units, `sdr-mode` or the dongle from here.**
   This repo only reads the audio files the scanner writes. Hardware work on

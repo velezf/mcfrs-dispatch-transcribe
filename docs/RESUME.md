@@ -18,6 +18,22 @@
   the 4,096-token cap); it went through on the last run.
 - **Never verified in a browser by Claude:** the page's JavaScript was
   syntax-checked and its API exercised with curl only.
+- **Merge and style, 2026-12-08 (Frank's notes while correcting):**
+  - The style guide has "How a dispatch is read": the order, box area and
+    time as two numbers, "respond on" against "proceed on", an ALS 2 call
+    with its transport unit, mutual aid, and location words on outdoor
+    calls. The merge prompt includes the guide, so it reads this too.
+  - The merge is told the hour and minute a transmission ended, to tell a
+    time of day from a box area (Frank: yes, no seconds; the rule in
+    `CLAUDE.md` now lists it).
+  - A new field, **incomplete**: the dispatcher left part of a dispatch
+    out, most often the time. Still trained on.
+  - A time is always four digits ("0704").
+  - On Frank's 15 corrected calls the new guess matched his text on 4,
+    the old on 3: it fixed morning times and a unit number, and one run
+    lost a unit the other found. Too few calls to say more.
+  - **No re-merge** (Frank): the 938 existing guesses stay; the new prompt
+    applies to calls merged from now on.
 - **Billing, 2026-12-06 (Frank):** `Workload` and `Run` are active cost
   allocation tags, backfilled from 2026-12-01, and the project has its
   monthly budget. The budget's limit and alerts are defined in the
@@ -249,6 +265,18 @@ step is needed, but matching must handle two dispatches in one transcript
    11 Home; where it sits: the private `home-network` repo) has no CUDA, so
    it suits only Vulkan inference tests in whisper.cpp, not the NVIDIA
    tools or fine-tuning.
+   **Kept in mind, not planned (Frank, 2026-12-07): retrieval beside
+   training.** Lookups against the county's lists, not a vector store:
+   - matcher: once a call names a box area, give Claude only that box's
+     streets and first-due units (the plausibility checks and street
+     snapping of step 2, moved before the guess);
+   - merge: a few of Frank's corrected calls that resemble the new one,
+     as examples, once there are a hundred or so;
+   - speech model: a second pass with looked-up streets and units as
+     context, an experiment after the first training run.
+
+   Cautions: a plausible wrong candidate costs precision, so check the
+   chosen item was said; test days stay out of anything retrievable.
 4. **Configuration seams** (ADR 0006, decisions 1–4): the Claude client
    (Bedrock, Claude Platform on AWS, or the Anthropic API), the audio source
    adapter, the engine per talkgroup.

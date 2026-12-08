@@ -243,6 +243,7 @@ PAGE = r"""<!doctype html>
     <label><input type="checkbox" value="clipped"> clipped <kbd>⌃4</kbd></label>
     <label><input type="checkbox" value="overlap"> overlap <kbd>⌃5</kbd></label>
     <label><input type="checkbox" value="unsure"> unsure <kbd>⌃6</kbd></label>
+    <label title="The dispatcher left out part of the dispatch, most often the time"><input type="checkbox" value="incomplete"> incomplete <kbd>⌃7</kbd></label>
     <label><input type="checkbox" value="no_speech"> no speech <kbd>⌃0</kbd></label>
   </div>
   <div class="row">
@@ -254,11 +255,12 @@ PAGE = r"""<!doctype html>
   <div id="engines"></div>
   <div class="help">
     <kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>Enter</kbd> save &amp; next (accepts the guess as it stands) ·
-    <kbd>Esc</kbd> replay from the start · <kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>6</kbd>, <kbd>0</kbd> set the fields ·
+    <kbd>Esc</kbd> replay from the start · <kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>7</kbd>, <kbd>0</kbd> set the fields ·
     Previous or the list saves only what you edited.<br>
     The box opens with the machine's best guess: correct it to what you hear, in the style guide's form
     (digits, "7 Alpha 1", "ALS 1", four-digit times). Write <b>[?]</b> for a stretch you cannot make out;
-    never guess. No speech: tick it and leave the box empty.
+    never guess. No speech: tick it and leave the box empty. Incomplete: tick it when the dispatcher
+    left out part of a dispatch, most often the time at the end; never type what was not said.
   </div>
 </main>
 <script>
@@ -368,7 +370,7 @@ async function next() {
   if (i >= 0) return go(i, true);
   if (await save(true)) status("Saved · nothing left after this one");
 }
-const KEYS = {"1": "clear", "2": "rough", "3": "poor", "4": "clipped", "5": "overlap", "6": "unsure", "0": "no_speech"};
+const KEYS = {"1": "clear", "2": "rough", "3": "poor", "4": "clipped", "5": "overlap", "6": "unsure", "7": "incomplete", "0": "no_speech"};
 document.addEventListener("keydown", e => {
   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); next(); }
   else if (e.key === "Escape") { e.preventDefault(); replay(); }

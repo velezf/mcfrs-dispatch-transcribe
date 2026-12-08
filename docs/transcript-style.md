@@ -31,6 +31,7 @@ learns neither.
 | box area fourteen oh two | box area 1402 | box area number as digits |
 | fourteen thirty two | 1432 | time: four digits, 24-hour |
 | zero eight fifteen | 0815 | leading zero kept |
+| seven oh four (a time) | 0704 | a time is always four digits, even when no leading zero is said |
 | fourteen hundred hours | 1400 hours | words said around a time are kept |
 | third street | 3rd Street | ordinals as digits and suffix |
 | example road | Example Road | street types and directions spelled out, never Rd or N |
@@ -59,6 +60,52 @@ An invented dispatch, spoken and written:
 ```
 1204 Example Road, cross street Sample Drive, chest pain, ALS 1, Paramedic Engine 714, Ambulance 714 Bravo, 7 Alpha 1, box area 1402, 1432.
 ```
+
+## How a dispatch is read
+
+Dispatchers read a dispatch in a set order. Knowing it helps a listener, and the
+machine's merge, tell which number is which. It is a guide to hearing, never a
+reason to write something that was not said.
+
+1. the place, if it has a name or needs describing, then the address and unit
+   or floor;
+2. "cross street" and the street;
+3. the call type, then its level if it is medical (ALS 1, ALS 2, BLS) and
+   "routine response" when it is not an emergency response;
+4. the units;
+5. "respond on" and the talkgroup, usually 7 Alpha 1. On a routine response
+   the words are "proceed on" (Frank, 2026-12-08);
+6. "box area" and its number: two to four digits, sometimes with "dash" and one
+   more digit ("box area 26 dash 1");
+7. the time of day, four digits, with no seconds. It is the last thing said.
+
+- **The box area and the time are two numbers.** Said one after the other
+  ("box area eleven, seven oh five") they are "box area 11, 0705", never
+  "box area 11705" or "box area 117".
+- **A dispatch should always end with the time, but dispatchers are human**
+  (Frank, 2026-12-08): sometimes it is left out, and a transmission can stop
+  at the box area. Then no time is written, and the label is marked
+  incomplete (the fields below).
+- **The units fit the call.** A higher medical level brings more units, with an
+  ambulance to transport:
+
+  ```
+  900 Example Road, 2nd floor, cross street Sample Drive, unconscious person, ALS 2, Paramedic Engine 714, Paramedic Engine 722, Ambulance 714 respond, 7 Alpha 1, box area 14, 2206.
+  ```
+- **Collisions and other outdoor calls** often open with where it is, in the
+  dispatcher's words ("in front of", "in the area of", "outside"), before the
+  address (Frank, 2026-12-08). Only the first word and proper nouns take a
+  capital:
+
+  ```
+  In front of the Example Mart, 410 Example Pike, cross street Sample Place, personal injury collision, BLS, Ambulance 714 Bravo, Rescue Squad 714, respond 7 Alpha 1, box area 14, 1914.
+  ```
+- **Mutual aid** to another county names the county in place of the address,
+  and again before the box area:
+
+  ```
+  Mutual aid to Example County, stroke, ALS, Ambulance 714, respond 8 Alpha 1, Example County box area 305, 0931.
+  ```
 
 ## What gets written
 
@@ -94,6 +141,13 @@ gives each a key.
 - **No speech:** only tones, carrier or noise. The text is empty.
 - **Unsure:** you wrote a reading you are not sure of. The call comes back
   later, blind, for a second listen (ADR 0009, checking the labels).
+- **Incomplete:** the dispatcher left out part of a dispatch, most often the
+  time at the end (Frank, 2026-12-08: they should always read it, "but human
+  error is real"). The text is written as said, without the missing part. The
+  label is still trained on, so the model learns to write only what was said.
+  This is the dispatcher's omission; a recording cut short is clipped. Labels
+  saved before 2026-12-08 do not have this field; its absence there says
+  nothing.
 
 ## From label to training text
 
