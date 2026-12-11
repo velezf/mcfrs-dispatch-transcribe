@@ -1,5 +1,13 @@
 # RESUME — mcfrs-dispatch-transcribe
 
+**2026-12-11, branch `feat/merge-roster` (not merged):**
+- **The apparatus roster is in the merge prompt** (ADR 0009, "As built").
+  Calls merged from now on get it; no re-merge. Not measured yet.
+- **ADR 0010, PROPOSED:** county streets, address points and named places
+  as lists the system checks against, with candidates per call for Claude.
+  Frank answered its one question for him (counted call locations may go
+  to Claude as candidates); the rest of its Open section stands.
+
 ## Status (2026-12-06)
 
 **2026-12-05, end of day:**
@@ -114,6 +122,10 @@ ADR index:
   Qwen3-ASR-0.6B-mcfrs from the P25 model. Covers the 99 % bar, the archive,
   the style guide, gold and silver labels, the correction app and GPU
   batches. Supersedes ADR 0006 decision 5.
+- `docs/adr/0010-county-addresses-and-places.md` (PROPOSED 2026-12-11):
+  county streets, address points and named places, imported in
+  `mcfrs-incidents`; every reported address checked in code; candidates
+  per call for Claude.
 
 **Corpus unit:** one dispatcher transmission on 7A2, 8 s or longer. Frank,
 2026-12-02: about 95 % of 7A2 transmissions carry one dispatch; a busy
@@ -144,14 +156,10 @@ step is needed, but matching must handle two dispatches in one transcript
 
      Checking units against the roster comes first: it raises precision on
      unit numbers for every model.
-   - **County streets** (Frank, 2026-12-04): the street centerline layer,
-     `https://gis3.montgomerycountymd.gov/arcgis/rest/services/GDX/street_centerline/MapServer/0`
-     (50,540 segments, 9,348 names, with address ranges). Code snaps the
-     extracted street to it, narrowed by the box area; it is not put in the
-     prompt (too large to choose from reliably). This is also the geocoding
-     ADR 0001 needs before addresses are scored. It lives in
-     `mcfrs-incidents` like the hydrants: an import script, not committed
-     data.
+   - **County streets, address points and named places** (Frank,
+     2026-12-04 and 2026-12-11): ADR 0010 (PROPOSED), which holds the
+     layers, their counts and the order of building. This is also the
+     geocoding ADR 0001 needs before addresses are scored.
    - **The matcher model:** Haiku with escalation to a stronger model when a
      check fails. Opus found about 18 points more units than Haiku from
      garbled transcripts (ADR 0001); ADR 0009 uses it to write training
@@ -227,8 +235,8 @@ step is needed, but matching must handle two dispatches in one transcript
    - **Taken out of order, Frank's call:** the check on the 39 references
      that the merged guess beats each engine alone has not run yet.
    - **Not built yet:** the daily update (select new archive calls, a GPU
-     batch for them, merge); the apparatus roster in the merge prompt; a
-     systemd unit for the page (it runs as a transient user unit).
+     batch for them, merge). (The roster in the merge prompt: done
+     2026-12-11. The page's unit: done 2026-12-06, item 4.)
    4. **Built 2026-12-05** (`be20d6a`): the correction page, with playback
       speed and the style guide's field keys. **2026-12-06:** a permanent
       systemd user unit (`systemd/mcfrs-label-page.service`), and the
@@ -242,9 +250,8 @@ step is needed, but matching must handle two dispatches in one transcript
       2026-12-06:** engine runs that keep finished clips (`--resume`), so
       a grown corpus costs only its new calls (`bakeoff/README.md`, "When
       the archive has grown"). Left: running that update, by hand each
-      time, since the GPU leg needs Frank's MFA session; the apparatus
-      roster in the merge prompt; the matcher's checks that turn
-      a draft into a silver label.
+      time, since the GPU leg needs Frank's MFA session; the matcher's
+      checks that turn a draft into a silver label.
    6. **Started 2026-12-05:** Frank corrects over several days ("I'll
       correct as I can but i will be slow"), with blind repeats (not
       built); the test split is frozen.
