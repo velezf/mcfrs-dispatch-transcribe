@@ -174,3 +174,33 @@ def test_the_instructions_say_the_roster_settles_a_choice_and_never_adds_a_unit(
     assert "roster" in instructions
     assert "not complete" in instructions                      # mutual aid, new units
     assert "never add a unit" in instructions.lower()
+
+
+# --- the same request, for the batch interface (half price, answered within a day) --------
+
+def test_batch_params_are_exactly_the_request_the_live_merge_sends():
+    _, api = merged(GUESS, ended_at="07:05", model="claude-test-model")
+    params = merge.batch_params(ENGINES, talkgroup_name="7A2", ended_at="07:05", model="claude-test-model")
+    assert params == api.body()
+
+
+def test_batch_params_are_none_when_no_engine_wrote_anything_and_refuse_a_bad_clock():
+    assert merge.batch_params({"p25": "  ", "whisper": ""}, talkgroup_name="7A2") is None
+    with pytest.raises(ValueError):
+        merge.batch_params(ENGINES, ended_at="07:05:31")
+
+
+def test_a_batch_reply_is_judged_as_a_live_reply_is():
+    import json as _json
+
+    from anthropic.types import Message
+
+    def reply(**kw):
+        return Message.model_validate(_json.loads(message(**kw).content))
+
+    good = merge.result_of(reply(reply={"text": " Engine 714,\n Truck 708. "}), "claude-test-model")
+    assert (good.outcome, good.text, good.model) == (Outcome.OK, "Engine 714, Truck 708.", "claude-test-model")
+    assert good.usage.cache_read_input_tokens == 1400
+    assert merge.result_of(reply(reply={"text": "Engine [inaudible]."}), "m").outcome is Outcome.BAD_REPLY
+    assert merge.result_of(reply(text="not json"), "m").outcome is Outcome.BAD_REPLY
+    assert merge.result_of(reply(blocks=[], stop_reason="refusal"), "m").outcome is Outcome.REFUSED
