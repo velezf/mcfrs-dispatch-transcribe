@@ -176,6 +176,18 @@ The decisions above stand except where this section says otherwise.
   "Qwen3-ASR-0.6B-mcfrs" in the title and in decision 1, which are left as
   accepted. Model names are written in full everywhere.
 
+- **Decision 3, when collecting ends (Frank, 2026-12-11):** the archive
+  stops on 2027-01-29, a hard stop, so audio is not collected indefinitely.
+  That is eight weeks of 7A2: about 20,000 dispatch-length calls (8 s or
+  longer) and 60 hours, at the rate measured from 2026-12-02 to 2026-12-10.
+  - **Checkpoint at four weeks, about 2027-01-01:** train on 2,500, 5,000
+    and 10,000 calls. If the dev score is flat between 5,000 and 10,000,
+    collecting stops then.
+  - What the weeks are for is every dispatcher crew heard several times, on
+    weekdays and weekends; more audio does not teach the county's street
+    names (ADR 0010).
+  - After the stop, one new shift day a month may be kept as a fresh test,
+    to notice new units and new dispatchers. Not decided.
 - **Decision 4, split unit:** the shift day, 07:00 to 07:00 Eastern, named
   by the date it starts, not the calendar day (Frank: dispatchers work
   24-hour shifts, 7 am to 7 am, "i think"). Results are reported per shift

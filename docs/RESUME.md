@@ -1,12 +1,56 @@
 # RESUME — mcfrs-dispatch-transcribe
 
-**2026-12-11, branch `feat/merge-roster` (not merged):**
+**2026-12-11:**
 - **The apparatus roster is in the merge prompt** (ADR 0009, "As built").
   Calls merged from now on get it; no re-merge. Not measured yet.
 - **ADR 0010, PROPOSED:** county streets, address points and named places
   as lists the system checks against, with candidates per call for Claude.
   Frank answered its one question for him (counted call locations may go
   to Claude as candidates); the rest of its Open section stands.
+- **The model's name is qwen3-asr-p25-0.6B-mcfrs** (Frank; ADR 0009, "As
+  built"). Model names are written in full everywhere.
+- **The merge has a batch path** (`corpus_merge --batch submit`, then
+  `--batch collect`; `bakeoff/README.md`, "Labeling"): the same requests
+  through Anthropic's Message Batches interface at half the price. Frank:
+  results held by Anthropic until collected are acceptable for training
+  data, not for the product. Run once for real on the Pi: 5 calls in the
+  scratch corpus `corpus/batch-test` (kept, Frank), back in under 6
+  minutes, 5 of 5 written, 4 of 5 read the prompt from cache.
+- **Engines and the merge against gold** (a one-off count on the Pi, not
+  the repo's scorer; the gold was corrected from the merged draft, which
+  favours it): on 69 usable gold calls the merged draft has 6.2 % word
+  errors and finds 96 of 105 units, 96 of the 100 it writes being right;
+  qwen3-asr-p25-0.6B alone has 26.8 % and finds 60, 60 of 66 right. Frank:
+  keep all three engines and Claude Opus. Silver unit precision (96 %) is
+  below the bar, so the matcher's checks still have to filter it.
+- **A dispatch is sometimes read as several short transmissions** (Frank's
+  listening session, 07:15 to 09:30): about 1 in 8 that morning had every
+  piece under 8 s, so the labeling corpus's 8-second minimum drops them.
+  Kept at 8 s for the next update (Frank); joining pieces is its own work.
+- **The Pi's card:** 13 GB free; the archive grows about 90 MB and 1,000
+  transmissions a day. The archive and the gold labels exist only on it.
+
+- **Collecting ends 2027-01-29, a hard stop** (Frank, 2026-12-11; ADR 0009,
+  "As built"): eight weeks of 7A2, about 20,000 dispatch-length calls and
+  60 hours by the last nine days' rate. **Checkpoint at four weeks, about
+  2027-01-01:** train on 2,500, 5,000 and 10,000 calls; if the dev score is
+  flat between 5,000 and 10,000, collecting stops then. Not built: the
+  archive timer runs until someone stops it, so the stop date needs a
+  guard in `bakeoff archive`, written test-first.
+
+**Next AWS session (Frank's MFA, `mcfrs-transcribe`), in this order:**
+1. **Back up the archive and the label records to S3** in Frank's account
+   (Frank: "i know those sd cards are flaky"). Not built: it needs a
+   decision record (ADR 0009 decision 3 says the data stays on the Pi), the
+   bucket, a policy change Frank pastes, and a script written test-first.
+2. **The labeling update** (`bakeoff/README.md`, "When the archive has
+   grown"): the new archive calls of 8 s or longer, the three engines on
+   them with `--resume`.
+3. **A batch of 100 merges first** (`--batch submit --limit 100`, collect):
+   if at least 90 read the prompt from cache, the rest go as one batch;
+   if not, stop and choose between live calls and a one-hour cache. A cache
+   miss costs about 12 times a hit for the prompt, so a poor hit rate can
+   make a batch dearer than live calls.
 
 ## Status (2026-12-06)
 
