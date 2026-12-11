@@ -10,6 +10,8 @@ WorkingDirectory=%h/mcfrs-dispatch-transcribe
 UMask=0027
 # The spool path is mcfrs-scanner's (the --spool in its systemd/mcfrs-calltap.service);
 # 4005 is 7A2 dispatch (mcfrs-scanner/config/mcfrs.tsv). stdlib only: no venv needed.
-ExecStart=/usr/bin/python3 -m bakeoff archive /var/lib/mcfrs-scanner/calls corpus/archive/7A2 --tg 4005
+# --until is when collecting ends (ADR 0009, "As built", decision 3): the last shift kept
+# ends at 07:00 Eastern on that date. This line is the date in force.
+ExecStart=/usr/bin/python3 -m bakeoff archive /var/lib/mcfrs-scanner/calls corpus/archive/7A2 --tg 4005 --until 2027-01-29
 Nice=10
 IOSchedulingClass=idle

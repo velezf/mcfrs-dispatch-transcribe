@@ -64,6 +64,8 @@ def parse_args(argv):
     v.add_argument("--tg", type=_talkgroups, action="append", required=True,
                    help="talkgroup ID(s) to keep, repeatable or comma-separated "
                         "(IDs: mcfrs-scanner/config/mcfrs.tsv)")
+    v.add_argument("--until", metavar="YYYY-MM-DD",
+                   help="when collecting ends: copy only shift days before this date")
 
     d = sub.add_parser("dataset", help="write the Qwen JSONL and NeMo manifests from the label "
                                         "records, split by shift day (ADR 0009)")
@@ -151,9 +153,9 @@ def cmd_label(a):
 
 
 def cmd_archive(a):
-    result = archive.archive(a.spool, a.dest, set().union(*a.tg))
+    result = archive.archive(a.spool, a.dest, set().union(*a.tg), until=a.until)
     c = result.counts
-    left = ", ".join("%s %d" % (k, c[k]) for k in (archive.TALKGROUP, archive.NOT_READY,
+    left = ", ".join("%s %d" % (k, c[k]) for k in (archive.TALKGROUP, archive.AFTER_STOP, archive.NOT_READY,
                                                      archive.NO_WAV, archive.BAD_SIDECAR) if c[k])
     print("archived %d new transmissions into %s; already archived %d; left: %s"
           % (c[archive.COPIED], a.dest, c[archive.ALREADY], left or "none"))

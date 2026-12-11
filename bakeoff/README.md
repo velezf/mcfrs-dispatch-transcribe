@@ -243,6 +243,9 @@ python3 -m bakeoff archive /var/lib/mcfrs-scanner/calls corpus/archive/7A2 --tg 
   reads the archive like a spool copy.
 - **The raw record stays on the Pi.** The names and sidecars carry radio IDs.
 - **Each run copies only what is new.** It prints counts only, never names.
+- **Collecting has an end:** `--until YYYY-MM-DD` copies only shift days before that
+  date and counts the rest as "after the stop date". The date in force is in
+  `systemd/mcfrs-transcribe-archive.service`; nothing archived is ever removed.
 - **Copy order:** WAV first, JSON last, so a copy cut short is finished by the
   next run.
 - **Where it can write:** a git work tree is refused unless gitignored, as
