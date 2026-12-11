@@ -144,3 +144,74 @@ class Refuses(ArchiveCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StopDate(ArchiveCase):
+    """Collecting ends on a stated date (ADR 0009 "As built", 2026-12-11): the archive takes
+    the shift days before it and nothing from that shift day on. A shift day starts at
+    07:00 Eastern (bakeoff/dataset.py), which in January is 12:00 UTC."""
+
+    def run_until(self, until="2027-01-29"):
+        return archive.archive(self.spool, self.dest, talkgroups={DISPATCH}, until=until)
+
+    def test_the_last_shift_ends_at_seven_on_the_stop_date_and_nothing_after_is_copied(self):
+        last, _ = add_transmission(self.spool, utc(2027, 1, 29, 11, 59, 50), DISPATCH, 2.0)   # 06:59:50 Eastern
+        first_out, _ = add_transmission(self.spool, utc(2027, 1, 29, 12, 0, 0), DISPATCH, 2.0)  # 07:00:00 Eastern
+        add_transmission(self.spool, utc(2027, 2, 3, 1, 0, 0), DISPATCH, 2.0)
+        result = self.run_until()
+        self.assertEqual(result.counts[archive.COPIED], 1)
+        self.assertEqual(result.counts[archive.AFTER_STOP], 2)
+        copied = {pathlib.Path(p).name for p in snapshot(self.dest)}
+        self.assertIn(last.name, copied)
+        self.assertNotIn(first_out.name, copied)
+
+    def test_before_the_stop_date_everything_is_copied_as_without_one(self):
+        add_transmission(self.spool, utc(2026, 12, 2, 0, 45, 12), DISPATCH, 2.0)
+        add_transmission(self.spool, utc(2027, 1, 28, 20, 0, 0), DISPATCH, 2.0)
+        result = self.run_until()
+        self.assertEqual(result.counts[archive.COPIED], 2)
+        self.assertEqual(result.counts[archive.AFTER_STOP], 0)
+
+    def test_without_a_stop_date_nothing_is_held_back(self):
+        add_transmission(self.spool, utc(2027, 2, 3, 1, 0, 0), DISPATCH, 2.0)
+        self.assertEqual(self.run_archive().counts[archive.COPIED], 1)
+
+    def test_what_was_archived_before_stays_and_is_counted_as_archived(self):
+        add_transmission(self.spool, utc(2027, 2, 3, 1, 0, 0), DISPATCH, 2.0)
+        self.run_archive()                                   # copied before anyone set a date
+        before = snapshot(self.dest)
+        result = self.run_until()
+        self.assertEqual(result.counts[archive.ALREADY], 1)
+        self.assertEqual(snapshot(self.dest), before)        # the archive never deletes
+
+    def test_a_stop_date_that_is_not_a_date_is_refused_before_anything_is_copied(self):
+        add_transmission(self.spool, utc(2026, 12, 2, 0, 45, 12), DISPATCH, 2.0)
+        for bad in ("2027-1-29", "29 Jan 2027", "2027-02-30", ""):
+            with self.assertRaises(archive.ArchiveError):
+                self.run_until(bad)
+        self.assertFalse(self.dest.exists() and any(self.dest.rglob("*.wav")))
+
+    def test_with_a_stop_date_a_sidecar_without_a_start_time_is_a_bad_sidecar(self):
+        _, json_path = add_transmission(self.spool, utc(2026, 12, 2, 0, 45, 12), DISPATCH, 2.0)
+        meta = __import__("json").loads(json_path.read_text())
+        del meta["start"]
+        json_path.write_text(__import__("json").dumps(meta))
+        result = self.run_until()
+        self.assertEqual(result.counts[archive.BAD_SIDECAR], 1)
+        self.assertEqual(result.counts[archive.COPIED], 0)
+
+    def test_the_command_line_takes_the_date_and_reports_what_it_held_back(self):
+        add_transmission(self.spool, utc(2027, 1, 28, 20, 0, 0), DISPATCH, 2.0)
+        add_transmission(self.spool, utc(2027, 2, 3, 1, 0, 0), DISPATCH, 2.0)
+        done = subprocess.run(["python3", "-m", "bakeoff", "archive", str(self.spool), str(self.dest),
+                               "--tg", str(DISPATCH), "--until", "2027-01-29"],
+                              capture_output=True, text=True, cwd=pathlib.Path(__file__).resolve().parents[2])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("archived 1 new", done.stdout)
+        self.assertIn("after the stop date 1", done.stdout)
+
+    def test_the_timers_unit_carries_the_stop_date_the_decision_records(self):
+        root = pathlib.Path(__file__).resolve().parents[2]
+        unit = (root / "systemd" / "mcfrs-transcribe-archive.service").read_text()
+        self.assertIn("--until 2027-01-29", unit)
+        self.assertIn("2027-01-29", (root / "docs" / "adr" / "0009-train-qwen3-asr-mcfrs.md").read_text())
