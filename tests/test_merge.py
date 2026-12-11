@@ -129,3 +129,48 @@ def test_the_default_model_is_the_one_the_example_env_file_states():
     from tests.conftest import FIXTURES
     example = (FIXTURES.parent.parent / "config" / "match.env.example").read_text()
     assert f"\nMERGE_MODEL={merge.DEFAULT_MERGE_MODEL}\n" in example
+
+
+# --- the apparatus roster (ADR 0009 "As built", 2026-12-11) ---------------------------
+
+def roster_section():
+    """The roster as the prompt carries it: the lines after its heading."""
+    head = "Apparatus roster"
+    assert head in merge.SYSTEM_PROMPT
+    return merge.SYSTEM_PROMPT.split(head, 1)[1]
+
+
+def test_the_prompt_carries_every_unit_on_the_roster_under_its_station():
+    from mcfrs_api import reference
+
+    lines = roster_section().splitlines()
+    assert len(reference.stations()) > 30                      # control: the pinned roster is there
+    for station in reference.stations():
+        line = next((l for l in lines if l.startswith(f"Station {station.number}:")), None)
+        assert line is not None, station.number
+        assert line.split(":", 1)[1].split() == [a.unit for a in station.apparatus_parsed]
+
+
+def test_a_unit_only_one_source_lists_is_on_the_roster_without_its_question_mark():
+    from mcfrs_api import reference
+
+    unsure = [a.unit for s in reference.stations() for a in s.apparatus_parsed if a.uncertain]
+    assert unsure                                              # control: the roster has some
+    section = roster_section()
+    assert "?" not in section                                  # "?" means unclear audio in the guide
+    assert all(unit in section.split() for unit in unsure)
+
+
+def test_the_roster_is_the_last_part_of_the_cached_prompt_and_nothing_per_request():
+    _, api = merged(GUESS)
+    text = api.body()["system"][0]["text"]
+    assert text == merge.SYSTEM_PROMPT
+    assert text.index("Incident types") < text.index("Apparatus roster")
+    assert text.endswith(merge.render_roster())
+
+
+def test_the_instructions_say_the_roster_settles_a_choice_and_never_adds_a_unit():
+    instructions = merge.SYSTEM_PROMPT.split("The style guide:", 1)[0]
+    assert "roster" in instructions
+    assert "not complete" in instructions                      # mutual aid, new units
+    assert "never add a unit" in instructions.lower()
