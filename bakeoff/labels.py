@@ -1,4 +1,4 @@
-"""Label records for training Qwen3-ASR-0.6B-mcfrs (ADR 0009 decision 4).
+"""Label records for training qwen3-asr-p25-0.6B-mcfrs (ADR 0009 decision 4).
 
 One file per clip, `<corpus>/labels/<clip>.jsonl`, one revision per line, appended and
 never rewritten:

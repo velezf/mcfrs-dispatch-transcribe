@@ -170,6 +170,12 @@ baseline to beat. ADR 0006's other decisions stand. Decision 6 there
 
 The decisions above stand except where this section says otherwise.
 
+- **Decision 1, the name (Frank, 2026-12-11):** the model is
+  **qwen3-asr-p25-0.6B-mcfrs**, keeping the name of the model it is trained
+  from, `qwen3-asr-p25-0.6B` ("the P25 model" above). This replaces
+  "Qwen3-ASR-0.6B-mcfrs" in the title and in decision 1, which are left as
+  accepted. Model names are written in full everywhere.
+
 - **Decision 4, split unit:** the shift day, 07:00 to 07:00 Eastern, named
   by the date it starts, not the calendar day (Frank: dispatchers work
   24-hour shifts, 7 am to 7 am, "i think"). Results are reported per shift

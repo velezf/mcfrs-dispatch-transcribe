@@ -1,4 +1,4 @@
-"""The dataset build for Qwen3-ASR-0.6B-mcfrs (ADR 0009 decisions 4 and 7).
+"""The dataset build for qwen3-asr-p25-0.6B-mcfrs (ADR 0009 decisions 4 and 7).
 
 Reads the corpus manifest and the label records (bakeoff/labels.py) and writes, into a
 new folder:

@@ -78,7 +78,7 @@
   incident types (`mcfrs-incidents` `77d6b48`). On Frank's references it
   misfiles 3 units instead of 24. Everything re-scored.
 - **Frank ended the bake-off:** the best engine finds 62 % of units against
-  a 99 % bar. Next is training Qwen3-ASR-0.6B-mcfrs (ADR 0009, ACCEPTED).
+  a 99 % bar. Next is training qwen3-asr-p25-0.6B-mcfrs (ADR 0009, ACCEPTED).
 - **The 7A2 archive** (ADR 0009, decision 3) is in `corpus/archive/7A2/` on
   the Pi, kept by a daily timer since 2026-12-05 (3,079 transmissions then).
 
@@ -119,7 +119,7 @@ ADR index:
 - `docs/adr/0008-bakeoff-machines-in-parallel.md` (ACCEPTED 2026-12-04): one
   instance of each type at a time; outcome of the round.
 - `docs/adr/0009-train-qwen3-asr-mcfrs.md` (ACCEPTED 2026-12-04): train
-  Qwen3-ASR-0.6B-mcfrs from the P25 model. Covers the 99 % bar, the archive,
+  qwen3-asr-p25-0.6B-mcfrs from qwen3-asr-p25-0.6B. Covers the 99 % bar, the archive,
   the style guide, gold and silver labels, the correction app and GPU
   batches. Supersedes ADR 0006 decision 5.
 - `docs/adr/0010-county-addresses-and-places.md` (PROPOSED 2026-12-11):
@@ -166,7 +166,7 @@ step is needed, but matching must handle two dispatches in one transcript
      labels.
    - **Seven reference call types** where Haiku and Sonnet disagree need a
      rule or Frank's choice before they serve as truth.
-3. **Train Qwen3-ASR-0.6B-mcfrs** (ADR 0009, ACCEPTED 2026-12-04), in
+3. **Train qwen3-asr-p25-0.6B-mcfrs** (ADR 0009, ACCEPTED 2026-12-04), in
    this order:
    1. **Done 2026-12-05:** the daily 7A2 archive (`python3 -m bakeoff
       archive`, a systemd user timer, `a47bc21`), installed on the Pi.
