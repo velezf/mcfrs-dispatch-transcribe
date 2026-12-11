@@ -156,6 +156,12 @@ def _write_private(path: Path, record: dict) -> None:
     os.replace(tmp, path)
 
 
+def _label_count(corpus_dir: Path, clip_id: str) -> int:
+    """How many label revisions a clip has. Labels are only ever appended, so a count taken
+    at submit that still holds at collect means nobody labeled the clip in between."""
+    return sum(1 for revision in labels.history(corpus_dir, clip_id) if revision.get("kind") == "label")
+
+
 def _store(corpus_dir: Path, clip_id: str, transcripts: Mapping[str, str], text: str, model: str) -> None:
     stored = labels.transcripts(corpus_dir, clip_id)
     for engine, transcript in transcripts.items():
@@ -169,7 +175,9 @@ def submit_batch(corpus_dir: Path, engines: Sequence[str], client, model: str = 
                  force: bool = False, limit: int | None = None) -> BatchSubmit:
     """Send every clip `merge_corpus` would merge as one Message Batch and record it. A clip
     already in a batch that has not been collected is left alone; a clip where every engine
-    wrote nothing is labeled no speech here, as the live merge does, and not sent."""
+    wrote nothing is labeled no speech here, as the live merge does, and not sent. Each
+    request is recorded with the number of labels its clip had, so collect can tell a clip
+    that was labeled while the batch ran (left alone) from one merged again with `force`."""
     corpus_dir = Path(corpus_dir)
     out = BatchSubmit()
     busy = {entry["clip"] for _, record in _batch_records(corpus_dir) if record["collected"] is None
@@ -196,7 +204,7 @@ def submit_batch(corpus_dir: Path, engines: Sequence[str], client, model: str = 
             break
         custom_id = f"c{len(requests):06d}"            # clip IDs may hold characters the API's IDs may not
         requests.append({"custom_id": custom_id, "params": params})
-        entries[custom_id] = {"clip": cid, "transcripts": transcripts}
+        entries[custom_id] = {"clip": cid, "transcripts": transcripts, "labels": _label_count(corpus_dir, cid)}
     if not requests:
         return out
     batch, outcome, error = attempt(lambda: client.messages.batches.create(requests=requests))
@@ -244,7 +252,7 @@ def collect_batches(corpus_dir: Path, client) -> Summary:
                     summary.tokens[key] += getattr(result.usage, key)
                 if result.outcome is not Outcome.OK:
                     continue
-                if labels.current(corpus_dir, entry["clip"]) is not None:
+                if _label_count(corpus_dir, entry["clip"]) != entry.get("labels", 0):
                     summary.skipped += 1                   # labeled while the batch ran: that label stands
                     continue
                 _store(corpus_dir, entry["clip"], entry["transcripts"], result.text, result.model)
