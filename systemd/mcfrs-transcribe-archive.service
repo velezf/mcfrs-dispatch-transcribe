@@ -14,9 +14,10 @@ UMask=0027
 # "As built"). One run per talkgroup, each to its own folder; a run that fails fails the
 # unit, so it shows. stdlib only: no venv needed.
 # --until is when collecting ends (ADR 0009, "As built", decision 3): the last shift kept
-# ends at 07:00 Eastern on that date. These lines are the date in force.
+# ends at 07:00 Eastern on that date. Dispatch and the tactical talkgroups stop on
+# different dates. These lines are the dates in force.
 ExecStart=/usr/bin/python3 -m bakeoff archive /var/lib/mcfrs-scanner/calls corpus/archive/7A2 --tg 4005 --until 2027-01-29
-ExecStart=/usr/bin/python3 -m bakeoff archive /var/lib/mcfrs-scanner/calls corpus/archive/7A3 --tg 4010 --until 2027-01-29
-ExecStart=/usr/bin/python3 -m bakeoff archive /var/lib/mcfrs-scanner/calls corpus/archive/7A4 --tg 4015 --until 2027-01-29
+ExecStart=/usr/bin/python3 -m bakeoff archive /var/lib/mcfrs-scanner/calls corpus/archive/7A3 --tg 4010 --until 2027-04-30
+ExecStart=/usr/bin/python3 -m bakeoff archive /var/lib/mcfrs-scanner/calls corpus/archive/7A4 --tg 4015 --until 2027-04-30
 Nice=10
 IOSchedulingClass=idle

@@ -190,13 +190,25 @@ The decisions above stand except where this section says otherwise.
     to notice new units and new dispatchers. Not decided.
 - **Decision 3, tactical talkgroups (Frank, 2026-12-11):** 7A3 and 7A4, the
   box alarm tactical talkgroups, are archived too, each in its own folder,
-  to the same stop date, for the fireground round ("alot less individual
+  for the fireground round ("alot less individual
   calls there but more transmissions"). Measured in the recorder's spool
   that day, 2026-12-04 to 2026-12-11: 7A3 319 transmissions and 27 MB, 7A4
   1,112 and 77 MB, against 7A2's 7,583 and 636 MB. Nothing is labeled or
   trained from them yet; that still waits for dispatch to reach the bar.
   7A1 (12,187 transmissions, 804 MB in the same days) is not archived:
   it has no direct use in the applications planned (Frank, 2026-12-11).
+  - **Tactical is a separate goal, after dispatch, with its own stop date:
+    2027-04-30, a hard stop** (Frank, 2026-12-11). At that day's rate, about
+    0.24 hours a day for the two together, that is near 35 hours and 25,000
+    transmissions. More weeks matter here because variety comes from
+    incidents, and they arrive in bursts. The dispatch stop is unchanged.
+  - **The recorder follows one voice channel at a time**, so a tactical
+    transmission that overlaps traffic on another talkgroup it follows can
+    be missed. How often is not measured.
+  - **Idea, not built:** mark which tactical transmissions belong to a box
+    alarm from the 7A2 dispatch that assigns the talkgroup and the burst
+    that follows, to weight training toward them and to keep an incident
+    on one side of the split.
 - **Decision 4, split unit:** the shift day, 07:00 to 07:00 Eastern, named
   by the date it starts, not the calendar day (Frank: dispatchers work
   24-hour shifts, 7 am to 7 am, "i think"). Results are reported per shift

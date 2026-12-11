@@ -29,9 +29,13 @@
   Kept at 8 s for the next update (Frank); joining pieces is its own work.
 - **7A3 and 7A4 are archived too** (Frank; ADR 0009, "As built"): the box
   alarm tactical talkgroups, for the fireground round, each in its own
-  folder under `corpus/archive/`, to the same stop date. About 14 MB a day
-  together. Not labeled or trained yet. 7A1 is not archived, by decision:
-  no direct use in the applications planned (Frank, 2026-12-11).
+  folder under `corpus/archive/`. About 14 MB a day together. Not labeled
+  or trained yet. 7A1 is not archived, by decision: no direct use in the
+  applications planned (Frank, 2026-12-11).
+- **Tactical is a separate goal after dispatch, and collects longer: hard
+  stop 2027-04-30** (Frank, 2026-12-11; ADR 0009, "As built"). The dispatch
+  stop below is unchanged. Open there: how much tactical traffic the
+  single receiver misses, and marking box alarm incidents from dispatch.
 - **The Pi's card:** 13 GB free; the archive grows about 90 MB and 1,000
   transmissions a day. The archive and the gold labels exist only on it.
 
