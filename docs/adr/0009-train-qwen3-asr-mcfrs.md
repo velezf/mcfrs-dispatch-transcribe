@@ -196,6 +196,17 @@ The decisions above stand except where this section says otherwise.
   Console and was not confirmed here. The run stops on the account's
   spend limit or an empty credit balance and resumes where it stopped.
 
+- **Decision 4, the roster in the merge (2026-12-11):** the merge prompt
+  ends with the apparatus roster from the pinned `mcfrs-api`
+  (`mcfrs_api.reference.stations()`), one line per station, rendered by
+  `render_roster()` in `mcfrs_transcribe/merge.py`. It settles a choice
+  between engine readings, as the style guide's rule on unclear audio says;
+  it never adds a unit and is not a closed list (mutual aid, new units).
+  Units that only one of the roster's sources lists are included. It
+  applies to calls merged from now on: the existing guesses are not
+  re-merged (Frank, 2026-12-08). Its effect is not measured; the check on
+  the 39 references is still owed.
+
 ## Alternatives considered
 
 - **More off-the-shelf testing:** ended. The best is 62 % of units, far

@@ -4,8 +4,9 @@ the form `docs/transcript-style.md` sets (ADR 0009 decision 4, the silver tier).
 The guess is a draft for a person to correct, or a machine label once the matcher's checks
 vouch for it. Only transcript text, the talkgroup name and the hour and minute the
 recording ended reach Claude, never audio (repo CLAUDE.md). The system prompt is the style guide itself (read from the checkout, so the
-guide has one statement) and the pinned mcfrs-api lists the matcher uses; nothing per
-request goes in it, so the prompt cache can hit.
+guide has one statement), the pinned mcfrs-api lists the matcher uses and the apparatus
+roster from the same package (`mcfrs_api.reference.stations()`); nothing per request goes
+in it, so the prompt cache can hit.
 
 `MERGE_MODEL` (`config/match.env.example`) names the model; a test keeps the example
 equal to `DEFAULT_MERGE_MODEL`.
@@ -20,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import anthropic
+from mcfrs_api import reference
 
 from bakeoff import labels
 from mcfrs_transcribe.match import Outcome, Usage, _render_incident_types, _render_unit_types, _usage, send
@@ -40,6 +42,7 @@ dispatch is read (address, cross street, call type and its ALS or BLS level, uni
 box area, time) and the lists below: a unit type that exists, an incident type the county uses.
 - The end of a dispatch is where engines garble most: the talkgroup, the box area and the time. The guide's section "How a dispatch is read" gives the order. Engines often run the box area and the time together or split one number in two; write them as the two numbers that were said, the time as four digits. A transmission that stops at the box area has no time.
 - When the request says when the recording ended (local time, hour and minute), use it only to tell numbers apart. A dispatch ends with the time of day, read within a minute or so of that clock: with the recording ended at 07:05, "box area 117 05" is "box area 11, 0705". Never write a time because of the clock alone; dispatchers sometimes leave the time out.
+- The apparatus roster at the end lists the county's units by home station, in dispatch form: the unit type's prefix, then the number, then a letter when a station has more than one (A708B is said "Ambulance 708 Bravo"). Use it as the guide's section on unclear audio says: where the engines differ on a unit, or one garbles its number, choose the reading that is a unit on the roster ("fourteen" or "forty": write the one that exists). The roster is not complete: units from neighboring jurisdictions and new units are dispatched too, so a unit the engines agree on is written as said even when the roster lacks it. Never add a unit because the roster has it, and never change a unit the engines agree on.
 - Write only what at least one engine supports. Never add an address, unit, time or other \
 detail that no transcript contains, and do not complete a dispatch from what dispatches usually say.
 - Where no reading can be chosen, write the guide's marker [?] for that stretch.
@@ -52,6 +55,14 @@ The style guide:
 
 """
 
+def render_roster() -> str:
+    """One line per station, "Station 8: PE708 M708 ...", from the pinned mcfrs-api roster.
+    A unit only one source lists is included without its "?": in a transcript "?" means
+    unclear audio, and the roster is a guide here, never a closed list."""
+    return "".join(f"Station {s.number}: {' '.join(a.unit for a in s.apparatus_parsed)}\n"
+                   for s in reference.stations())
+
+
 SYSTEM_PROMPT = (
     _INSTRUCTIONS
     + STYLE_GUIDE.read_text()
@@ -59,6 +70,8 @@ SYSTEM_PROMPT = (
     + _render_unit_types()
     + "\nIncident types (the county's, without the ALS or BLS level):\n"
     + _render_incident_types()
+    + "\nApparatus roster (home station: units, in dispatch form):\n"
+    + render_roster()
 )
 
 SCHEMA = {
