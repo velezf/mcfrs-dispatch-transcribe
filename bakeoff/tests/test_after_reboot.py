@@ -236,6 +236,7 @@ class AfterReboot(unittest.TestCase):
         p = subprocess.run(["bash", str(SCRIPT), "--print-spool"], capture_output=True, text=True, env=self.env,
                            timeout=30)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertEqual(len(p.stdout.strip().splitlines()), 1)     # one spool, however many talkgroups the unit archives
         self.assertTrue(p.stdout.strip().startswith("/"))
         self.assertIn(" archive %s " % p.stdout.strip(), unit)
 

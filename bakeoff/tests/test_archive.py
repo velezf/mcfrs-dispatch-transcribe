@@ -215,3 +215,30 @@ class StopDate(ArchiveCase):
         unit = (root / "systemd" / "mcfrs-transcribe-archive.service").read_text()
         self.assertIn("--until 2027-01-29", unit)
         self.assertIn("2027-01-29", (root / "docs" / "adr" / "0009-train-qwen3-asr-mcfrs.md").read_text())
+
+
+class TacticalTalkgroups(unittest.TestCase):
+    """Frank, 2026-12-11: keep the box alarm tactical talkgroups 7A3 and 7A4 as well, for
+    the fireground round. IDs: mcfrs-scanner/config/mcfrs.tsv."""
+
+    def setUp(self):
+        root = pathlib.Path(__file__).resolve().parents[2]
+        unit = (root / "systemd" / "mcfrs-transcribe-archive.service").read_text()
+        self.runs = [line.split() for line in unit.splitlines() if line.startswith("ExecStart=")]
+
+    def archived(self):
+        """{destination: talkgroup IDs} over the unit's archive runs."""
+        return {run[run.index("archive") + 2]: run[run.index("--tg") + 1] for run in self.runs}
+
+    def test_the_timer_archives_dispatch_and_both_tactical_talkgroups_each_to_its_own_folder(self):
+        self.assertEqual(self.archived(), {"corpus/archive/7A2": "4005", "corpus/archive/7A3": "4010",
+                                           "corpus/archive/7A4": "4015"})
+
+    def test_every_archive_run_reads_the_same_spool_and_stops_on_the_same_date(self):
+        self.assertEqual(len({run[run.index("archive") + 1] for run in self.runs}), 1)
+        for run in self.runs:
+            self.assertEqual(run[run.index("--until") + 1], "2027-01-29")
+
+    def test_no_archive_run_has_its_failure_ignored(self):
+        # "ExecStart=-..." would let the unit report success after a failed copy.
+        self.assertTrue(self.runs and all(run[0].startswith("ExecStart=/") for run in self.runs))

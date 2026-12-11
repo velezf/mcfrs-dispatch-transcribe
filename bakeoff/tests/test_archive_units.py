@@ -24,11 +24,17 @@ class Units(unittest.TestCase):
         self.assertEqual(s["Type"], "oneshot")
         self.assertEqual(s["UMask"], "0027")
         self.assertEqual(s["WorkingDirectory"], "%h/mcfrs-dispatch-transcribe")
-        argv = shlex.split(s["ExecStart"])
-        self.assertEqual(argv[:3], ["/usr/bin/python3", "-m", "bakeoff"])
-        a = cli.parse_args(argv[3:])
-        self.assertEqual(a.cmd, "archive")
-        self.assertEqual(a.dest, "corpus/archive/7A2")      # ADR 0009 decision 3
+        # One archive run per talkgroup (ADR 0009 decision 3 and "As built"); configparser keeps
+        # only the last of repeated keys, so the lines are read from the file.
+        runs = [line.split("=", 1)[1] for line in SERVICE.read_text().splitlines() if line.startswith("ExecStart=")]
+        dests = []
+        for run in runs:
+            argv = shlex.split(run)
+            self.assertEqual(argv[:3], ["/usr/bin/python3", "-m", "bakeoff"])
+            a = cli.parse_args(argv[3:])                    # every line is a command the CLI accepts
+            self.assertEqual(a.cmd, "archive")
+            dests.append(a.dest)
+        self.assertEqual(dests, ["corpus/archive/7A2", "corpus/archive/7A3", "corpus/archive/7A4"])
 
     def test_the_timer_runs_daily_and_catches_up_after_downtime(self):
         t = unit(TIMER)
