@@ -234,10 +234,12 @@ class TacticalTalkgroups(unittest.TestCase):
         self.assertEqual(self.archived(), {"corpus/archive/7A2": "4005", "corpus/archive/7A3": "4010",
                                            "corpus/archive/7A4": "4015"})
 
-    def test_every_archive_run_reads_the_same_spool_and_stops_on_the_same_date(self):
+    def test_every_archive_run_reads_the_same_spool(self):
         self.assertEqual(len({run[run.index("archive") + 1] for run in self.runs}), 1)
-        for run in self.runs:
-            self.assertEqual(run[run.index("--until") + 1], "2027-01-29")
+
+    def test_dispatch_stops_in_january_and_the_tactical_talkgroups_run_on_to_the_end_of_april(self):
+        stops = {run[run.index("--tg") + 1]: run[run.index("--until") + 1] for run in self.runs}
+        self.assertEqual(stops, {"4005": "2027-01-29", "4010": "2027-04-30", "4015": "2027-04-30"})
 
     def test_no_archive_run_has_its_failure_ignored(self):
         # "ExecStart=-..." would let the unit report success after a failed copy.
