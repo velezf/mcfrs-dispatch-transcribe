@@ -27,6 +27,11 @@
   listening session, 07:15 to 09:30): about 1 in 8 that morning had every
   piece under 8 s, so the labeling corpus's 8-second minimum drops them.
   Kept at 8 s for the next update (Frank); joining pieces is its own work.
+- **7A3 and 7A4 are archived too** (Frank; ADR 0009, "As built"): the box
+  alarm tactical talkgroups, for the fireground round, each in its own
+  folder under `corpus/archive/`, to the same stop date. About 14 MB a day
+  together. Not labeled or trained yet. 7A1 is not archived, by decision:
+  no direct use in the applications planned (Frank, 2026-12-11).
 - **The Pi's card:** 13 GB free; the archive grows about 90 MB and 1,000
   transmissions a day. The archive and the gold labels exist only on it.
 
@@ -34,15 +39,18 @@
   "As built"): eight weeks of 7A2, about 20,000 dispatch-length calls and
   60 hours by the last nine days' rate. **Checkpoint at four weeks, about
   2027-01-01:** train on 2,500, 5,000 and 10,000 calls; if the dev score is
-  flat between 5,000 and 10,000, collecting stops then. Not built: the
-  archive timer runs until someone stops it, so the stop date needs a
-  guard in `bakeoff archive`, written test-first.
+  flat between 5,000 and 10,000, collecting stops then.
+  **Built and live 2026-12-11** (`f4c7f89`): `--until 2027-01-29` in the
+  timer's unit, reinstalled on the Pi; the last shift kept ends at 07:00
+  Eastern that day.
 
 **Next AWS session (Frank's MFA, `mcfrs-transcribe`), in this order:**
 1. **Back up the archive and the label records to S3** in Frank's account
-   (Frank: "i know those sd cards are flaky"). Not built: it needs a
-   decision record (ADR 0009 decision 3 says the data stays on the Pi), the
-   bucket, a policy change Frank pastes, and a script written test-first.
+   (Frank: "i know those sd cards are flaky"; two buckets). The decision is
+   `docs/adr/0011-s3-backup.md`, PROPOSED, with the policy Frank pastes in
+   `infra/aws/backup-policy.json`. Not built: the two buckets (Frank, in
+   the console, settings in decision 1), the AWS CLI on the Pi, and
+   `infra/pi/backup.sh` with its check, written test-first.
 2. **The labeling update** (`bakeoff/README.md`, "When the archive has
    grown"): the new archive calls of 8 s or longer, the three engines on
    them with `--resume`.
@@ -170,6 +178,8 @@ ADR index:
   county streets, address points and named places, imported in
   `mcfrs-incidents`; every reported address checked in code; candidates
   per call for Claude.
+- `docs/adr/0011-s3-backup.md` (PROPOSED 2026-12-11): the archive and the
+  labels copied to two private buckets in Frank's AWS account.
 
 **Corpus unit:** one dispatcher transmission on 7A2, 8 s or longer. Frank,
 2026-12-02: about 95 % of 7A2 transmissions carry one dispatch; a busy

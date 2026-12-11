@@ -1,0 +1,35 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListTheTwoBackupBuckets",
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
+      "Resource": [
+        "arn:aws:s3:::mcfrs-transcribe-raw-data",
+        "arn:aws:s3:::mcfrs-transcribe-labels"
+      ]
+    },
+    {
+      "Sid": "AddAndReadObjectsNeverDelete",
+      "Effect": "Allow",
+      "Action": ["s3:PutObject", "s3:GetObject"],
+      "Resource": [
+        "arn:aws:s3:::mcfrs-transcribe-raw-data/*",
+        "arn:aws:s3:::mcfrs-transcribe-labels/*"
+      ]
+    },
+    {
+      "Sid": "RefuseUnencryptedConnections",
+      "Effect": "Deny",
+      "Action": "s3:*",
+      "Resource": [
+        "arn:aws:s3:::mcfrs-transcribe-raw-data",
+        "arn:aws:s3:::mcfrs-transcribe-raw-data/*",
+        "arn:aws:s3:::mcfrs-transcribe-labels",
+        "arn:aws:s3:::mcfrs-transcribe-labels/*"
+      ],
+      "Condition": {"Bool": {"aws:SecureTransport": "false"}}
+    }
+  ]
+}

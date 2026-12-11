@@ -5,6 +5,7 @@ The protocol, the identity and the machines are `docs/adr/0007-aws-bakeoff-proto
 | File | What it is |
 |---|---|
 | `bakeoff-policy.json` | The IAM policy of the bake-off user, applied by Frank in IAM. It is the authority for what may be launched. |
+| `backup-policy.json` | A second IAM policy for the same user, applied by Frank: add and read objects in the two backup buckets, never delete (`docs/adr/0011-s3-backup.md`, PROPOSED). |
 | `stop-all.sh` | **Emergency stop.** Terminates every instance tagged `Project=mcfrs`, deletes leftover tagged volumes, and shows what is left. It asks first unless given `--yes`. |
 | `status.sh` | Lists what is alive and changes nothing. |
 | `versions.env` | Every pinned commit and model revision; both setup scripts read it. |

@@ -1,0 +1,95 @@
+# ADR 0011 — Back up the archive and the labels to S3
+
+Status: PROPOSED 2026-12-11. Changes ADR 0009 decision 3 ("Data stays on the
+Pi") in one respect: a copy also lives in Frank's own AWS account. Nothing
+here is built.
+
+## Context
+
+- **Frank, 2026-12-11:** back the data up to S3 at the next AWS session; "i
+  know those sd cards are flaky". Two buckets, one for raw data and one for
+  labels.
+- **The archive and the labels exist only on the Pi's SD card.** The
+  scanner prunes its spool after 7 days (`mcfrs-scanner` ADR 0004, decision
+  4), so an archived call older than that has no other copy. The gold labels
+  are Frank's hours of correcting; nothing can regenerate them.
+- **Measured on the Pi, 2026-12-11:** `corpus/archive` 830 MB, growing about
+  90 MB a day until collecting ends (ADR 0009, "As built", decision 3);
+  `corpus/label/labels` 4 MB; 13 GB free on a 29 GB card.
+- **The repo's rule allows it** (`CLAUDE.md`, "What must never happen"):
+  audio and radio IDs stay on compute the deployment controls, which
+  includes the deploying organization's own AWS account.
+- **The Pi has no AWS tools** (no AWS CLI, no boto3), and this project's
+  AWS identity is used from the Mac under MFA (ADR 0007).
+
+## Decision
+
+1. **Two private buckets in `us-east-1`,** created by Frank in the console:
+   - **`mcfrs-transcribe-raw-data`:** the archive as it is on the Pi,
+     `archive/<talkgroup>/<UTC day>/<stem>.wav` and `.json` (7A2, and 7A3
+     and 7A4 since 2026-12-11). Written once, never
+     changed. A lifecycle rule moves objects to Glacier Instant Retrieval
+     after 30 days.
+   - **`mcfrs-transcribe-labels`:** `labels/` (the label records),
+     `manifest.json`, `merge-batches/` and `config/splits.json`, under a
+     prefix per corpus (`label/`). **Versioning on,** so a bad sync or a
+     damaged file can be rolled back.
+   - Both: Block Public Access on (all four settings), default encryption
+     (SSE-S3), a bucket policy that refuses requests without TLS, object
+     ownership "bucket owner enforced" (no ACLs), tags `Project=mcfrs`.
+   - If a name is taken (bucket names are global), Frank picks a suffix
+     and `infra/aws/backup-policy.json` and the script's settings follow.
+2. **The project's identity may add and read, never delete or reconfigure**
+   (`infra/aws/backup-policy.json`, pasted by Frank as a second policy on
+   the same user): list the two buckets, put and get objects. No delete, no
+   bucket settings, no other bucket. A bug or a failing card cannot remove
+   the backup; removing anything is Frank's, in the console.
+3. **The Pi uploads directly.** The audio does not pass through the Mac.
+   - The AWS CLI is installed on the Pi from Debian's package.
+   - Credentials are the temporary ones of Frank's MFA session, passed in
+     the environment for that run and never written to the Pi.
+   - So a backup runs when Frank opens a session, by hand: first in the
+     next AWS session, then at each later one. An automatic daily backup
+     would need a standing upload-only credential on the Pi; that is a
+     later decision.
+4. **One command, written test-first,** `infra/pi/backup.sh`: sync the
+   archive to the raw bucket and the label files to the labels bucket,
+   copying only what is new or changed and deleting nothing.
+5. **A check that can fail** (`~/code/CLAUDE.md`, "a check that looked like
+   it was checking"): after the sync the command lists both buckets and
+   compares file count and total bytes with the Pi, per day folder for the
+   archive. It exits non-zero on any difference, and 3 when AWS could not
+   be asked. "Backed up" is only ever said from that comparison.
+6. **Not backed up:** `corpus/label/clips` and `runs` (both can be rebuilt
+   from the archive and a GPU batch), the bake-off corpus, model weights,
+   and anything outside `corpus/`.
+7. **Restoring** is `aws s3 sync` in the other direction, documented with
+   the command; it is tried once on one day folder before the backup is
+   relied on.
+
+## Alternatives considered
+
+- **One bucket with two prefixes:** simpler, but raw audio and labels want
+  different settings: write-once and cheap storage against versioning.
+- **Stream through the Mac** (`ssh pi tar | aws s3 cp -`): nothing to
+  install on the Pi, but the audio passes through the Mac, and a per-file
+  comparison afterwards is awkward.
+- **An external SSD on the Pi:** protects against the card, not against
+  the Pi's supply or the house. It can be added beside S3.
+- **A standing credential on the Pi for a daily backup:** deferred, see
+  decision 3.
+
+## Consequences
+
+- ADR 0009 decision 3 now reads: the data stays on the Pi and in Frank's
+  AWS account, nowhere else.
+- Cost is negligible: about 6 GB at the end of collecting, under a dollar
+  a month, inside the `Project=mcfrs` budget.
+- Between sessions the newest days are still only on the card.
+
+## Open
+
+- **A standing upload-only credential** for an automatic daily backup.
+- **How long the raw audio is kept** after training ends.
+- **The bake-off corpus** (`corpus/` outside `archive` and `label`, with
+  the 39 references): whether it joins the backup.
