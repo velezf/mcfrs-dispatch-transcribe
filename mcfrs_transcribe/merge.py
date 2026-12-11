@@ -127,6 +127,37 @@ def _guess(response) -> str | None:
     return " ".join(data["text"].split())
 
 
+def batch_params(
+    transcripts: Mapping[str, str],
+    *,
+    talkgroup_name: str | None = None,
+    ended_at: str | None = None,
+    model: str = DEFAULT_MERGE_MODEL,
+) -> dict | None:
+    """The request `merge_transcripts` would send, as the `params` of one Message Batches
+    entry: the same prompt, so the same kind of guess at the batch price. None when no engine
+    wrote anything (nothing to ask). `ended_at` as in `merge_transcripts`."""
+    if ended_at is not None and not (isinstance(ended_at, str) and _CLOCK.fullmatch(ended_at)):
+        raise ValueError(f"ended_at is HH:MM, hour and minute only, not {ended_at!r}")
+    said = {engine: text.strip() for engine, text in transcripts.items() if text.strip()}
+    return _request(model, _user_content(said, talkgroup_name, ended_at)) if said else None
+
+
+def result_of(response, model: str) -> MergeResult:
+    """Judge one reply, live or from a batch: the guess, or why it cannot be used."""
+    usage = _usage(response)
+    if response.stop_reason == "refusal":
+        return MergeResult(Outcome.REFUSED, model, usage=usage, error="the model declined")
+    text = _guess(response)
+    if text is None:
+        return MergeResult(Outcome.BAD_REPLY, model, usage=usage, error="the reply was not the JSON asked for")
+    stripped = text.replace(labels.MARKER, "")
+    if "[" in stripped or "]" in stripped:
+        return MergeResult(Outcome.BAD_REPLY, model, usage=usage,
+                           error="the guess has a marker the style guide does not allow")
+    return MergeResult(Outcome.OK, model, text=text, usage=usage)
+
+
 def merge_transcripts(
     transcripts: Mapping[str, str],
     *,
@@ -139,22 +170,10 @@ def merge_transcripts(
     that wrote nothing are left out; with none left the guess is empty and no call is made.
     `ended_at` is the local time the recording ended as HH:MM, nothing finer or longer
     (ValueError otherwise): it lets the merge tell a time of day from a box area."""
-    if ended_at is not None and not (isinstance(ended_at, str) and _CLOCK.fullmatch(ended_at)):
-        raise ValueError(f"ended_at is HH:MM, hour and minute only, not {ended_at!r}")
-    said = {engine: text.strip() for engine, text in transcripts.items() if text.strip()}
-    if not said:
+    request = batch_params(transcripts, talkgroup_name=talkgroup_name, ended_at=ended_at, model=model)
+    if request is None:
         return MergeResult(Outcome.OK, model)
-    response, outcome, error = send(client, _request(model, _user_content(said, talkgroup_name, ended_at)))
+    response, outcome, error = send(client, request)
     if response is None:
         return MergeResult(outcome, model, error=error)
-    usage = _usage(response)
-    if response.stop_reason == "refusal":
-        return MergeResult(Outcome.REFUSED, model, usage=usage, error="the model declined")
-    text = _guess(response)
-    if text is None:
-        return MergeResult(Outcome.BAD_REPLY, model, usage=usage, error="the reply was not the JSON asked for")
-    stripped = text.replace(labels.MARKER, "")
-    if "[" in stripped or "]" in stripped:
-        return MergeResult(Outcome.BAD_REPLY, model, usage=usage,
-                           error="the guess has a marker the style guide does not allow")
-    return MergeResult(Outcome.OK, model, text=text, usage=usage)
+    return result_of(response, model)

@@ -275,8 +275,14 @@ def make_client(**overrides) -> anthropic.Anthropic:
 def send(client: anthropic.Anthropic, request: dict):
     """One Messages API call: (response, None, "") or (None, outcome, error). Never raises for
     API trouble."""
+    return attempt(lambda: client.messages.create(**request))
+
+
+def attempt(call):
+    """Run one API call: (its result, None, "") or (None, outcome, error). Never raises for
+    API trouble."""
     try:
-        return client.messages.create(**request), None, ""
+        return call(), None, ""
     except anthropic.APIConnectionError:          # includes timeouts
         return None, Outcome.RETRY_LATER, "could not reach the Anthropic API"
     except anthropic.AuthenticationError:

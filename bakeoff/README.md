@@ -289,6 +289,9 @@ from the archive (`select corpus/archive/7A2 --tg 4005 --min-s 8 --corpus corpus
    stores each engine's transcript and Claude's one best guess as label records. The guess
    is a silver label with `checks: false`: a draft, never trained on. Its docstring is the
    statement of what it does.
+   For a large run, add `--batch submit` and, once the batch has finished (most within an
+   hour), run it again with `--batch collect`: the same requests at half the price. Collect
+   within the time Anthropic keeps results, which the docstring states.
 3. **Correct:** `python3 -m bakeoff label --corpus corpus/label` serves the correction page
    on loopback (the SSH tunnel is in the docstring of `bakeoff/label_page.py`). It opens
    each call with the guess, lists the engines' transcripts, has a key for each of the

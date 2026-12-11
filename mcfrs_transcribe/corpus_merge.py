@@ -16,6 +16,12 @@ so the dataset build never trains on it; it is the draft the correction page ope
 
 with `ANTHROPIC_API_KEY` and optionally `MERGE_MODEL` in the environment
 (`config/match.env.example`).
+
+`--batch submit` sends the same requests as one Message Batch instead: half the price, and
+the answers come within a day, most within an hour. It records the batch under
+`<corpus>/merge-batches/` (private, like the labels). `--batch collect` fetches every
+finished batch and writes the drafts; a request that failed or expired gets no label, so
+the next submit sends it again. Anthropic keeps a batch's results for 29 days.
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime
+import json
 import os
 import sys
 import zoneinfo
@@ -33,7 +40,8 @@ from pathlib import Path
 from bakeoff import corpus as bakeoff_corpus
 from bakeoff import dataset
 from bakeoff import labels
-from mcfrs_transcribe.match import Outcome
+from mcfrs_transcribe import merge as merge_mod
+from mcfrs_transcribe.match import Outcome, attempt
 from mcfrs_transcribe.merge import DEFAULT_MERGE_MODEL, MergeResult
 
 STOPPING = (Outcome.AUTH_FAILED, Outcome.REJECTED)     # retrying the next clip cannot help
@@ -46,6 +54,21 @@ class Summary:
     waiting: int = 0                                   # no engine transcript yet
     outcomes: collections.Counter = field(default_factory=collections.Counter)
     tokens: collections.Counter = field(default_factory=collections.Counter)
+    stopped: Outcome | None = None
+    error: str = ""
+    pending_batches: int = 0                           # collect: batches still running
+    failed: int = 0                                    # collect: requests that errored, expired or were canceled
+    unknown: int = 0                                   # collect: results the batch record does not list
+
+
+@dataclass
+class BatchSubmit:
+    submitted: int = 0
+    written: int = 0                                   # no-speech labels, written without a request
+    skipped: int = 0                                   # already labeled
+    waiting: int = 0                                   # no engine transcript yet
+    in_batch: int = 0                                  # already in a batch not yet collected
+    batch_id: str | None = None
     stopped: Outcome | None = None
     error: str = ""
 
@@ -97,20 +120,143 @@ def merge_corpus(corpus_dir: Path, engines: Sequence[str],
         calls += 1
         result = merge(transcripts, clip.get("tag"), ended_at(clip))
         summary.outcomes[result.outcome] += 1
-        for key in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"):
+        for key in TOKEN_KEYS:
             summary.tokens[key] += getattr(result.usage, key)
         if result.outcome is Outcome.OK:
-            stored = labels.transcripts(corpus_dir, cid)
-            for engine, text in transcripts.items():
-                if stored.get(engine) != text:
-                    labels.add_transcript(corpus_dir, cid, engine, text)
-            labels.add_label(corpus_dir, cid, result.text, tier="silver", model=result.model, checks=False,
-                             fields={} if result.text else {"no_speech": True})
+            _store(corpus_dir, cid, transcripts, result.text, result.model)
             summary.written += 1
         elif result.outcome in STOPPING:
             summary.stopped, summary.error = result.outcome, result.error
             break
     return summary
+
+
+# --- the batch interface -------------------------------------------------------------------
+
+BATCHES = "merge-batches"       # <corpus>/merge-batches/<batch id>.json, one record per batch sent
+TOKEN_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+
+
+def _now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _batch_records(corpus_dir: Path) -> list[tuple[Path, dict]]:
+    return [(path, json.loads(path.read_text())) for path in sorted((corpus_dir / BATCHES).glob("*.json"))]
+
+
+def _write_private(path: Path, record: dict) -> None:
+    """Whole or not at all, 0640 in a 0750 folder: the record holds real transcripts."""
+    path.parent.mkdir(mode=0o750, parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o640), "w") as f:
+        json.dump(record, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _store(corpus_dir: Path, clip_id: str, transcripts: Mapping[str, str], text: str, model: str) -> None:
+    stored = labels.transcripts(corpus_dir, clip_id)
+    for engine, transcript in transcripts.items():
+        if stored.get(engine) != transcript:
+            labels.add_transcript(corpus_dir, clip_id, engine, transcript)
+    labels.add_label(corpus_dir, clip_id, text, tier="silver", model=model, checks=False,
+                     fields={} if text else {"no_speech": True})
+
+
+def submit_batch(corpus_dir: Path, engines: Sequence[str], client, model: str = DEFAULT_MERGE_MODEL,
+                 force: bool = False, limit: int | None = None) -> BatchSubmit:
+    """Send every clip `merge_corpus` would merge as one Message Batch and record it. A clip
+    already in a batch that has not been collected is left alone; a clip where every engine
+    wrote nothing is labeled no speech here, as the live merge does, and not sent."""
+    corpus_dir = Path(corpus_dir)
+    out = BatchSubmit()
+    busy = {entry["clip"] for _, record in _batch_records(corpus_dir) if record["collected"] is None
+            for entry in record["requests"].values()}
+    requests, entries = [], {}
+    for clip in bakeoff_corpus.load_manifest(corpus_dir):
+        cid = clip["id"]
+        if labels.current(corpus_dir, cid) is not None and not force:
+            out.skipped += 1
+            continue
+        if cid in busy:
+            out.in_batch += 1
+            continue
+        transcripts = _engine_transcripts(corpus_dir, cid, engines)
+        if not transcripts:
+            out.waiting += 1
+            continue
+        params = merge_mod.batch_params(transcripts, talkgroup_name=clip.get("tag"), ended_at=ended_at(clip), model=model)
+        if params is None:
+            _store(corpus_dir, cid, transcripts, "", model)
+            out.written += 1
+            continue
+        if limit is not None and len(requests) >= limit:
+            break
+        custom_id = f"c{len(requests):06d}"            # clip IDs may hold characters the API's IDs may not
+        requests.append({"custom_id": custom_id, "params": params})
+        entries[custom_id] = {"clip": cid, "transcripts": transcripts}
+    if not requests:
+        return out
+    batch, outcome, error = attempt(lambda: client.messages.batches.create(requests=requests))
+    if batch is None:
+        out.stopped, out.error = outcome, error
+        return out
+    _write_private(corpus_dir / BATCHES / f"{batch.id}.json",
+                   {"format": 1, "batch": batch.id, "model": model, "submitted": _now(), "collected": None,
+                    "requests": entries})
+    out.submitted, out.batch_id = len(requests), batch.id
+    return out
+
+
+def collect_batches(corpus_dir: Path, client) -> Summary:
+    """Fetch every recorded batch that has finished and write its drafts. A batch still
+    running, or one the API could not be asked about, stays for the next collect."""
+    corpus_dir = Path(corpus_dir)
+    summary = Summary()
+    for path, record in _batch_records(corpus_dir):
+        if record["collected"] is not None:
+            continue
+        batch, outcome, error = attempt(lambda: client.messages.batches.retrieve(record["batch"]))
+        if batch is not None and batch.processing_status != "ended":
+            summary.pending_batches += 1
+            continue
+        results = None
+        if batch is not None:
+            results, outcome, error = attempt(lambda: list(client.messages.batches.results(record["batch"])))
+        if results is None:
+            summary.outcomes[outcome] += 1
+            if outcome in STOPPING:
+                summary.stopped, summary.error = outcome, error
+                break
+            continue
+        for item in results:
+            entry = record["requests"].get(item.custom_id)
+            if entry is None:
+                summary.unknown += 1
+            elif item.result.type != "succeeded":
+                summary.failed += 1
+            else:
+                result = merge_mod.result_of(item.result.message, record["model"])
+                summary.outcomes[result.outcome] += 1
+                for key in TOKEN_KEYS:
+                    summary.tokens[key] += getattr(result.usage, key)
+                if result.outcome is not Outcome.OK:
+                    continue
+                if labels.current(corpus_dir, entry["clip"]) is not None:
+                    summary.skipped += 1                   # labeled while the batch ran: that label stands
+                    continue
+                _store(corpus_dir, entry["clip"], entry["transcripts"], result.text, result.model)
+                summary.written += 1
+        _write_private(path, {**record, "collected": _now()})
+    return summary
+
+
+def _client():
+    from mcfrs_transcribe.match import make_client
+
+    return make_client()
 
 
 def _merger(model: str) -> Callable[[Mapping[str, str], str | None, str | None], MergeResult]:
@@ -125,10 +271,14 @@ def _merger(model: str) -> Callable[[Mapping[str, str], str | None, str | None],
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--corpus", required=True, type=Path, help="the labeling corpus, e.g. corpus/label")
-    ap.add_argument("--engine", action="append", required=True, help="an engine whose runs/<engine>/ to read (repeatable)")
+    ap.add_argument("--engine", action="append", help="an engine whose runs/<engine>/ to read (repeatable)")
+    ap.add_argument("--batch", choices=("submit", "collect"),
+                    help="use the batch interface: send the waiting clips as one batch, or fetch finished batches")
     ap.add_argument("--force", action="store_true", help="merge again even where a clip has a label")
     ap.add_argument("--limit", type=int, help="stop after this many API calls")
     a = ap.parse_args(argv)
+    if a.batch != "collect" and not a.engine:
+        ap.error("--engine is required (except with --batch collect)")
     try:
         bakeoff_corpus.check_private(a.corpus)
     except bakeoff_corpus.PrivacyError as e:
@@ -140,7 +290,16 @@ def main(argv: list[str] | None = None) -> int:
     model = os.environ.get("MERGE_MODEL", "").strip() or DEFAULT_MERGE_MODEL
     old_umask = os.umask(0o027)
     try:
-        s = merge_corpus(a.corpus, a.engine, _merger(model), force=a.force, limit=a.limit)
+        if a.batch == "submit":
+            b = submit_batch(a.corpus, a.engine, _client(), model=model, force=a.force, limit=a.limit)
+            stopped = f"; stopped: {b.stopped} ({b.error})" if b.stopped else ""
+            print(f"corpus_merge: model {model}; batch {b.batch_id or 'none'}: submitted {b.submitted}, "
+                  f"no speech {b.written}, skipped {b.skipped}, waiting {b.waiting}, in a batch {b.in_batch}{stopped}")
+            return 2 if b.stopped else 0
+        if a.batch == "collect":
+            s = collect_batches(a.corpus, _client())
+        else:
+            s = merge_corpus(a.corpus, a.engine, _merger(model), force=a.force, limit=a.limit)
     except (bakeoff_corpus.SelectionError, labels.LabelError) as e:
         print(f"corpus_merge: {e}", file=sys.stderr)
         return 2
@@ -148,11 +307,13 @@ def main(argv: list[str] | None = None) -> int:
         os.umask(old_umask)
     outcomes = dict(sorted((str(k), v) for k, v in s.outcomes.items()))
     stopped = f"; stopped: {s.stopped} ({s.error})" if s.stopped else ""
+    batches = (f", batches still running {s.pending_batches}, requests failed {s.failed}, unknown {s.unknown}"
+               if a.batch else "")
     print(f"corpus_merge: model {model}; written {s.written}, skipped {s.skipped}, waiting {s.waiting}, "
-          f"outcomes {outcomes}, tokens {dict(s.tokens)}{stopped}")
+          f"outcomes {outcomes}, tokens {dict(s.tokens)}{batches}{stopped}")
     if s.stopped:
         return 2
-    return 1 if any(k is not Outcome.OK for k in s.outcomes) else 0
+    return 1 if s.failed or any(k is not Outcome.OK for k in s.outcomes) else 0
 
 
 if __name__ == "__main__":
