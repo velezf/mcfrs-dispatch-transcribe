@@ -1,5 +1,5 @@
 [Unit]
-Description=Copy 7A2 dispatch out of the scanner's spool before its prune (mcfrs-dispatch-transcribe ADR 0009)
+Description=Copy 7A2, 7A3 and 7A4 out of the scanner's spool before its prune (mcfrs-dispatch-transcribe ADR 0009)
 # A systemd *user* unit, for the login user that owns the checkout and can read the
 # spool. Install and check: bakeoff/README.md, "Archive".
 
@@ -8,10 +8,15 @@ Type=oneshot
 WorkingDirectory=%h/mcfrs-dispatch-transcribe
 # Real calls: folders 0750, files 0640 (the CLI sets the same umask itself).
 UMask=0027
-# The spool path is mcfrs-scanner's (the --spool in its systemd/mcfrs-calltap.service);
-# 4005 is 7A2 dispatch (mcfrs-scanner/config/mcfrs.tsv). stdlib only: no venv needed.
+# The spool path is mcfrs-scanner's (the --spool in its systemd/mcfrs-calltap.service).
+# Talkgroup IDs are mcfrs-scanner/config/mcfrs.tsv: 4005 is 7A2 dispatch; 4010 and 4015 are
+# 7A3 and 7A4, the box alarm tactical talkgroups kept for the fireground round (ADR 0009,
+# "As built"). One run per talkgroup, each to its own folder; a run that fails fails the
+# unit, so it shows. stdlib only: no venv needed.
 # --until is when collecting ends (ADR 0009, "As built", decision 3): the last shift kept
-# ends at 07:00 Eastern on that date. This line is the date in force.
+# ends at 07:00 Eastern on that date. These lines are the date in force.
 ExecStart=/usr/bin/python3 -m bakeoff archive /var/lib/mcfrs-scanner/calls corpus/archive/7A2 --tg 4005 --until 2027-01-29
+ExecStart=/usr/bin/python3 -m bakeoff archive /var/lib/mcfrs-scanner/calls corpus/archive/7A3 --tg 4010 --until 2027-01-29
+ExecStart=/usr/bin/python3 -m bakeoff archive /var/lib/mcfrs-scanner/calls corpus/archive/7A4 --tg 4015 --until 2027-01-29
 Nice=10
 IOSchedulingClass=idle

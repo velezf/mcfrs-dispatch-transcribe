@@ -242,6 +242,9 @@ python3 -m bakeoff archive /var/lib/mcfrs-scanner/calls corpus/archive/7A2 --tg 
   `<dest>/<UTC day>/`, unchanged and under the recorder's names, so `select`
   reads the archive like a spool copy.
 - **The raw record stays on the Pi.** The names and sidecars carry radio IDs.
+- **Three talkgroups, one folder each:** the timer's unit runs the command for 7A2
+  dispatch and for 7A3 and 7A4, the box alarm tactical talkgroups, into
+  `corpus/archive/7A2`, `7A3` and `7A4`. The labeling corpus is selected from 7A2 only.
 - **Each run copies only what is new.** It prints counts only, never names.
 - **Collecting has an end:** `--until YYYY-MM-DD` copies only shift days before that
   date and counts the rest as "after the stop date". The date in force is in

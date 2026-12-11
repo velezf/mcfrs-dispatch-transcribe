@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily 7A2 archive (mcfrs-dispatch-transcribe ADR 0009 decision 3)
+Description=Daily archive of 7A2, 7A3 and 7A4 (mcfrs-dispatch-transcribe ADR 0009 decision 3)
 
 [Timer]
 # The recorder keeps 7 days, so a daily run leaves 6 days to notice a failure.

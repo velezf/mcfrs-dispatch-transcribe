@@ -51,7 +51,8 @@ done
 
 # The spool is the one the archive unit reads, so the check and the archive cannot disagree.
 if [ -z "$SPOOL" ]; then
-  SPOOL=$(sed -n 's/^ExecStart=.* archive \([^ ]*\) .*/\1/p' "$ARCHIVE_UNIT" 2>/dev/null)
+  SPOOL=$(sed -n 's/^ExecStart=.* archive \([^ ]*\) .*/\1/p' "$ARCHIVE_UNIT" 2>/dev/null | sort -u)
+  [ "$(printf '%s\n' "$SPOOL" | wc -l)" -eq 1 ] || { echo "the archive unit names more than one spool: $ARCHIVE_UNIT" >&2; exit 3; }
   [ -n "$SPOOL" ] || { echo "could not read the spool path from $ARCHIVE_UNIT" >&2; exit 3; }
 fi
 if [ "$PRINT_SPOOL" = yes ]; then
