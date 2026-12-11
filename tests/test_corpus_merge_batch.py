@@ -224,3 +224,47 @@ def test_collect_reports_api_trouble_and_leaves_the_batch_for_next_time(tmp_path
     s = corpus_merge.collect_batches(d, trouble)
     assert s.outcomes[Outcome.RETRY_LATER] == 1 and s.written == 0
     assert json.loads(state_files(d)[0].read_text())["collected"] is None
+
+
+# --- --force: merge again where a clip already has a label ------------------------------
+
+def label_tiers(d, clip):
+    return [r["tier"] for r in labels.history(d, clip) if r["kind"] == "label"]
+
+
+def test_a_forced_batch_writes_a_new_draft_over_the_one_the_clip_had(tmp_path):
+    d, api = make_corpus(tmp_path, {"p25": {A: "engine 714"}}), BatchAPI()
+    labels.add_label(d, A, "Engine 740.", tier="silver", model="claude-old", checks=False)
+    assert submit(d, api, force=True).submitted == 1
+    api.status, api.results = "ended", {ids_by_clip(d)[A]: succeeded("Engine 714.")}
+    s = corpus_merge.collect_batches(d, api.client)
+    assert (s.written, s.skipped) == (1, 0)
+    assert label_tiers(d, A) == ["silver", "silver"]
+    assert labels.current(d, A)["text"] == "Engine 714."
+
+
+def test_a_forced_batch_still_leaves_a_clip_that_was_labeled_while_it_ran(tmp_path):
+    d, api = make_corpus(tmp_path, {"p25": {A: "engine 714"}}), BatchAPI()
+    labels.add_label(d, A, "Engine 740.", tier="silver", model="claude-old", checks=False)
+    submit(d, api, force=True)
+    labels.add_label(d, A, "Engine 714, Truck 708.", tier="gold", by="frank")
+    api.status, api.results = "ended", {ids_by_clip(d)[A]: succeeded("Engine 714.")}
+    s = corpus_merge.collect_batches(d, api.client)
+    assert (s.written, s.skipped) == (0, 1)
+    assert label_tiers(d, A) == ["silver", "gold"]
+
+
+def test_a_batch_recorded_before_label_counts_were_kept_is_collected_as_unforced(tmp_path):
+    d, api = make_corpus(tmp_path, RUNS), BatchAPI()
+    submit(d, api)
+    (path,) = state_files(d)
+    state = json.loads(path.read_text())
+    for entry in state["requests"].values():
+        entry.pop("labels", None)                       # the record format of the first batches
+    path.write_text(json.dumps(state))
+    labels.add_label(d, B, "Truck 708.", tier="gold", by="frank")
+    ids = ids_by_clip(d)
+    api.status, api.results = "ended", {ids[A]: succeeded("Engine 714."), ids[B]: succeeded("Truck 780.")}
+    s = corpus_merge.collect_batches(d, api.client)
+    assert (s.written, s.skipped) == (1, 1)
+    assert labels.current(d, B)["tier"] == "gold"
