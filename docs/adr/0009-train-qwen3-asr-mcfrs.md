@@ -229,6 +229,22 @@ The decisions above stand except where this section says otherwise.
   calls of 8 s or longer. Seconds per call: Parakeet 0.15, Whisper
   `large-v3-turbo` with the prompt 0.28, the P25 model 1.71. About 2.1 s
   for all three, as estimated.
+- **Decision 6, second batch (2026-12-12):** `mcfrs-asr-label-2` on
+  `g6.xlarge`, with `--resume`: the 2,074 calls of 8 s or longer archived
+  since the first batch, so each engine now has 3,012 transcripts. All
+  three ended "ok". Setup took 40 minutes (mostly the whisper.cpp CUDA
+  build) and the engines 75 minutes on the long calls and 51 on the short
+  ones below, ending 12 minutes before the 3-hour cap. A larger update
+  needs a higher cap or two launches.
+- **Shorter transmissions, engines only (Frank, 2026-12-12):** the same
+  batch ran the three engines on 2,789 transmissions of 2 to 8 s, kept in
+  their own corpus, `corpus/label-short`, so they do not join the
+  correction queue. Frank means to use them as silver labels for training,
+  with the tactical round in mind, where most traffic is short. Decision
+  4 already trains on silver labels that pass the matcher's checks; what
+  is new is their length, and what a check means for a transmission that
+  is not a whole dispatch is not decided. No merge has run on them, and
+  under 2 s is left out as empty key-ups.
 - **Decision 9, measured:** merging 712 calls with Opus took 261,617
   input, 7,535,096 cache-read and 362,585 output tokens. The first 172
   calls cost about $2.40 by estimate; the dollar total is on the Anthropic

@@ -27,6 +27,13 @@
   listening session, 07:15 to 09:30): about 1 in 8 that morning had every
   piece under 8 s, so the labeling corpus's 8-second minimum drops them.
   Kept at 8 s for the next update (Frank); joining pieces is its own work.
+- **Labeling update done 2026-12-12** (`mcfrs-asr-label-2`; ADR 0009, "As
+  built"): `corpus/label` has 3,012 calls of 8 s or longer, each with the
+  three engines' transcripts; 2,074 of them have no merged guess yet, so
+  the correction page shows those without one until the merge runs.
+  `corpus/label-short` holds 2,789 transmissions of 2 to 8 s with the same
+  three transcripts and no labels (Frank: silver labels for training,
+  later). The machine ended itself at its cap; `status.sh` was clean after.
 - **7A3 and 7A4 are archived too** (Frank; ADR 0009, "As built"): the box
   alarm tactical talkgroups, for the fireground round, each in its own
   folder under `corpus/archive/`. About 14 MB a day together. Not labeled
@@ -53,9 +60,8 @@
    2026-12-12** (`docs/adr/0011-s3-backup.md`, "As built"). Run it again at
    each session: `infra/aws/README.md`, "Backup". Between runs the newest
    days are only on the card.
-2. **The labeling update** (`bakeoff/README.md`, "When the archive has
-   grown"): the new archive calls of 8 s or longer, the three engines on
-   them with `--resume`.
+2. **The labeling update: engines done 2026-12-12** (above). Left: the
+   merge, which is item 3.
 3. **A batch of 100 merges first** (`--batch submit --limit 100`, collect):
    if at least 90 read the prompt from cache, the rest go as one batch;
    if not, stop and choose between live calls and a one-hour cache. A cache
