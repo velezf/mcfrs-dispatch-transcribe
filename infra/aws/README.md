@@ -5,7 +5,8 @@ The protocol, the identity and the machines are `docs/adr/0007-aws-bakeoff-proto
 | File | What it is |
 |---|---|
 | `bakeoff-policy.json` | The IAM policy of the bake-off user, applied by Frank in IAM. It is the authority for what may be launched. |
-| `backup-policy.json` | A second IAM policy for the same user, applied by Frank: add and read objects in the two backup buckets, never delete (`docs/adr/0011-s3-backup.md`, PROPOSED). |
+| `backup-policy.json` | A second IAM policy for the same user, applied by Frank: add and read objects in the two backup buckets, never delete (`docs/adr/0011-s3-backup.md`). |
+| `backup-setup-policy.json` | A third, needed only to create and configure the two buckets; no delete. Removable once they exist. |
 | `stop-all.sh` | **Emergency stop.** Terminates every instance tagged `Project=mcfrs`, deletes leftover tagged volumes, and shows what is left. It asks first unless given `--yes`. |
 | `status.sh` | Lists what is alive and changes nothing. |
 | `versions.env` | Every pinned commit and model revision; both setup scripts read it. |
@@ -83,3 +84,22 @@ Then, on the Pi:
 - match the new transcripts with `uv run python -m mcfrs_transcribe.corpus_match --corpus corpus`,
   with the matching settings in the environment (`config/match.env.example`);
 - write the report with `python3 -m bakeoff report --corpus corpus`.
+
+## Backup (ADR 0011)
+
+The Pi uploads; the Mac only hands it a one-hour credential on standard input. Nothing
+is written to the Pi, and the audio does not pass through the Mac. From the Mac:
+
+```
+aws sts get-session-token --profile mcfrs-transcribe --duration-seconds 3600 \
+    --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text | tr '\t' '\n' \
+  | ssh apogee-gs 'read -r A; read -r S; read -r T;
+      export AWS_ACCESS_KEY_ID="$A" AWS_SECRET_ACCESS_KEY="$S" AWS_SESSION_TOKEN="$T";
+      cd ~/mcfrs-dispatch-transcribe && infra/pi/backup.sh'
+```
+
+- **Read the last line.** "backed up" appears only when a listing of both buckets matches
+  the Pi file for file. The exit codes are in the header of `infra/pi/backup.sh`.
+- **It adds and never deletes.** Removing anything from a bucket is Frank's, in the console.
+- **Restoring** is the same hand-over with the sync turned round, one folder at a time:
+  `aws s3 sync s3://mcfrs-transcribe-raw-data/archive/<talkgroup>/<UTC day> <folder>`.

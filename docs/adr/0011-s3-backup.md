@@ -1,8 +1,9 @@
 # ADR 0011 — Back up the archive and the labels to S3
 
-Status: PROPOSED 2026-12-11. Changes ADR 0009 decision 3 ("Data stays on the
-Pi") in one respect: a copy also lives in Frank's own AWS account. Nothing
-here is built.
+Status: ACCEPTED 2026-12-12 (Frank: "run the S3 backups as well", "you create
+the buckets"); proposed 2026-12-11. Changes ADR 0009 decision 3 ("Data stays
+on the Pi") in one respect: a copy also lives in Frank's own AWS account.
+Built and first run 2026-12-12: "As built" below.
 
 ## Context
 
@@ -20,11 +21,15 @@ here is built.
   audio and radio IDs stay on compute the deployment controls, which
   includes the deploying organization's own AWS account.
 - **The Pi has no AWS tools** (no AWS CLI, no boto3), and this project's
-  AWS identity is used from the Mac under MFA (ADR 0007).
+  AWS identity is used from the Mac (ADR 0007). Its profile is a plain
+  access key with no MFA device; the proposal wrongly said MFA (corrected
+  2026-12-12).
 
 ## Decision
 
-1. **Two private buckets in `us-east-1`,** created by Frank in the console:
+1. **Two private buckets in `us-east-1`,** created with the project's
+   identity under `infra/aws/backup-setup-policy.json` (Frank, 2026-12-12;
+   the proposal had Frank create them in the console):
    - **`mcfrs-transcribe-raw-data`:** the archive as it is on the Pi,
      `archive/<talkgroup>/<UTC day>/<stem>.wav` and `.json` (7A2, and 7A3
      and 7A4 since 2026-12-11). Written once, never
@@ -37,8 +42,8 @@ here is built.
    - Both: Block Public Access on (all four settings), default encryption
      (SSE-S3), a bucket policy that refuses requests without TLS, object
      ownership "bucket owner enforced" (no ACLs), tags `Project=mcfrs`.
-   - If a name is taken (bucket names are global), Frank picks a suffix
-     and `infra/aws/backup-policy.json` and the script's settings follow.
+   - The setup policy allows creating and configuring these two buckets
+     and nothing else, with no delete. It can be removed once they exist.
 2. **The project's identity may add and read, never delete or reconfigure**
    (`infra/aws/backup-policy.json`, pasted by Frank as a second policy on
    the same user): list the two buckets, put and get objects. No delete, no
@@ -46,10 +51,12 @@ here is built.
    the backup; removing anything is Frank's, in the console.
 3. **The Pi uploads directly.** The audio does not pass through the Mac.
    - The AWS CLI is installed on the Pi from Debian's package.
-   - Credentials are the temporary ones of Frank's MFA session, passed in
-     the environment for that run and never written to the Pi.
-   - So a backup runs when Frank opens a session, by hand: first in the
-     next AWS session, then at each later one. An automatic daily backup
+   - Credentials are temporary ones, valid one hour, that the Mac asks AWS
+     for from the project's key (`aws sts get-session-token`). They reach
+     the Pi on standard input, live in that run's environment and are never
+     written there. The long-lived key never leaves the Mac.
+   - So a backup runs by hand from the Mac, in a development session:
+     `infra/aws/README.md`, "Backup". An automatic daily backup
      would need a standing upload-only credential on the Pi; that is a
      later decision.
 4. **One command, written test-first,** `infra/pi/backup.sh`: sync the
@@ -71,6 +78,8 @@ here is built.
 
 - **One bucket with two prefixes:** simpler, but raw audio and labels want
   different settings: write-once and cheap storage against versioning.
+- **Frank creates the buckets in the console** (the proposal): no extra
+  policy, but more clicks to get wrong. Frank chose the setup policy.
 - **Stream through the Mac** (`ssh pi tar | aws s3 cp -`): nothing to
   install on the Pi, but the audio passes through the Mac, and a per-file
   comparison afterwards is awkward.
@@ -93,3 +102,20 @@ here is built.
 - **How long the raw audio is kept** after training ends.
 - **The bake-off corpus** (`corpus/` outside `archive` and `label`, with
   the 39 references): whether it joins the backup.
+
+## As built (2026-12-12)
+
+- **Buckets:** `mcfrs-transcribe-raw-data` and `mcfrs-transcribe-labels`,
+  each setting of decision 1 applied and read back.
+- **The Pi:** `awscli` 2.23.6 from Debian's package. No `~/.aws` folder.
+- **`infra/pi/backup.sh`** with `bakeoff/tests/test_backup.py`. Its header
+  states what it copies, what it compares and its exit codes.
+- **First run:** archive 22,598 files, 977,752,250 bytes; label files 940
+  files, 2,265,682 bytes; the script's comparison found no difference. A
+  separate count from the Mac agreed per talkgroup (7A2 19,712, 7A3 640,
+  7A4 2,246 files).
+- **Restore, tried once** (decision 7): one day folder of 7A3 synced back to
+  a temporary folder on the Pi was identical to the original (`diff -r`).
+  It held one call, so bulk restore speed is not measured.
+- **No `merge-batches` folder exists yet** on the Pi; the script copies it
+  when there is one.

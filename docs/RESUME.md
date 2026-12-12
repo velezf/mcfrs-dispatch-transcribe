@@ -48,13 +48,11 @@
   timer's unit, reinstalled on the Pi; the last shift kept ends at 07:00
   Eastern that day.
 
-**Next AWS session (Frank's MFA, `mcfrs-transcribe`), in this order:**
-1. **Back up the archive and the label records to S3** in Frank's account
-   (Frank: "i know those sd cards are flaky"; two buckets). The decision is
-   `docs/adr/0011-s3-backup.md`, PROPOSED, with the policy Frank pastes in
-   `infra/aws/backup-policy.json`. Not built: the two buckets (Frank, in
-   the console, settings in decision 1), the AWS CLI on the Pi, and
-   `infra/pi/backup.sh` with its check, written test-first.
+**Next AWS session (`mcfrs-transcribe`, a plain key: no MFA), in this order:**
+1. **Back up the archive and the label records to S3: built and first run
+   2026-12-12** (`docs/adr/0011-s3-backup.md`, "As built"). Run it again at
+   each session: `infra/aws/README.md`, "Backup". Between runs the newest
+   days are only on the card.
 2. **The labeling update** (`bakeoff/README.md`, "When the archive has
    grown"): the new archive calls of 8 s or longer, the three engines on
    them with `--resume`.
@@ -182,7 +180,7 @@ ADR index:
   county streets, address points and named places, imported in
   `mcfrs-incidents`; every reported address checked in code; candidates
   per call for Claude.
-- `docs/adr/0011-s3-backup.md` (PROPOSED 2026-12-11): the archive and the
+- `docs/adr/0011-s3-backup.md` (ACCEPTED 2026-12-12): the archive and the
   labels copied to two private buckets in Frank's AWS account.
 
 **Corpus unit:** one dispatcher transmission on 7A2, 8 s or longer. Frank,
@@ -308,7 +306,7 @@ step is needed, but matching must handle two dispatches in one transcript
       2026-12-06:** engine runs that keep finished clips (`--resume`), so
       a grown corpus costs only its new calls (`bakeoff/README.md`, "When
       the archive has grown"). Left: running that update, by hand each
-      time, since the GPU leg needs Frank's MFA session; the matcher's
+      time, since the GPU leg needs a session from the Mac; the matcher's
       checks that turn a draft into a silver label.
    6. **Started 2026-12-05:** Frank corrects over several days ("I'll
       correct as I can but i will be slow"), with blind repeats (not
