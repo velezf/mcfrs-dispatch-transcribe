@@ -9,7 +9,8 @@
 #
 #   raw bucket     archive/<talkgroup>/<UTC day>/<stem>.wav and .json
 #   labels bucket  label/labels/, label/manifest.json, label/merge-batches/ (if any),
-#                  label/config/splits.json
+#                  label/config/splits.json, label/runs/ (the engines' transcripts),
+#                  label-short/manifest.json and label-short/runs/ (if any)
 #
 # After copying it lists both buckets and compares every file's size with the Pi's.
 # "backed up" is printed only when that comparison finds no difference.
@@ -35,6 +36,7 @@ done
 
 archive="$corpus/archive"
 label="$corpus/label"
+short="$corpus/label-short"
 if [ ! -d "$archive" ] || [ ! -d "$label/labels" ]; then
   echo "nothing to back up: $archive and $label/labels must both exist" >&2
   exit 2
@@ -68,6 +70,16 @@ fi
 if [ -d "$label/merge-batches" ]; then
   step "the merge batches" s3 sync "$label/merge-batches" "s3://$LABELS_BUCKET/label/merge-batches"
 fi
+# The engines' transcripts can be made again from the audio, but only with a GPU run.
+if [ -d "$label/runs" ]; then
+  step "the engines' transcripts" s3 sync "$label/runs" "s3://$LABELS_BUCKET/label/runs"
+fi
+if [ -f "$short/manifest.json" ]; then
+  step "the short corpus's manifest" s3 cp "$short/manifest.json" "s3://$LABELS_BUCKET/label-short/manifest.json"
+fi
+if [ -d "$short/runs" ]; then
+  step "the short corpus's transcripts" s3 sync "$short/runs" "s3://$LABELS_BUCKET/label-short/runs"
+fi
 if [ -f "$config/splits.json" ]; then
   step "the splits" s3 cp "$config/splits.json" "s3://$LABELS_BUCKET/label/config/splits.json"
 fi
@@ -86,11 +98,17 @@ if ! aws s3 ls "s3://$LABELS_BUCKET/label/" --recursive > "$listing/labels"; the
   echo "could not list s3://$LABELS_BUCKET/label/: nothing is known about the backup." >&2
   exit 3
 fi
+if [ -f "$short/manifest.json" ] || [ -d "$short/runs" ]; then
+  if ! aws s3 ls "s3://$LABELS_BUCKET/label-short/" --recursive >> "$listing/labels"; then
+    echo "could not list s3://$LABELS_BUCKET/label-short/: nothing is known about the backup." >&2
+    exit 3
+  fi
+fi
 
 # The comparison: every file on the Pi must be in the listing with the same size.
-python3 - "$archive" "$label" "$config" "$listing/raw" "$listing/labels" <<'PY'
+python3 - "$archive" "$label" "$config" "$listing/raw" "$listing/labels" "$short" <<'PY'
 import os, sys
-archive, label, config, raw_listing, labels_listing = sys.argv[1:6]
+archive, label, config, raw_listing, labels_listing, short = sys.argv[1:7]
 
 def listed(path):
     """{key: bytes} from `aws s3 ls --recursive` (date, time, size, key)."""
@@ -125,12 +143,16 @@ def compare(name, here, there, group):
 raw_here = tree(archive, "archive")
 labels_here = tree(os.path.join(label, "labels"), "label/labels")
 for path, key in ((os.path.join(label, "manifest.json"), "label/manifest.json"),
+                  (os.path.join(short, "manifest.json"), "label-short/manifest.json"),
                   (os.path.join(config, "splits.json"), "label/config/splits.json")):
     if os.path.isfile(path):
         labels_here[key] = os.path.getsize(path)
 batches = os.path.join(label, "merge-batches")
 if os.path.isdir(batches):
     labels_here.update(tree(batches, "label/merge-batches"))
+for folder, prefix in ((os.path.join(label, "runs"), "label/runs"), (os.path.join(short, "runs"), "label-short/runs")):
+    if os.path.isdir(folder):
+        labels_here.update(tree(folder, prefix))
 
 day = lambda key: "/".join(key.split("/")[1:3])            # <talkgroup>/<UTC day>
 n1, b1, bad1 = compare("archive", raw_here, listed(raw_listing), day)

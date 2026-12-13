@@ -119,3 +119,14 @@ Built and first run 2026-12-12: "As built" below.
   It held one call, so bulk restore speed is not measured.
 - **No `merge-batches` folder exists yet** on the Pi; the script copies it
   when there is one.
+
+## Amended 2026-12-13 (Frank): the engines' transcripts are backed up too
+
+The backup also copies `label/runs/`, and the short corpus's `label-short/manifest.json`
+and `label-short/runs/`, to the labels bucket, and the comparison covers them.
+
+The decision above left them out because they can be made again from the audio. That
+is true, but only with a GPU run: on 2026-12-13 a finished run's transcripts were lost
+when the copy-back waited on a person and the instance reached its time cap, and
+making them again cost a second launch. They are about 140 MB on the Pi. The policy
+needed no change, since it already allows adding any object to the two buckets.

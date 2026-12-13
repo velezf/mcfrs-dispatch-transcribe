@@ -8,6 +8,7 @@ a listing of the buckets matches the Pi file for file in count and bytes.
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -146,6 +147,36 @@ class Backup(unittest.TestCase):
         r = self.run_backup()
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("label/merge-batches/batch1.json", self.remote(LABELS))
+
+    def runs(self):
+        """Engine transcripts for the long corpus and the short one (ADR 0011, 2026-12-13)."""
+        for corpus, engine, clip in (("label", "g6.xlarge.one", "clip1"), ("label", "g6.xlarge.two", "clip1"),
+                                     ("label-short", "g6.xlarge.one", "clip9")):
+            d = self.corpus / corpus / "runs" / engine
+            d.mkdir(parents=True, exist_ok=True)
+            (d / (clip + ".txt")).write_text("engine 7 respond")
+        (self.corpus / "label-short" / "manifest.json").write_text('{"clips": []}')
+
+    def test_the_engine_transcripts_of_both_corpora_go_along(self):
+        self.runs()
+        r = self.run_backup()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        remote = self.remote(LABELS)
+        for key in ("label/runs/g6.xlarge.one/clip1.txt", "label/runs/g6.xlarge.two/clip1.txt",
+                    "label-short/runs/g6.xlarge.one/clip9.txt", "label-short/manifest.json"):
+            self.assertIn(key, remote)
+        self.assertIn("backed up", r.stdout)
+        self.assertIn("8 files", r.stdout.split("label files")[1])      # 4 as before, 3 transcripts, 1 manifest
+
+    def test_an_engine_transcript_missing_from_the_bucket_fails_and_names_its_folder(self):
+        self.runs()
+        for key in ("label/runs/g6.xlarge.two/clip1.txt", "label-short/runs/g6.xlarge.one/clip9.txt"):
+            shutil.rmtree(self.state / "buckets", ignore_errors=True)      # each case starts with empty buckets
+            self.world({"lose": [LABELS + "/" + key]})
+            r = self.run_backup()
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn(key.rsplit("/", 1)[0], r.stdout + r.stderr)
+            self.assertNotIn("backed up", r.stdout)
 
     def test_it_never_deletes_or_reconfigures(self):
         self.run_backup()
