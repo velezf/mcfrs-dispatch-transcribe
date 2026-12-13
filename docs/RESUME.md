@@ -15,7 +15,17 @@
   set at launch is still the guarantee.
 - **The backup includes the engines' transcripts** (ADR 0011, amended), run
   and matching the Pi on 2026-12-13.
-- **Held-out days:** test 2026-12-11, dev 2026-12-04.
+- **Held-out days:** test 2026-12-06 and 2026-12-11, dev 2026-12-04 and
+  2026-12-09 (Frank, 2026-12-13). One held-out day could not tell two runs
+  apart: on the 40 usable gold calls of 2026-12-04 a difference under about
+  0.9 points of word errors is noise, and the same merge scored 4.8 % on that
+  day and 9.3 % on 2026-12-11. More days matter more than more calls on a
+  day: 20 to 30 corrected calls each, both bands. The two new days were
+  picked for the weekday (a Sunday, a Wednesday) before any of their calls
+  was corrected, and no check or prompt was tuned on them.
+  **Roles fixed in advance for the days still to come:** 2026-12-14 train,
+  2026-12-15 dev, 2026-12-16 test, 2026-12-17 train, 2026-12-18 dev. Each
+  joins `config/splits.json` when its calls are in `corpus/label`.
 
 **2026-12-11:**
 - **The apparatus roster is in the merge prompt** (ADR 0009, "As built").
