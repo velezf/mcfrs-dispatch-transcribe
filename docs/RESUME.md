@@ -321,10 +321,13 @@ step is needed, but matching must handle two dispatches in one transcript
         start. Test 200 or more (ADR 0009 decision 2); dev about 100
         (Claude's estimate). Calls with `[?]`, no speech or unsure do not
         count, so about 250 corrections bank 200.
-      - **Held-out days** (Frank agreed 2026-12-06), in `config/splits.json`:
-        test is shift day 2026-12-03, about 150 calls now, plus about 100
-        from one day of the following week on another weekday, to be
-        added; dev is 2026-12-04. Every other day trains. Not frozen yet.
+      - **Held-out days**, in `config/splits.json`: test is shift day
+        2026-12-11 (Frank, 2026-12-13: its gold is the most carefully
+        corrected, 48 calls so far, 41 usable); it needs more gold
+        or a second day to reach 200. Dev stays shift day 2026-12-04 (49
+        gold calls) until a better-corrected day replaces it. Shift day
+        2026-12-03, the test day agreed 2026-12-06, trains again with its
+        50 gold calls. Every other day trains. Not frozen yet.
       - The page serves those days first and counts gold on each.
    7. Training runs, each scored against the 99 % bar and reported per
       shift.
