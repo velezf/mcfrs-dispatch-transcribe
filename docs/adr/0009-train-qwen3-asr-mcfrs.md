@@ -306,7 +306,23 @@ which favours them, and the calls include the test day):
   but passes fewer calls than the time check for the same error rate; worth
   adding as a second gate once there is more gold to set the threshold).
 - **Yield:** 783 of the corpus's 2,848 unchecked merged drafts pass.
-- **Marking them** is `--write`, a separate step and Frank's decision.
+- **Marked 2026-12-13** (Frank): 807 drafts, with `--write`.
+
+**The table above flatters the checks; a fresh merge is the fairer figure.**
+The same 124 calls were merged again that day with the same prompt, so the
+drafts were not the ones the gold was corrected from. Of those, 39 pass the
+checks, at 4.5 % word errors; all 124 are at 7.5 %, as before. So a silver
+that passes is nearer 4 to 5 % than 2.6 %: better than unfiltered, not near
+gold. Whether such silvers help or hurt is a question for training, with and
+without them, on the dev day.
+
+**A prompt variant was tried and dropped** (same day, same calls): a rule to
+take the reading two or more engines share, with the engines unnamed and in
+shuffled order. 8.2 % word errors against 7.5 % for the current prompt; per
+call 20 better, 28 worse, 76 the same. **Two fresh merges agreeing** is a weak
+further signal: among drafts passing the checks, 3.7 % where a second merge
+agrees (17 calls) and 5.2 % where it differs (22). Not worth a second request
+per call on that evidence.
 
 ## Alternatives considered
 
