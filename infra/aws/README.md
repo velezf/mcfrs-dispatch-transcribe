@@ -11,6 +11,7 @@ The protocol, the identity and the machines are `docs/adr/0007-aws-bakeoff-proto
 | `status.sh` | Lists what is alive and changes nothing. |
 | `versions.env` | Every pinned commit and model revision; both setup scripts read it. |
 | `setup-gpu.sh`, `setup-arm.sh` | Set up a GPU machine (the DLAMI) or the Graviton machine (Ubuntu arm64): runtimes, models and versions, in `~/asr`. |
+| `run-job.sh` | Steps 2 to 5 of the run checklist as one command: setup, audio over, engines, transcripts back to the Pi, then counts and checksums compared on both sides. |
 | `engines-gpu.json`, `engines-arm.json` | Each machine's engine list for `python3 -m bakeoff.machine_run`. |
 | `hf_fetch.py` | Downloads model files at a pinned revision (stdlib only). |
 
@@ -54,6 +55,12 @@ bk() { ssh -i ~/.ssh/mcfrs-bakeoff -o StrictHostKeyChecking=accept-new \
    - `python3 -m bakeoff.aws address <id>` until it gives an address, then
      `IP=<ip>`.
    - The instance terminates itself at its time cap.
+   - **Start `run-job.sh` in the background as soon as the instance answers SSH**
+     (its header has the options). It does steps 2 to 5 without waiting on anyone
+     and prints `JOB OK` only when the Pi holds the same run folders as the
+     instance. On 2026-12-13 a finished run lost its transcripts because the
+     copy-back waited on a person and the time cap came first. The steps below
+     are what it does, and what to do by hand when it stops.
 2. **Setup, on the instance:**
    - Run `git clone https://github.com/velezf/mcfrs-dispatch-transcribe`,
      then `cd mcfrs-dispatch-transcribe` and `git checkout <commit>`.

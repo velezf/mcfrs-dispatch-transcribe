@@ -57,7 +57,7 @@ V="$ASR/versions"
 echo "repo $(git -C "$REPO" rev-parse HEAD)" | tee "$V/repo.txt"
 cp "$HERE/versions.env" "$V/versions.env"
 curl -s -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" http://169.254.169.254/latest/api/token \
-  | { read -r tok; for k in instance-type instance-id placement/availability-zone ami-id; do
+  | { read -r tok || true; for k in instance-type instance-id placement/availability-zone ami-id; do
         printf '%s %s\n' "$k" "$(curl -s -H "X-aws-ec2-metadata-token: $tok" "http://169.254.169.254/latest/meta-data/$k")"; done; } \
   | tee "$V/instance.txt"
 step "done"
