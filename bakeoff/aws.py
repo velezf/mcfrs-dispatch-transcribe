@@ -14,6 +14,14 @@ and to ADR 0007's machine table.
     python3 -m bakeoff.aws terminate i-...
     python3 -m bakeoff.aws sweep              # exit 1 if anything tagged Project=mcfrs is left
     python3 -m bakeoff.aws ssh-ip             # point the SSH rule at this network's address
+
+ADR 0012: a GPU machine that has finished its setup can be kept as an image, so later
+launches skip the setup. Images cost storage until deleted; `images` lists them.
+
+    python3 -m bakeoff.aws image-create i-... --name mcfrs-gpu-2026-12-13
+    python3 -m bakeoff.aws images
+    python3 -m bakeoff.aws launch g6.xlarge --run mcfrs-asr-label-3 --own-image
+    python3 -m bakeoff.aws image-delete ami-...
 """
 import argparse
 import ipaddress
@@ -37,6 +45,7 @@ IMAGES = {
 ALIVE = "pending,running,stopping,stopped,shutting-down"
 _RUN = re.compile(r"(dispatch|fireground)-\d{4}-\d{2}")
 _LABEL_RUN = re.compile(r"mcfrs-asr-label-\d+")     # ADR 0009 decision 6
+_IMAGE_NAME = re.compile(r"mcfrs-gpu-[a-z0-9.-]{1,60}")
 
 
 @dataclass(frozen=True)
@@ -104,15 +113,16 @@ def user_data(cap_h):
             "shutdown -h +%d\n" % (cap_h * 60))
 
 
-def run_instances_args(machine_type, run, sg_id, dry_run=False):
-    """The `aws ec2 run-instances` arguments for one machine of the table; ValueError otherwise."""
+def run_instances_args(machine_type, run, sg_id, dry_run=False, image_id=None):
+    """The `aws ec2 run-instances` arguments for one machine of the table; ValueError otherwise.
+    `image_id` is one of the project's own images (ADR 0012); without it, the public image."""
     if machine_type not in MACHINES:
         raise ValueError("%r is not a bake-off machine (allowed: %s)" % (machine_type, ", ".join(MACHINES)))
     m = MACHINES[machine_type]
     t = tags(machine_type, run)
     args = ["ec2", "run-instances"] + _common() + [
         "--instance-type", machine_type,
-        "--image-id", "resolve:ssm:" + IMAGES[m.image],
+        "--image-id", image_id or "resolve:ssm:" + IMAGES[m.image],
         "--key-name", KEY_NAME,
         "--security-group-ids", sg_id,
         "--count", "1",
@@ -156,17 +166,65 @@ def _security_group(runner):
     return groups[0]
 
 
-def launch(machine_type, run, dry_run=False, runner=aws_cli):
+def images(runner=aws_cli):
+    """This account's images tagged Project=mcfrs, newest first (ADR 0012). They cost storage
+    until deleted, on purpose, so they are listed apart from what `sweep` calls alive."""
+    reply = _json(runner, ["ec2", "describe-images", "--owners", "self", "--filters", PROJECT_FILTER])
+    found = [{"id": i["ImageId"], "name": i.get("Name"), "state": i.get("State"), "created": i.get("CreationDate"),
+              "snapshots": [b["Ebs"]["SnapshotId"] for b in i.get("BlockDeviceMappings", [])
+                            if b.get("Ebs", {}).get("SnapshotId")]} for i in reply.get("Images", [])]
+    return sorted(found, key=lambda i: i["created"] or "", reverse=True)
+
+
+def create_image(instance_id, name, runner=aws_cli):
+    """Start an image of a set-up project instance and return {"image_id", "name"} (ADR 0012).
+
+    Without a reboot: a reboot would drop the shutdown timer set at first boot. Stop the
+    engine servers and `sync` on the instance first. The image is ready when `images`
+    shows it as available."""
+    if not (isinstance(name, str) and _IMAGE_NAME.fullmatch(name)):
+        raise ValueError("an image name looks like mcfrs-gpu-2026-12-13, got %r" % (name,))
+    if _tag(_describe(instance_id, runner), "Project") != "mcfrs":
+        raise AwsError("%s is not tagged Project=mcfrs; only the project's instances are imaged" % instance_id)
+    t = [{"Key": "Project", "Value": "mcfrs"}, {"Key": "Workload", "Value": "image"},
+         {"Key": "ManagedBy", "Value": "claude-code"}, {"Key": "Name", "Value": name}]
+    reply = _json(runner, ["ec2", "create-image", "--instance-id", instance_id, "--name", name, "--no-reboot",
+                           "--tag-specifications",
+                           json.dumps([{"ResourceType": r, "Tags": t} for r in ("image", "snapshot")])])
+    return {"image_id": reply["ImageId"], "name": name}
+
+
+def delete_image(image_id, runner=aws_cli):
+    """Deregister one of the project's images, delete its snapshots, and return the images left."""
+    mine = {i["id"]: i for i in images(runner)}
+    if image_id not in mine:
+        raise AwsError("%s is not an image of this account tagged Project=mcfrs" % image_id)
+    _call(runner, ["ec2", "deregister-image", "--image-id", image_id])
+    for snap in mine[image_id]["snapshots"]:
+        _call(runner, ["ec2", "delete-snapshot", "--snapshot-id", snap])
+    return images(runner)
+
+
+def launch(machine_type, run, dry_run=False, own_image=False, runner=aws_cli):
     """Launch one bake-off machine and return its record (ADR 0007, run protocol step 1).
 
     Refuses while an instance of the same type is alive: one of each type at a time (ADR 0008).
+    `own_image` launches a GPU machine from the project's newest available image (ADR 0012).
     """
+    image_id = None
+    if own_image:
+        if MACHINES.get(machine_type) is None or MACHINES[machine_type].image != "gpu":
+            raise AwsError("the project's image is for the GPU machines, not %s" % machine_type)
+        ready = [i for i in images(runner) if i["state"] == "available"]
+        if not ready:
+            raise AwsError("no image tagged Project=mcfrs is available; make one with image-create (ADR 0012)")
+        image_id = ready[0]["id"]
     alive = [i for i in sweep(runner)["instances"] if i["type"] == machine_type]
     if alive:
         raise AwsError("one instance of each type at a time (ADR 0008): still alive: %s"
                        % ", ".join("%s (%s, %s)" % (i["id"], i["type"], i["state"]) for i in alive))
     sg = _security_group(runner)["GroupId"]
-    args = run_instances_args(machine_type, run, sg, dry_run=dry_run)
+    args = run_instances_args(machine_type, run, sg, dry_run=dry_run, image_id=image_id)
     rc, out, err = runner(args)
     if dry_run:
         if "DryRunOperation" in err:
@@ -232,6 +290,12 @@ def main(argv=None):
     lp.add_argument("machine_type", choices=sorted(MACHINES))
     lp.add_argument("--run", required=True)
     lp.add_argument("--dry-run", action="store_true")
+    lp.add_argument("--own-image", action="store_true", help="the project's newest image (ADR 0012)")
+    ic = sub.add_parser("image-create")
+    ic.add_argument("instance_id")
+    ic.add_argument("--name", required=True)
+    sub.add_parser("image-delete").add_argument("image_id")
+    sub.add_parser("images")
     for name in ("address", "terminate"):
         sub.add_parser(name).add_argument("instance_id")
     sub.add_parser("sweep")
@@ -239,7 +303,11 @@ def main(argv=None):
     args = p.parse_args(argv)
     try:
         if args.cmd == "launch":
-            result = launch(args.machine_type, args.run, dry_run=args.dry_run)
+            result = launch(args.machine_type, args.run, dry_run=args.dry_run, own_image=args.own_image)
+        elif args.cmd == "image-create":
+            result = create_image(args.instance_id, args.name)
+        elif args.cmd in ("images", "image-delete"):
+            result = {"images": delete_image(args.image_id) if args.cmd == "image-delete" else images()}
         elif args.cmd == "address":
             result = {"public_ip": address(args.instance_id)}
         elif args.cmd == "terminate":

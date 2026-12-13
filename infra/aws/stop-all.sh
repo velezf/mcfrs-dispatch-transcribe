@@ -13,6 +13,8 @@
 # Exit: 0 nothing tagged Project=mcfrs is left; 1 something is, or the answer was not
 # yes; 2 bad arguments; 3 AWS could not be asked (credentials refused, no network), so
 # nothing is known. Any other refused AWS call stops the script with its error.
+# Images the project keeps (ADR 0012) are listed every time and are never terminated or
+# deleted here; `python3 -m bakeoff.aws image-delete` removes one.
 set -euo pipefail
 
 REGION=us-east-1
@@ -22,7 +24,7 @@ PROFILE=""
 YES=no
 STATUS_ONLY=no
 
-usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -50,6 +52,18 @@ volumes() {
   awsq ec2 describe-volumes --filters "$FILTER" --query 'Volumes[].[VolumeId,State,Size]'
 }
 
+images() {
+  awsq ec2 describe-images --owners self --filters "$FILTER" --query 'Images[].[ImageId,Name,State,CreationDate]'
+}
+
+kept() {  # images cost storage every month and are kept on purpose (ADR 0012): always shown, never "alive"
+  local m
+  m=$(images) || unknown "list images"
+  if [ -z "$m" ]; then echo "No image is kept."; return 0; fi
+  echo "Images kept on purpose, billed for storage until deleted (id, name, state, created):"
+  echo "$m" | sed 's/^/  /'
+}
+
 unknown() {  # an answer AWS did not give is never "nothing is alive"
   echo "could not ask AWS ($1): nothing is known about what is alive." >&2
   echo "Check the credentials (--profile NAME; an MFA profile needs a fresh session)." >&2
@@ -71,6 +85,7 @@ show() {  # print what is alive; return 0 only when nothing is
 
 arn=$(awsq sts get-caller-identity --query Arn) || unknown "who am I"
 echo "Acting as: $arn"
+kept
 if show; then exit 0; fi
 if [ "$STATUS_ONLY" = yes ]; then exit 1; fi
 

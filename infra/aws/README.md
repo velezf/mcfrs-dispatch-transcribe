@@ -85,6 +85,26 @@ Then, on the Pi:
   with the matching settings in the environment (`config/match.env.example`);
 - write the report with `python3 -m bakeoff report --corpus corpus`.
 
+## A set-up GPU machine kept as an image (ADR 0012)
+
+Needs `image-policy.json` attached to `mcfrs-transcribe-cli` as a second inline
+policy (Frank does this).
+
+- **Make one**, on a `g6.xlarge` whose setup has printed `done` and which has
+  no audio on it yet:
+  - on the instance: stop any engine server, then `sync`;
+  - `python3 -m bakeoff.aws image-create <id> --name mcfrs-gpu-<date>`;
+  - `python3 -m bakeoff.aws images` until its state is `available` (the
+    instance can go on with its run meanwhile).
+- **Use it:** `python3 -m bakeoff.aws launch g6.xlarge --run <run> --own-image`.
+  Step 2 of the run checklist is then `git fetch`, `git checkout <commit>` and
+  `setup-gpu.sh` in the checkout already on the machine; finished steps are
+  skipped.
+- **See it:** `infra/aws/status.sh` lists it on every run. It is billed for
+  storage until deleted.
+- **Delete it:** `python3 -m bakeoff.aws image-delete <ami>`, after a launch
+  from its replacement has passed the GPU check.
+
 ## Backup (ADR 0011)
 
 The Pi uploads; the Mac only hands it a one-hour credential on standard input. Nothing
