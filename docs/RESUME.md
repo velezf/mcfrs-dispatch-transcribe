@@ -1,5 +1,22 @@
 # RESUME — mcfrs-dispatch-transcribe
 
+**2026-12-13:**
+- **Labeling update 3 done** (ADR 0009, "As built"): `corpus/label` 3,514
+  calls, `corpus/label-short` 3,154, three engines' transcripts each. The
+  merge of update 2 is finished; the calls new in update 3 are merged in
+  part, so the correction page shows some without a guess.
+- **A set-up GPU image is kept** (ADR 0012, ACCEPTED, "As built"):
+  `launch --own-image`. It cost less time than hoped that day (about 15
+  minutes net) and about $5 a month; open there: a slimmer image and warming
+  the volume.
+- **Every GPU run goes through `infra/aws/run-job.sh --terminate <id>`,**
+  started as soon as the instance answers SSH: transcripts come home and are
+  verified without waiting on anyone, then the instance ends. The time cap
+  set at launch is still the guarantee.
+- **The backup includes the engines' transcripts** (ADR 0011, amended), run
+  and matching the Pi on 2026-12-13.
+- **Held-out days:** test 2026-12-11, dev 2026-12-04.
+
 **2026-12-11:**
 - **The apparatus roster is in the merge prompt** (ADR 0009, "As built").
   Calls merged from now on get it; no re-merge. Not measured yet.
@@ -60,13 +77,9 @@
    2026-12-12** (`docs/adr/0011-s3-backup.md`, "As built"). Run it again at
    each session: `infra/aws/README.md`, "Backup". Between runs the newest
    days are only on the card.
-2. **The labeling update: engines done 2026-12-12** (above). Left: the
-   merge, which is item 3.
-3. **A batch of 100 merges first** (`--batch submit --limit 100`, collect):
-   if at least 90 read the prompt from cache, the rest go as one batch;
-   if not, stop and choose between live calls and a one-hour cache. A cache
-   miss costs about 12 times a hit for the prompt, so a poor hit rate can
-   make a batch dearer than live calls.
+2. **Labeling update 3: done 2026-12-13** (above). Left: a merge batch for
+   the new calls that have no guess. The cache test passed on 2026-12-12
+   (99 of 100), so it can go as one batch.
 
 ## Status (2026-12-06)
 

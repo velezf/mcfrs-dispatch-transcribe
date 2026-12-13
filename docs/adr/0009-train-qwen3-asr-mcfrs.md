@@ -262,6 +262,20 @@ The decisions above stand except where this section says otherwise.
   re-merged (Frank, 2026-12-08). Its effect is not measured; the check on
   the 39 references is still owed.
 
+### Labeling update 3 (2026-12-13)
+
+`mcfrs-asr-label-3` and `-4` on `g6.xlarge` (the second because the first's
+transcripts were lost; ADR 0012, "As built"). `corpus/label` has 3,514 calls of
+8 s or longer and `corpus/label-short` 3,154 transmissions of 2 to 8 s, through
+2026-12-13 09:24 Eastern, each with the three engines' transcripts. The run
+folders on the Pi matched the instance by count and checksum before it was
+terminated. All 3,012 calls of update 2 have merged guesses (the batch of 100
+read the prompt from cache 99 times, so the rest went as one batch); the calls
+added in update 3 are merged in part.
+
+**Held-out days changed** (Frank, 2026-12-13): test is 2026-12-11, dev stays
+2026-12-04, and 2026-12-03 trains again (`config/splits.json`).
+
 ## Alternatives considered
 
 - **More off-the-shelf testing:** ended. The best is 62 % of units, far

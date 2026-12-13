@@ -128,5 +128,9 @@ and `label-short/runs/`, to the labels bucket, and the comparison covers them.
 The decision above left them out because they can be made again from the audio. That
 is true, but only with a GPU run: on 2026-12-13 a finished run's transcripts were lost
 when the copy-back waited on a person and the instance reached its time cap, and
-making them again cost a second launch. They are about 140 MB on the Pi. The policy
+making them again cost a second launch. They are about 9 MB in some 60,000 small
+files. The policy
 needed no change, since it already allows adding any object to the two buckets.
+
+First run with them, 2026-12-13: `backed up: archive 26296 files, 1153357253 bytes;
+label files 63035 files, 15429071 bytes. Both buckets match the Pi.`

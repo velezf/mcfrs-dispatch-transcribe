@@ -68,3 +68,41 @@ the GPU machines; everything else in ADR 0007 and ADR 0008 stands.
 - **A stopped instance kept between runs:** its 125 GB volume costs about $10
   a month, and it is exactly the forgotten instance the account rule forbids.
 - **A longer time cap:** costs nothing extra, and saves no time.
+
+## As built (2026-12-13)
+
+- **The image:** `ami-0cab51866e03a5881`, `mcfrs-gpu-2026-12-13`, made from a
+  `g6.xlarge` set up at `17b394c`. Checked first: both Python environments saw
+  the GPU and ran cuDNN, whisper `large-v3-turbo` transcribed its bundled
+  sample on the GPU, and no corpus folder or call audio was on the machine.
+  The snapshot started before any audio was copied.
+- **Real size:** the snapshot holds 102 GB of the 125 GB volume, not the 50 to
+  70 GB estimated. At $0.05 per GB-month that is about $5 a month (the rate
+  was not rechecked). About 6 GB is two models no run uses; the rest of the
+  excess is the base image's own software.
+- **Real saving,** one launch each way on the same day:
+
+  | | bare machine | from the image |
+  |---|---|---|
+  | launch to SSH | about 2 min | about 2 min |
+  | `setup-gpu.sh` | 41 min (36 building whisper.cpp) | 8 min |
+
+  Of the 8 minutes, 6.5 were the GPU check: a volume restored from a snapshot
+  reads slowly the first time, so loading PyTorch took minutes. The first
+  engine of the run was slower for the same reason: the three engines took 37
+  minutes over the long corpus from the image and 20 on the bare machine.
+  **The net saving that day was about 15 minutes, not 33.**
+- On money alone the image does not pay for itself at this project's launch
+  rate. It stays for the time, and because the saving grows if a run is short.
+  Open: a slimmer image, and warming the volume (reading the model files once)
+  as a setup step.
+- **A time cap for one launch:** `launch --cap-min N`, 10 to 360 minutes, in
+  the launch record.
+- **The first run after the image lost its transcripts:** the engines finished
+  and the copy-back waited on a person; the instance reached its cap first. A
+  second launch, from the image, made them again. Since then
+  `infra/aws/run-job.sh` does setup, audio, engines and copy-back as one
+  command, compares both sides, and with `--terminate` ends the instance once
+  they match (`infra/aws/README.md`, run checklist).
+- **Both setup scripts exited non-zero before their "done" step** on every
+  run: the metadata token has no trailing newline. Fixed in `3147516`.
