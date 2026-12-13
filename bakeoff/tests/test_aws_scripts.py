@@ -41,6 +41,10 @@ elif cmd.startswith("ec2 describe-instances"):
 elif cmd.startswith("ec2 describe-volumes"):
     for v in load("volumes.json"):
         print("\t".join([v["id"], v["state"], str(v["size"])]))
+elif cmd.startswith("ec2 describe-images"):
+    if os.path.exists(os.path.join(state, "images.json")):
+        for i in load("images.json"):
+            print("\t".join([i["id"], i["name"], i["state"], i["created"]]))
 elif cmd.startswith("ec2 terminate-instances"):
     ids = args[args.index("--instance-ids") + 1:]
     ids = [a for a in ids if a.startswith("i-")]
@@ -113,6 +117,27 @@ class TestStatus(ScriptCase):
         self.assertIn("i-0aaa", out)
         self.assertIn("vol-1", out)
         self.assertEqual(self.calls("ec2 terminate-instances") + self.calls("ec2 delete-volume"), [])
+
+    def test_an_image_kept_on_purpose_is_listed_but_is_not_alive(self):
+        # ADR 0012: an image costs storage every month, so the check always shows it.
+        (self.state / "images.json").write_text(json.dumps([
+            {"id": "ami-0abc", "name": "mcfrs-gpu-2026-12-13", "state": "available", "created": "2026-12-13T15:00:00.000Z"}]))
+        code, out = self.run_script(STATUS)
+        self.assertEqual(code, 0, out)
+        self.assertIn("Nothing tagged Project=mcfrs is alive", out)
+        self.assertIn("ami-0abc", out)
+        self.assertIn("kept on purpose", out)
+        [call] = self.calls("ec2 describe-images")
+        self.assertEqual(call[call.index("--owners") + 1], "self")
+
+    def test_no_image_is_said_plainly(self):
+        code, out = self.run_script(STATUS)
+        self.assertEqual(code, 0, out)
+        self.assertIn("No image is kept", out)
+
+    def test_images_that_cannot_be_listed_exit_3(self):
+        code, out = self.run_script(STATUS, FAKE_FAIL="ec2 describe-images")
+        self.assertEqual(code, 3, out)
 
     def test_every_call_names_the_region_and_describes_filter_on_the_project_tag(self):
         self.run_script(STATUS)

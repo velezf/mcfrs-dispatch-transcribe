@@ -265,5 +265,117 @@ class TestSshAddress(unittest.TestCase):
             self.assertEqual(fake.calls, [])
 
 
+def image(ami="ami-1", created="2026-12-13T15:00:00.000Z", state="available", snaps=("snap-1",)):
+    return {"ImageId": ami, "Name": "mcfrs-gpu-" + ami, "State": state, "CreationDate": created,
+            "BlockDeviceMappings": [{"DeviceName": "/dev/sda1", "Ebs": {"SnapshotId": s}} for s in snaps]
+            + [{"DeviceName": "/dev/sdb", "VirtualName": "ephemeral0"}],
+            "Tags": [{"Key": "Project", "Value": "mcfrs"}]}
+
+
+def describe_images(*images):
+    return (0, json.dumps({"Images": list(images)}), "")
+
+
+class TestOwnImage(unittest.TestCase):
+    """ADR 0012: a set-up GPU machine is kept as an image, so a launch skips the setup."""
+
+    def test_lists_only_this_accounts_images_tagged_for_the_project_newest_first(self):
+        fake = FakeAws({"ec2 describe-images": describe_images(image("ami-old", "2026-12-01T00:00:00.000Z"),
+                                                               image("ami-new", "2026-12-13T00:00:00.000Z"))})
+        found = aws.images(fake)
+        self.assertEqual([i["id"] for i in found], ["ami-new", "ami-old"])
+        self.assertEqual(found[0]["snapshots"], ["snap-1"])
+        [call] = fake.called("ec2 describe-images")
+        self.assertEqual(arg(call, "--owners"), "self")
+        self.assertIn("Name=tag:Project,Values=mcfrs", call)
+
+    def test_creates_an_image_of_a_project_instance_tagged_and_without_a_reboot(self):
+        fake = FakeAws({"ec2 describe-instances": describe_instances(instance("i-1")),
+                        "ec2 create-image": (0, json.dumps({"ImageId": "ami-9"}), "")})
+        self.assertEqual(aws.create_image("i-1", "mcfrs-gpu-2026-12-13", runner=fake),
+                         {"image_id": "ami-9", "name": "mcfrs-gpu-2026-12-13"})
+        [call] = fake.called("ec2 create-image")
+        self.assertEqual(arg(call, "--instance-id"), "i-1")
+        # A reboot would drop the shutdown timer set at first boot (ADR 0007).
+        self.assertIn("--no-reboot", call)
+        specs = {s["ResourceType"]: tags_of(s) for s in json.loads(arg(call, "--tag-specifications"))}
+        self.assertEqual(set(specs), {"image", "snapshot"})
+        for t in specs.values():
+            self.assertEqual((t["Project"], t["Workload"], t["ManagedBy"]), ("mcfrs", "image", "claude-code"))
+
+    def test_refuses_to_image_an_instance_that_is_not_the_projects_or_a_bad_name(self):
+        fake = FakeAws({"ec2 describe-instances": describe_instances(instance("i-x", project=None))})
+        with self.assertRaises(aws.AwsError):
+            aws.create_image("i-x", "mcfrs-gpu-2026-12-13", runner=fake)
+        with self.assertRaises(ValueError):
+            aws.create_image("i-1", "my image; rm", runner=FakeAws({}))
+        self.assertEqual(fake.called("ec2 create-image"), [])
+
+    def test_deletes_an_image_and_its_snapshots_and_lists_what_is_left(self):
+        left = [image("ami-1", snaps=("snap-1", "snap-2")), image("ami-2")]
+
+        def listing(args):
+            return describe_images(*left)
+
+        def deregister(args):
+            left[:] = [i for i in left if i["ImageId"] != arg(args, "--image-id")]
+            return (0, "{}", "")
+        fake = FakeAws({"ec2 describe-images": listing, "ec2 deregister-image": deregister,
+                        "ec2 delete-snapshot": (0, "{}", "")})
+        self.assertEqual([i["id"] for i in aws.delete_image("ami-1", runner=fake)], ["ami-2"])
+        self.assertEqual([arg(c, "--snapshot-id") for c in fake.called("ec2 delete-snapshot")], ["snap-1", "snap-2"])
+
+    def test_refuses_to_delete_an_image_that_is_not_the_projects(self):
+        fake = FakeAws({"ec2 describe-images": describe_images(image("ami-2"))})
+        with self.assertRaises(aws.AwsError):
+            aws.delete_image("ami-amazon", runner=fake)
+        self.assertEqual(fake.called("ec2 deregister-image"), [])
+
+    def test_a_launch_from_the_own_image_uses_the_newest_available_one(self):
+        fake = FakeAws(dict(CLEAN, **{
+            "ec2 describe-images": describe_images(image("ami-old", "2026-12-01T00:00:00.000Z"),
+                                                   image("ami-pending", "2026-12-14T00:00:00.000Z", state="pending"),
+                                                   image("ami-new", "2026-12-13T00:00:00.000Z")),
+            "ec2 run-instances": TestLaunch.launched(None, None)}))
+        aws.launch("g6.xlarge", RUN, own_image=True, runner=fake)
+        [call] = fake.called("ec2 run-instances")
+        self.assertEqual(arg(call, "--image-id"), "ami-new")
+        self.assertIn("shutdown -h +180", arg(call, "--user-data"))         # still ends itself
+
+    def test_a_launch_from_the_own_image_is_refused_when_there_is_none_or_the_machine_is_not_a_gpu(self):
+        fake = FakeAws(dict(CLEAN, **{"ec2 describe-images": describe_images()}))
+        with self.assertRaises(aws.AwsError):
+            aws.launch("g6.xlarge", RUN, own_image=True, runner=fake)
+        with self.assertRaises(aws.AwsError):
+            aws.launch("c8g.4xlarge", RUN, own_image=True, runner=fake)
+        self.assertEqual(fake.called("ec2 run-instances"), [])
+
+    def test_a_plain_launch_still_uses_the_public_image(self):
+        self.assertTrue(arg(aws.run_instances_args("g6.xlarge", RUN, SG), "--image-id").startswith("resolve:ssm:"))
+
+
+class TestImagePolicy(unittest.TestCase):
+    """infra/aws/image-policy.json grants only what the image commands call, on tagged resources."""
+
+    def setUp(self):
+        self.statements = json.loads((REPO / "infra/aws/image-policy.json").read_text())["Statement"]
+
+    def actions(self):
+        return sorted({a for s in self.statements for a in ([s["Action"]] if isinstance(s["Action"], str) else s["Action"])})
+
+    def test_grants_exactly_the_actions_the_image_commands_need(self):
+        self.assertEqual(self.actions(), ["ec2:CreateImage", "ec2:CreateTags", "ec2:DeleteSnapshot",
+                                          "ec2:DeregisterImage", "ec2:RunInstances"])
+
+    def test_every_statement_is_allow_in_us_east_1_and_names_the_project_tag_or_tags_only_at_creation(self):
+        for s in self.statements:
+            with self.subTest(sid=s["Sid"]):
+                self.assertEqual(s["Effect"], "Allow")
+                for r in ([s["Resource"]] if isinstance(s["Resource"], str) else s["Resource"]):
+                    self.assertTrue(r.startswith("arn:aws:ec2:us-east-1:"), r)
+                cond = json.dumps(s.get("Condition", {}))
+                self.assertTrue('Tag/Project": "mcfrs"' in cond or '"ec2:CreateAction": "CreateImage"' in cond, cond)
+
+
 if __name__ == "__main__":
     unittest.main()
