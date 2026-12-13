@@ -177,7 +177,7 @@ class TestLaunch(unittest.TestCase):
         [call] = fake.called("ec2 run-instances")
         self.assertEqual(arg(call, "--security-group-ids"), SG)
         self.assertEqual(record, {"instance_id": "i-0new", "instance_type": "g6.xlarge", "run": RUN,
-                                  "zone": "us-east-1d", "image_id": "ami-1", "cap_h": 3,
+                                  "zone": "us-east-1d", "image_id": "ami-1", "cap_h": 3, "cap_min": 180,
                                   "launch_time": "2026-12-04T10:00:00+00:00"})
         [sg_call] = fake.called("ec2 describe-security-groups")
         self.assertIn("Name=group-name,Values=mcfrs-bakeoff-ssh", sg_call)
@@ -219,6 +219,30 @@ class TestLaunch(unittest.TestCase):
         with self.assertRaises(aws.AwsError) as cm:
             aws.launch("g6.xlarge", RUN, dry_run=True, runner=fake)
         self.assertIn("UnauthorizedOperation", str(cm.exception))
+
+
+class TestCapForOneLaunch(unittest.TestCase):
+    """Frank, 2026-12-13: one launch may be given its own time cap, in minutes."""
+
+    def test_the_given_cap_sets_the_shutdown_timer_and_is_in_the_record(self):
+        fake = FakeAws(dict(CLEAN, **{"ec2 run-instances": TestLaunch.launched(None, None)}))
+        record = aws.launch("g6.xlarge", RUN, cap_min=210, runner=fake)
+        [call] = fake.called("ec2 run-instances")
+        self.assertIn("shutdown -h +210\n", arg(call, "--user-data"))
+        self.assertEqual(record["cap_min"], 210)
+
+    def test_without_one_the_table_cap_applies(self):
+        fake = FakeAws(dict(CLEAN, **{"ec2 run-instances": TestLaunch.launched(None, None)}))
+        record = aws.launch("g6.xlarge", RUN, runner=fake)
+        self.assertIn("shutdown -h +180\n", arg(fake.called("ec2 run-instances")[0], "--user-data"))
+        self.assertEqual(record["cap_min"], 180)
+
+    def test_a_cap_that_is_not_10_minutes_to_6_hours_is_refused_before_any_call(self):
+        for bad in (0, 5, 361, -30, 2.5, "210", True):
+            fake = FakeAws(dict(CLEAN))
+            with self.subTest(cap=bad), self.assertRaises(ValueError):
+                aws.launch("g6.xlarge", RUN, cap_min=bad, runner=fake)
+            self.assertEqual(fake.calls, [])
 
 
 class TestTerminate(unittest.TestCase):

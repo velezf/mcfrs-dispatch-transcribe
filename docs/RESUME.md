@@ -178,7 +178,7 @@ ADR index:
   bake-off's identity, tags, machines and run protocol.
 - `docs/adr/0008-bakeoff-machines-in-parallel.md` (ACCEPTED 2026-12-04): one
   instance of each type at a time; outcome of the round.
-- `docs/adr/0012-gpu-image.md` (PROPOSED 2026-12-13): keep a set-up GPU machine
+- `docs/adr/0012-gpu-image.md` (ACCEPTED 2026-12-13): keep a set-up GPU machine
   as an image so a launch skips the 40-minute setup; built, no image made yet.
 - `docs/adr/0009-train-qwen3-asr-mcfrs.md` (ACCEPTED 2026-12-04): train
   qwen3-asr-p25-0.6B-mcfrs from qwen3-asr-p25-0.6B. Covers the 99 % bar, the archive,

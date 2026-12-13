@@ -106,14 +106,24 @@ def tags(machine_type, run):
             {"Key": "Name", "Value": "mcfrs-%s-%s" % (w, machine_type)}]
 
 
-def user_data(cap_h):
+def user_data(cap_min):
     return ("#!/bin/bash\n"
             "# ADR 0007: end at the time cap even if the session that started this instance dies.\n"
             "# Shutdown terminates (InstanceInitiatedShutdownBehavior=terminate).\n"
-            "shutdown -h +%d\n" % (cap_h * 60))
+            "shutdown -h +%d\n" % cap_min)
 
 
-def run_instances_args(machine_type, run, sg_id, dry_run=False, image_id=None):
+def cap_minutes(machine_type, cap_min=None):
+    """Minutes until a launch shuts itself down: the machine table's cap, or the one given
+    for this launch (Frank, 2026-12-13), a whole number from 10 to 360; ValueError otherwise."""
+    if cap_min is None:
+        return MACHINES[machine_type].cap_h * 60
+    if isinstance(cap_min, bool) or not isinstance(cap_min, int) or not 10 <= cap_min <= 360:
+        raise ValueError("a time cap is a whole number of minutes from 10 to 360, got %r" % (cap_min,))
+    return cap_min
+
+
+def run_instances_args(machine_type, run, sg_id, dry_run=False, image_id=None, cap_min=None):
     """The `aws ec2 run-instances` arguments for one machine of the table; ValueError otherwise.
     `image_id` is one of the project's own images (ADR 0012); without it, the public image."""
     if machine_type not in MACHINES:
@@ -132,7 +142,7 @@ def run_instances_args(machine_type, run, sg_id, dry_run=False, image_id=None):
             "VolumeSize": m.root_gib, "VolumeType": "gp3", "Encrypted": True, "DeleteOnTermination": True}}]),
         "--tag-specifications", json.dumps([{"ResourceType": r, "Tags": t}
                                             for r in ("instance", "volume", "network-interface")]),
-        "--user-data", user_data(m.cap_h),
+        "--user-data", user_data(cap_minutes(machine_type, cap_min)),
     ]
     return args + (["--dry-run"] if dry_run else [])
 
@@ -205,12 +215,14 @@ def delete_image(image_id, runner=aws_cli):
     return images(runner)
 
 
-def launch(machine_type, run, dry_run=False, own_image=False, runner=aws_cli):
+def launch(machine_type, run, dry_run=False, own_image=False, cap_min=None, runner=aws_cli):
     """Launch one bake-off machine and return its record (ADR 0007, run protocol step 1).
 
     Refuses while an instance of the same type is alive: one of each type at a time (ADR 0008).
     `own_image` launches a GPU machine from the project's newest available image (ADR 0012).
     """
+    if machine_type in MACHINES:
+        cap_minutes(machine_type, cap_min)                 # refuse a bad cap before any call
     image_id = None
     if own_image:
         if MACHINES.get(machine_type) is None or MACHINES[machine_type].image != "gpu":
@@ -224,7 +236,7 @@ def launch(machine_type, run, dry_run=False, own_image=False, runner=aws_cli):
         raise AwsError("one instance of each type at a time (ADR 0008): still alive: %s"
                        % ", ".join("%s (%s, %s)" % (i["id"], i["type"], i["state"]) for i in alive))
     sg = _security_group(runner)["GroupId"]
-    args = run_instances_args(machine_type, run, sg, dry_run=dry_run, image_id=image_id)
+    args = run_instances_args(machine_type, run, sg, dry_run=dry_run, image_id=image_id, cap_min=cap_min)
     rc, out, err = runner(args)
     if dry_run:
         if "DryRunOperation" in err:
@@ -235,7 +247,7 @@ def launch(machine_type, run, dry_run=False, own_image=False, runner=aws_cli):
     [inst] = json.loads(out)["Instances"]
     return {"instance_id": inst["InstanceId"], "instance_type": machine_type, "run": run,
             "zone": inst["Placement"]["AvailabilityZone"], "image_id": inst["ImageId"],
-            "cap_h": MACHINES[machine_type].cap_h, "launch_time": str(inst["LaunchTime"])}
+            "cap_h": MACHINES[machine_type].cap_h, "cap_min": cap_minutes(machine_type, cap_min), "launch_time": str(inst["LaunchTime"])}
 
 
 def _describe(instance_id, runner):
@@ -290,6 +302,7 @@ def main(argv=None):
     lp.add_argument("machine_type", choices=sorted(MACHINES))
     lp.add_argument("--run", required=True)
     lp.add_argument("--dry-run", action="store_true")
+    lp.add_argument("--cap-min", type=int, help="minutes until this launch ends itself (default: the table's)")
     lp.add_argument("--own-image", action="store_true", help="the project's newest image (ADR 0012)")
     ic = sub.add_parser("image-create")
     ic.add_argument("instance_id")
@@ -303,7 +316,8 @@ def main(argv=None):
     args = p.parse_args(argv)
     try:
         if args.cmd == "launch":
-            result = launch(args.machine_type, args.run, dry_run=args.dry_run, own_image=args.own_image)
+            result = launch(args.machine_type, args.run, dry_run=args.dry_run, own_image=args.own_image,
+                            cap_min=args.cap_min)
         elif args.cmd == "image-create":
             result = create_image(args.instance_id, args.name)
         elif args.cmd in ("images", "image-delete"):

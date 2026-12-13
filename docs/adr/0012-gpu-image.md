@@ -1,6 +1,6 @@
 # ADR 0012 — Keep a set-up GPU machine as an image
 
-Status: PROPOSED 2026-12-13. Amends ADR 0007's run protocol (step 2, setup) for
+Status: ACCEPTED 2026-12-13 (Frank). Amends ADR 0007's run protocol (step 2, setup) for
 the GPU machines; everything else in ADR 0007 and ADR 0008 stands.
 
 ## Context
