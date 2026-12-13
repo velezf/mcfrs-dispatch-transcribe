@@ -276,6 +276,38 @@ added in update 3 are merged in part.
 **Held-out days changed** (Frank, 2026-12-13): test is 2026-12-11, dev stays
 2026-12-04, and 2026-12-03 trains again (`config/splits.json`).
 
+### The free checks on silver labels (2026-12-13)
+
+Decision 4 keeps a silver label only if checks pass; until now none were wired
+in, so no merged transcript could train. `mcfrs_transcribe/silver_checks.py`
+is the first set, decided from the label alone, with no request to a service:
+no `[?]`, every unit on the roster, and the text ends with the time, within
+two minutes of the clock when the transmission ended.
+
+Measured on the Pi on 124 gold calls that had a merged draft before Frank
+corrected them (a one-off count; the gold was corrected from those drafts,
+which favours them, and the calls include the test day):
+
+| merged drafts | calls | word errors | exactly right | unit sets right |
+|---|---|---|---|---|
+| all | 124 | 7.5 % | 33 % | 86 % |
+| pass the three checks | 33 | 2.6 % | 51 % | 33 of 33 |
+| fail one or more | 91 | 9.4 % | 26 % | 73 of 91 |
+
+- **Where the merge's errors come from:** of 220 wrong or missing words, 153
+  were in no engine's transcript, so no merge could have written them; 3 words
+  in about 3,000 were added. The limit is the engines, not the merge.
+- **What the checks do not see:** the box area. It is wrong in about 1 in 5
+  passing drafts, and it is the largest group of errors left. A check that the
+  box area's station is among the units did not separate right from wrong
+  (it fails as often on gold). The address is unchecked too (ADR 0010).
+- **Checks tried and left out:** the units' numbers appearing in two engines
+  (no separation); agreement between the engines below a threshold (separates,
+  but passes fewer calls than the time check for the same error rate; worth
+  adding as a second gate once there is more gold to set the threshold).
+- **Yield:** 783 of the corpus's 2,848 unchecked merged drafts pass.
+- **Marking them** is `--write`, a separate step and Frank's decision.
+
 ## Alternatives considered
 
 - **More off-the-shelf testing:** ended. The best is 62 % of units, far

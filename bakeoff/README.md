@@ -327,6 +327,11 @@ from the archive (`select corpus/archive/7A2 --tg 4005 --min-s 8 --corpus corpus
 `python3 -m bakeoff refs` is the older page of the bake-off: it writes `refs/<clip>.txt`
 and knows nothing of label records.
 
+**Which drafts may train.** A silver label trains only when its record says
+`checks: true`. `uv run python -m mcfrs_transcribe.silver_checks --corpus corpus/label`
+counts the unchecked drafts that pass the free checks (its header lists them);
+`--write` marks them. What the checks are worth: ADR 0009, "As built".
+
 ## Dataset
 
 ADR 0009 trains on the label records. One build, into a new folder:
