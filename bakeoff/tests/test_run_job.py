@@ -106,6 +106,39 @@ class TestRunJob(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual([c for c in calls if "setup-gpu.sh" in c["cmd"]], [])
 
+    def fake_python(self, code=0):
+        fake = pathlib.Path(self._tmp.name) / "bin/fake-python"
+        fake.write_text('#!/bin/bash\necho "$@" >> "$FAKE_LOG.python"\nexit %d\n' % code)
+        fake.chmod(0o755)
+        return str(fake)
+
+    def python_calls(self):
+        log = pathlib.Path(str(self.log) + ".python")
+        return log.read_text().splitlines() if log.exists() else []
+
+    def test_terminate_ends_the_instance_only_after_the_transcripts_are_verified(self):
+        code, out, _ = self.job(*ARGS, "--terminate", "i-0abc", PYTHON=self.fake_python())
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.python_calls(), ["-m bakeoff.aws terminate i-0abc"])
+        self.assertLess(out.index("JOB OK"), out.index("terminate i-0abc"))
+
+    def test_a_failed_job_leaves_the_instance_up_for_its_logs(self):
+        for env in ({"FAKE_FAIL": "bakeoff.machine_run"}, {"FAKE_SUM_PI": "other"}):
+            code, out, _ = self.job(*ARGS, "--terminate", "i-0abc", PYTHON=self.fake_python(), **env)
+            self.assertEqual(code, 1, out)
+            self.assertEqual(self.python_calls(), [])
+
+    def test_a_terminate_that_fails_exits_3_and_says_the_transcripts_are_safe(self):
+        code, out, _ = self.job(*ARGS, "--terminate", "i-0abc", PYTHON=self.fake_python(1))
+        self.assertEqual(code, 3, out)
+        self.assertIn("JOB OK", out)
+        self.assertIn("STILL ALIVE", out)
+
+    def test_without_terminate_nothing_is_ended(self):
+        code, out, _ = self.job(*ARGS, PYTHON=self.fake_python())
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.python_calls(), [])
+
     def test_a_missing_option_is_refused_before_any_call(self):
         code, out, calls = self.job("--ip", "203.0.113.9")
         self.assertEqual(code, 2, out)

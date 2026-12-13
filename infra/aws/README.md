@@ -58,7 +58,9 @@ bk() { ssh -i ~/.ssh/mcfrs-bakeoff -o StrictHostKeyChecking=accept-new \
    - **Start `run-job.sh` in the background as soon as the instance answers SSH**
      (its header has the options). It does steps 2 to 5 without waiting on anyone
      and prints `JOB OK` only when the Pi holds the same run folders as the
-     instance. On 2026-12-13 a finished run lost its transcripts because the
+     instance. With `--terminate <id>` it then ends the instance, so billing
+     stops when the transcripts are safe and not at the time cap; a failed job
+     leaves the instance up for its logs. On 2026-12-13 a finished run lost its transcripts because the
      copy-back waited on a person and the time cap came first. The steps below
      are what it does, and what to do by hand when it stops.
 2. **Setup, on the instance:**

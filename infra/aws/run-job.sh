@@ -5,25 +5,29 @@
 # not its transcripts were copied back.
 #
 #   infra/aws/run-job.sh --ip IP --type TYPE --label LABEL --commit COMMIT \
-#       --corpus NAME [--corpus NAME ...] [--engine NAME ...] [--no-setup]
+#       --corpus NAME [--corpus NAME ...] [--engine NAME ...] [--no-setup] \
+#       [--terminate INSTANCE_ID]
 #
 #   --corpus   a folder under corpus/ on the Pi, e.g. label; repeat for more
 #   --engine   only this engine of the machine's list; repeat for more (default: all)
 #   --label    names the versions folder filed with the transcripts: versions.TYPE.LABEL
 #   --no-setup the instance is already set up at COMMIT
+#   --terminate end this instance once the Pi provably holds the transcripts
 #
 # Steps: setup at COMMIT, audio and earlier transcripts from the Pi, the engines with
 # --resume, transcripts back to the Pi, then a count and checksum of every run folder on
 # both sides. Stops at the first failure. Exit 0 and "JOB OK" only when both sides match;
-# 1 when a step failed; 2 for a bad command line. It does not terminate the instance.
+# 1 when a step failed; 2 for a bad command line. With --terminate the instance is ended
+# after JOB OK and only then: a failed job leaves it up, until its time cap, for its logs.
+# Exit 3 when the transcripts are safe but the instance could not be ended.
 set -uo pipefail
 
 PI=apogee-gs
 PI_CORPUS='~/mcfrs-dispatch-transcribe/corpus'
 CLONE=https://github.com/velezf/mcfrs-dispatch-transcribe
-IP= TYPE= LABEL= COMMIT= SETUP=1
+IP= TYPE= LABEL= COMMIT= SETUP=1 TERMINATE=
 CORPORA=() ENGINES=()
-usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --ip) IP=${2:-}; shift 2 ;;
@@ -33,6 +37,7 @@ while [ $# -gt 0 ]; do
     --corpus) CORPORA+=("${2:-}"); shift 2 ;;
     --engine) ENGINES+=("--engine ${2:-}"); shift 2 ;;
     --no-setup) SETUP=0; shift ;;
+    --terminate) TERMINATE=${2:-}; shift 2 ;;
     *) usage ;;
   esac
 done
@@ -78,3 +83,9 @@ here=$(ssh "$PI" "cd $PI_CORPUS && $LIST") || die "listing on the Pi"
 echo "instance:"; echo "$there"; echo "Pi:"; echo "$here"
 [ -n "$there" ] && [ "$there" = "$here" ] || die "the run folders on the instance and the Pi differ"
 step "JOB OK"
+
+if [ -n "$TERMINATE" ]; then
+  step "terminate $TERMINATE"
+  (cd "$(dirname "$0")/../.." && "${PYTHON:-python3}" -m bakeoff.aws terminate "$TERMINATE") \
+    || { echo "STILL ALIVE: $TERMINATE could not be ended. Run infra/aws/status.sh, then stop-all.sh."; exit 3; }
+fi
