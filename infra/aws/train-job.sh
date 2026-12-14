@@ -8,6 +8,7 @@
 #       --arm NAME --freeze audio|none --weights bf16|fp32 --steps N --seed N --lr RATE \
 #       [--batch 8] [--save-steps 50] [--score dev|test] [--no-setup] [--keep-weights] \
 #       [--terminate INSTANCE_ID]
+#   infra/aws/train-job.sh ... --arm gates-NAME --gates-only
 #   infra/aws/train-job.sh --ip IP --commit COMMIT --setup-only
 #
 #   --commit    a commit ID (7 to 40 hex digits) the instance checks out; pushed to GitHub
@@ -22,6 +23,11 @@
 #   --no-setup  the instance already has both environments at COMMIT (a second arm)
 #   --keep-weights leave the arm's checkpoints on the instance after JOB OK
 #   --terminate end this instance once the Pi provably holds the results
+#   --gates-only steps 1 to 3, then the three gates of rehearsal_gates.py on the real model
+#               with this arm's freeze, weights and batch (padding invariance, the longest
+#               batch through its first optimizer step, ten calls learned by heart), their
+#               numbers back to the Pi, and "GATES OK". Nothing is trained. Run it before
+#               the first arm of each precision.
 #   --setup-only set both environments up and stop, before any audio or label reaches the
 #               instance: the state an image may be made from (ADR 0012)
 #
@@ -36,7 +42,8 @@
 #   4. training through train_qwen.py from qwen3-asr-p25-0.6b, into an empty folder; its
 #      log says this arm and a whole checkpoint of the last step; how far the weights
 #      moved from the starting model (weight_movement.py)
-#   5. that checkpoint transcribes the build's held-out calls; one transcript per call
+#   5. that checkpoint transcribes the build's held-out calls; one transcript per call;
+#      how many transcripts reached the limit on new tokens (ceiling.txt)
 #   6. transcripts, logs, trainer_state.json, the build's stats.json and splits.json back
 #      to corpus/label/train-runs/RUN/ARM on the Pi; one transcript per call there too
 #   7. a count and checksum of that folder on both sides
@@ -54,14 +61,16 @@ START_MODEL='~/asr/models/qwen3-asr-p25-0.6b'      # where setup-gpu.sh puts it
 JOB_LABEL=/home/ubuntu/job/label                   # the build's --audio-prefix, less the last slash
 FREE_GB=15                                         # least free disk before training
 PORT=18020                                         # engine-checkpoint.json
+MAX_TOKENS=512                                     # engine-checkpoint.json, --max-new-tokens
 HERE=$(cd "$(dirname "$0")" && pwd)
 IP= RUN= COMMIT= BUILD= ARM= FREEZE= WEIGHTS= STEPS= SEED= LR= BATCH=8 SAVE=50 SCORE=dev
-SETUP=1 SETUP_ONLY=0 KEEP=0 TERMINATE=
-usage() { sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+SETUP=1 SETUP_ONLY=0 GATES_ONLY=0 KEEP=0 TERMINATE=
+usage() { sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-setup) SETUP=0; shift; continue ;;
     --setup-only) SETUP_ONLY=1; shift; continue ;;
+    --gates-only) GATES_ONLY=1; shift; continue ;;
     --keep-weights) KEEP=1; shift; continue ;;
   esac
   [ $# -ge 2 ] || usage
@@ -146,6 +155,35 @@ pi "cd $PI_LABEL && tar -cf - datasets/$BUILD clips" </dev/null \
 bk "cd ~/mcfrs-dispatch-transcribe && $CHECKS build $B --prefix $JOB_LABEL/ --score $SCORE && [ \$(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) -ge $FREE_GB ]" </dev/null \
   || die "the build on the instance is not the one on the Pi, or under $FREE_GB GB of disk is free"
 
+verify() {
+  step "verify"
+  LIST="for r in $RUN/$ARM; do echo \"\$r \$(find \$r -type f | wc -l | tr -d ' ') \$(find \$r -type f | LC_ALL=C sort | xargs cat | md5sum | cut -c1-12)\"; done"
+  there=$(bk "cd ~/job/out && $LIST" </dev/null) || die "listing on the instance"
+  here=$(pi "cd $PI_LABEL/train-runs && $LIST" </dev/null) || die "listing on the Pi"
+  echo "instance:"; echo "$there"; echo "Pi:"; echo "$here"
+  [ -n "$there" ] && [ "$there" = "$here" ] || die "the results on the instance and the Pi differ"
+}
+finish() {
+  if [ -n "$TERMINATE" ]; then
+    step "terminate $TERMINATE"
+    (cd "$HERE/../.." && "${PYTHON:-python3}" -m bakeoff.aws terminate "$TERMINATE") \
+      || { echo "STILL ALIVE: $TERMINATE could not be ended. Run infra/aws/status.sh, then stop-all.sh."; exit 3; }
+  fi
+  exit 0
+}
+
+if [ "$GATES_ONLY" = 1 ]; then
+  step "gates on the real model: freeze $FREEZE, weights $WEIGHTS, batch $BATCH"
+  bk "rm -rf $OUT && mkdir -p $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN gates $ARM commit $COMMIT build $BUILD freeze $FREEZE weights $WEIGHTS batch $BATCH' > $OUT/arm.txt && env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/rehearsal_gates.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --model $START_MODEL --train $B/train.jsonl --freeze $FREEZE --weights $WEIGHTS --batch $BATCH --json $OUT/gates.json > $OUT/gates.log 2>&1" </dev/null \
+    || die_late "a gate failed, or could not run (gates.log)"
+  step "the gates' numbers back"
+  bk "tar -C ~/job/out -cf - $RUN/$ARM" </dev/null \
+    | pi "mkdir -p $PI_LABEL/train-runs && tar -C $PI_LABEL/train-runs -xf -" || die "copy back"
+  verify
+  step "GATES OK"
+  finish
+fi
+
 step "train $ARM: freeze $FREEZE, weights $WEIGHTS, $STEPS steps, seed $SEED, lr $LR, batch $BATCH"
 bk "rm -rf ~/train/$ARM $OUT && mkdir -p ~/train $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN arm $ARM commit $COMMIT build $BUILD freeze $FREEZE weights $WEIGHTS steps $STEPS seed $SEED lr $LR batch $BATCH save_steps $SAVE scored $SCORE' > $OUT/arm.txt && { df -h ~; nvidia-smi; } > $OUT/machine.txt 2>&1; env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/train_qwen.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --freeze $FREEZE --weights $WEIGHTS --max_steps $STEPS --seed $SEED --model_path $START_MODEL --train_file $B/train.jsonl --eval_file $B/dev.jsonl --output_dir ~/train/$ARM --batch_size $BATCH --grad_acc 1 --lr $LR --save_steps $SAVE --save_total_limit 2 > $OUT/train.log 2>&1" </dev/null \
   || die_late "training (train.log)"
@@ -159,6 +197,8 @@ bk "! curl -s -m 2 -o /dev/null http://127.0.0.1:$PORT/health && rm -rf $SC && m
   || die_late "transcribing (transcribe.log), or a server was already answering on port $PORT"
 bk "cd ~/mcfrs-dispatch-transcribe && $CHECKS transcripts $SC/manifest.json $SC/runs/$RUN.$ARM" </dev/null \
   || die_late "not every held-out call has a transcript"
+bk "cd ~/mcfrs-dispatch-transcribe && env -u LD_LIBRARY_PATH ~/asr/venv-qwen/bin/python infra/aws/token_ceiling.py ~/train/$ARM/checkpoint-$STEPS $SC/runs/$RUN.$ARM --limit $MAX_TOKENS > $OUT/ceiling.txt 2>&1" </dev/null \
+  || die_late "counting transcripts at the token limit (ceiling.txt)"
 
 step "results back"
 bk "rm -rf $OUT/transcripts $OUT/versions $OUT/server-logs && cp -r $SC/runs/$RUN.$ARM $OUT/transcripts && cp -r $SC/logs $OUT/server-logs && cp -r ~/asr/versions $OUT/versions && cp ~/train/$ARM/checkpoint-$STEPS/trainer_state.json $SC/machine-run.$RUN.json $B/stats.json $B/splits.json $OUT/ && tar -C ~/job/out -cf - $RUN/$ARM" </dev/null \
@@ -166,12 +206,7 @@ bk "rm -rf $OUT/transcripts $OUT/versions $OUT/server-logs && cp -r $SC/runs/$RU
 pi "cd $PI_LABEL && python3 - transcripts datasets/$BUILD/$SCORE.manifest.json train-runs/$RUN/$ARM/transcripts" < "$HERE/job_checks.py" \
   || die "the Pi does not hold a transcript for every held-out call"
 
-step "verify"
-LIST="for r in $RUN/$ARM; do echo \"\$r \$(find \$r -type f | wc -l | tr -d ' ') \$(find \$r -type f | LC_ALL=C sort | xargs cat | md5sum | cut -c1-12)\"; done"
-there=$(bk "cd ~/job/out && $LIST" </dev/null) || die "listing on the instance"
-here=$(pi "cd $PI_LABEL/train-runs && $LIST" </dev/null) || die "listing on the Pi"
-echo "instance:"; echo "$there"; echo "Pi:"; echo "$here"
-[ -n "$there" ] && [ "$there" = "$here" ] || die "the results on the instance and the Pi differ"
+verify
 step "JOB OK"
 echo "Score it on the Pi, the baseline arm first; more folders under one name are seeds or folds:"
 echo "  uv run python -m mcfrs_transcribe.score --corpus corpus/label --splits config/splits.json --days arms --system BASELINE=corpus/label/train-runs/$RUN/BASELINE_ARM --system $ARM=corpus/label/train-runs/$RUN/$ARM"
@@ -179,8 +214,4 @@ echo "  uv run python -m mcfrs_transcribe.score --corpus corpus/label --splits c
 if [ "$KEEP" = 0 ]; then
   bk "rm -rf ~/train/$ARM" </dev/null || echo "the arm's checkpoints could not be deleted from the instance"
 fi
-if [ -n "$TERMINATE" ]; then
-  step "terminate $TERMINATE"
-  (cd "$HERE/../.." && "${PYTHON:-python3}" -m bakeoff.aws terminate "$TERMINATE") \
-    || { echo "STILL ALIVE: $TERMINATE could not be ended. Run infra/aws/status.sh, then stop-all.sh."; exit 3; }
-fi
+finish

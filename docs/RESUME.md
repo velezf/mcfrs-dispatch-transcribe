@@ -47,6 +47,12 @@
   word error rate with unit precision as a guard; the rehearsal is
   `infra/aws/train-job.sh` itself. The scorer now handles seeds and folds
   (`--days arms`), and `dataset --fold-day` builds one fold.
+- **The rehearsal, when Frank approves a launch:** a dataset build on the Pi
+  with `--audio-prefix /home/ubuntu/job/label/`; then on one instance
+  `train-job.sh --gates-only` for each precision, the baseline arm (`--steps 1
+  --save-steps 1`), and the three arms (bfloat16 at 2e-5, float32 at 2e-5,
+  float32 at 5e-6), each further one with `--no-setup`; then `score.py --days
+  arms` on the Pi. Open with Frank: keeping each arm's checkpoint in S3.
 - **The scorer is written** (`mcfrs_transcribe/score.py`; its docstring is
   the authority for what it counts): unit precision at coverage against the
   gold label records, word errors, box area and time beside it, intervals by

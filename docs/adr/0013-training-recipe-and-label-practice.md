@@ -484,10 +484,16 @@ the disk; each has a check or a fix, and a test that fails without it.
 `label/train-runs/`. Weights are still not backed up; they are deleted from the
 instance after each arm.
 
-**Still to write before the rehearsal:** its own checks that are not an arm
-(ten calls overfit to their labels; the eight longest training calls in one
-batch, with peak memory; the same example's loss alone and inside a padded
-batch); the three probes; the context-word baseline (decision 7), which needs
-an option in `bakeoff/serve.py`; the audio variants (decision 6). Also open:
+**The rehearsal's gates are written** (`infra/aws/rehearsal_gates.py`, run by
+`train-job.sh --gates-only` before the first arm of each precision): the same
+call's loss alone and inside a padded batch; the longest batch through its
+first optimizer step, where AdamW allocates its state, with peak memory; ten
+calls learned by heart. On a tiny random model on a CPU the first gate passed
+with the padding fix and failed without it (9 target tokens, 44 supervised).
+The job also counts each arm's transcripts that reached the 512-token limit.
+
+**Still to write:** the three probes; the context-word baseline (decision 7),
+which needs an option in `bakeoff/serve.py`; the audio variants (decision 6).
+None of them blocks the three precision arms. Also open:
 whether the starting model's folder overrides the padding side or has dropout,
 and its exact file names, all of which the first minutes on the instance show.

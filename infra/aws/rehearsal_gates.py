@@ -1,0 +1,246 @@
+"""Three gates on the real model before any arm is trained (ADR 0013, "Changed 2026-12-14").
+
+    env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/rehearsal_gates.py \\
+        --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --model ~/asr/models/qwen3-asr-p25-0.6b \\
+        --train train.jsonl --freeze audio|none --weights bf16|fp32 --batch 8 --json gates.json
+
+It loads the model the way the fine-tuning script does, with the launcher's padding fix and
+the stated weight precision and freeze, and checks, in this order:
+
+1. **Padding invariance.** A short, a middle and a long call are put through the script's
+   own collator alone and together. Each row must supervise exactly its transcript's tokens
+   both ways, no row may start with padding, and a row's loss must be the same alone as in
+   the padded batch (within `--loss-tolerance`, for bfloat16 arithmetic). This is the check
+   that the script's masking and the processor's padding agree.
+2. **The longest batch fits.** The `--batch` longest training calls go through one forward,
+   one backward and one optimizer step; AdamW allocates its state on that first step, so
+   memory is read after it. The step's learning rate is 0, so no weight changes. Peak GPU
+   memory must stay under `--max-gb`. Then the longest call alone, as evaluation runs it.
+3. **Ten calls overfit.** Ten training calls are trained on, alone, until their loss is
+   under `--overfit-loss` and the model's most likely token is the label's at
+   `--overfit-accuracy` of the supervised positions, within `--overfit-steps` steps. A model
+   that cannot learn ten calls by heart is not being trained on what we think.
+
+Prints one line per gate and writes the numbers to `--json`. Exit 0 only when every gate
+passed; 1 when one failed. Nothing is saved: the model is thrown away. Without a GPU, gate
+2 cannot measure anything and fails, unless `--no-gpu-ok` (for trying the code path only).
+"""
+import argparse
+import importlib.util
+import json
+import os
+import sys
+import wave
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def seconds(path):
+    with wave.open(path, "rb") as w:
+        return w.getnframes() / float(w.getframerate())
+
+
+def rows_by_length(train_file):
+    """The training lines once each (a repeated gold line counts once), shortest first."""
+    seen, rows = set(), []
+    with open(train_file) as f:
+        for line in f:
+            if line.strip():
+                row = json.loads(line)
+                if row["audio"] not in seen:
+                    seen.add(row["audio"])
+                    rows.append(row)
+    return sorted(rows, key=lambda r: (seconds(r["audio"]), r["audio"]))
+
+
+class Bench:
+    """The model, processor and collator as the script builds them, and losses row by row."""
+
+    def __init__(self, a):
+        import torch
+        self.torch = torch
+        launcher = _load(os.path.join(HERE, "train_qwen.py"), "train_qwen")
+        launcher.set_right_padding()
+        self.sft = _load(os.path.expanduser(a.script), "qwen3_asr_sft")
+        from qwen_asr import Qwen3ASRModel
+        self.cuda = torch.cuda.is_available()
+        wrapper = Qwen3ASRModel.from_pretrained(os.path.expanduser(a.model),
+                                                dtype=torch.bfloat16 if self.cuda else torch.float32, device_map=None)
+        self.model, self.processor = wrapper.model, wrapper.processor
+        self.sft.patch_outer_forward(self.model)
+        if a.weights == "fp32":
+            self.model.float()
+        self.frozen = launcher.freeze_audio_encoder(self.model)[0] if a.freeze == "audio" else None
+        self.device = "cuda:0" if self.cuda else "cpu"
+        self.model.to(self.device)
+        self.prepare = self.sft.make_preprocess_fn_prefix_only(self.processor)
+        self.collate = self.sft.DataCollatorForQwen3ASRFinetuning(processor=self.processor, sampling_rate=16000)
+
+    def batch(self, rows):
+        made = self.collate([self.prepare(dict(r)) for r in rows])
+        dtype = next(self.model.parameters()).dtype
+        out = {}
+        for k, v in made.items():
+            v = v.to(self.device)
+            out[k] = v.to(dtype) if v.is_floating_point() else v
+        return out
+
+    def forward(self, batch, labels=True):
+        torch = self.torch
+        inputs = batch if labels else {k: v for k, v in batch.items() if k != "labels"}
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=self.cuda):
+            return self.model(**inputs)
+
+    def per_row(self, batch):
+        """(loss, supervised tokens, share of them the model ranks first) for each row."""
+        torch = self.torch
+        with torch.no_grad():
+            logits = self.forward(batch, labels=False).logits.float()
+        labels = batch["labels"]
+        out = []
+        for i in range(labels.shape[0]):
+            target = labels[i, 1:]
+            keep = target != -100
+            n = int(keep.sum())
+            picked = logits[i, :-1][keep]
+            loss = float(torch.nn.functional.cross_entropy(picked, target[keep])) if n else 0.0
+            right = float((picked.argmax(-1) == target[keep]).float().mean()) if n else 1.0
+            out.append((loss, n, right))
+        return out
+
+    def target_tokens(self, row):
+        tok = self.processor.tokenizer
+        return len(tok(row["text"] + (tok.eos_token or ""))["input_ids"])
+
+
+def gate_padding(bench, rows, tolerance):
+    three = [rows[0], rows[len(rows) // 2], rows[-1]]
+    together = bench.batch(three)
+    leading = int((together["attention_mask"][:, 0] == 0).sum())
+    in_batch = bench.per_row(together)
+    detail, ok = [], leading == 0
+    for row, (loss_b, n_b, _) in zip(three, in_batch):
+        (loss_a, n_a, _), = bench.per_row(bench.batch([row]))
+        want = bench.target_tokens(row)
+        same_loss = abs(loss_a - loss_b) <= tolerance * max(1.0, abs(loss_a))
+        ok = ok and n_a == n_b == want and same_loss
+        detail.append({"seconds": round(seconds(row["audio"]), 1), "target_tokens": want, "supervised_alone": n_a,
+                       "supervised_in_batch": n_b, "loss_alone": loss_a, "loss_in_batch": loss_b})
+    return {"pass": bool(ok), "rows_starting_with_padding": leading, "rows": detail}
+
+
+def gate_memory(bench, rows, batch_size, max_gb, no_gpu_ok):
+    torch = bench.torch
+    longest = rows[-batch_size:]
+    trainable = [p for p in bench.model.parameters() if p.requires_grad]
+    optimizer = torch.optim.AdamW(trainable, lr=0.0)            # state is allocated on the first step
+    bench.model.train()
+    if bench.cuda:
+        torch.cuda.reset_peak_memory_stats()
+    loss = bench.forward(bench.batch(longest)).loss
+    loss.backward()
+    optimizer.step()
+    optimizer.zero_grad(set_to_none=True)
+    after_step = torch.cuda.max_memory_allocated() / 2 ** 30 if bench.cuda else None
+    bench.model.eval()
+    bench.per_row(bench.batch(longest[-1:]))                     # evaluation, one call at a time
+    peak = torch.cuda.max_memory_allocated() / 2 ** 30 if bench.cuda else None
+    del optimizer, loss
+    result = {"batch": len(longest), "longest_seconds": round(seconds(longest[-1]["audio"]), 1),
+              "shortest_in_batch_seconds": round(seconds(longest[0]["audio"]), 1),
+              "trainable_parameters": sum(p.numel() for p in trainable),
+              "weights_dtype": str(trainable[0].dtype), "peak_gb_after_first_step": after_step, "peak_gb": peak,
+              "max_gb": max_gb}
+    result["pass"] = bool(peak is not None and peak <= max_gb) or (peak is None and no_gpu_ok)
+    return result
+
+
+def gate_overfit(bench, rows, steps, lr, loss_under, accuracy_over):
+    torch = bench.torch
+    step = max(1, len(rows) // 10)
+    ten = rows[::step][:10]
+    halves = [ten[:5], ten[5:]] if len(ten) > 5 else [ten]
+    optimizer = torch.optim.AdamW([p for p in bench.model.parameters() if p.requires_grad], lr=lr)
+
+    def measure():
+        bench.model.eval()
+        per = [x for half in halves for x in bench.per_row(bench.batch(half))]
+        tokens = sum(n for _, n, _ in per)
+        return (sum(loss * n for loss, n, _ in per) / max(tokens, 1), sum(right * n for _, n, right in per) / max(tokens, 1))
+
+    first, done = measure(), 0
+    now = first
+    while done < steps and not (now[0] < loss_under and now[1] >= accuracy_over):
+        bench.model.train()
+        for _ in range(10):
+            loss = bench.forward(bench.batch(halves[done % len(halves)])).loss
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_([p for p in bench.model.parameters() if p.requires_grad], 1.0)
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            done += 1
+        now = measure()
+    return {"pass": bool(now[0] < loss_under and now[1] >= accuracy_over), "calls": len(ten), "steps": done,
+            "learning_rate": lr, "loss_before": first[0], "loss_after": now[0],
+            "token_accuracy_before": first[1], "token_accuracy_after": now[1],
+            "loss_under": loss_under, "accuracy_over": accuracy_over}
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="rehearsal_gates.py", description="Three gates on the real model before training.")
+    p.add_argument("--script", required=True)
+    p.add_argument("--model", required=True)
+    p.add_argument("--train", required=True)
+    p.add_argument("--freeze", required=True, choices=("audio", "none"))
+    p.add_argument("--weights", required=True, choices=("bf16", "fp32"))
+    p.add_argument("--batch", type=int, default=8)
+    p.add_argument("--max-gb", type=float, default=21.0, help="of the L4's 24 (default: %(default)s)")
+    p.add_argument("--loss-tolerance", type=float, default=0.03)
+    p.add_argument("--overfit-steps", type=int, default=200)
+    p.add_argument("--overfit-lr", type=float, default=1e-4)
+    p.add_argument("--overfit-loss", type=float, default=0.1)
+    p.add_argument("--overfit-accuracy", type=float, default=0.98)
+    p.add_argument("--no-gpu-ok", action="store_true", help="let gate 2 pass unmeasured without a GPU (code path only)")
+    p.add_argument("--json")
+    a = p.parse_args(argv)
+    rows = rows_by_length(os.path.expanduser(a.train))
+    if len(rows) < max(10, a.batch):
+        raise SystemExit("the gates need at least %d training calls, got %d" % (max(10, a.batch), len(rows)))
+    bench = Bench(a)
+    report = {"model": a.model, "freeze": a.freeze, "weights": a.weights, "gpu": bench.cuda, "training_calls": len(rows)}
+    report["padding"] = gate_padding(bench, rows, a.loss_tolerance)
+    report["memory"] = gate_memory(bench, rows, a.batch, a.max_gb, a.no_gpu_ok)
+    report["overfit"] = gate_overfit(bench, rows, a.overfit_steps, a.overfit_lr, a.overfit_loss, a.overfit_accuracy)
+    if a.json:
+        with open(os.path.expanduser(a.json), "w") as f:
+            json.dump(report, f, indent=1)
+    g = report["padding"]
+    print("[gate] padding invariance: %s; %d rows start with padding; supervised alone/in batch/target %s; loss alone/in batch %s"
+          % ("PASS" if g["pass"] else "FAIL", g["rows_starting_with_padding"],
+             ", ".join("%d/%d/%d" % (r["supervised_alone"], r["supervised_in_batch"], r["target_tokens"]) for r in g["rows"]),
+             ", ".join("%.3f/%.3f" % (r["loss_alone"], r["loss_in_batch"]) for r in g["rows"])))
+    g = report["memory"]
+    gb = lambda x: "not measured" if x is None else "%.1f GB" % x
+    print("[gate] longest batch: %s; %d calls of %.0f to %.0f s; after the first optimizer step %s, peak %s, limit %.0f GB; "
+          "%d trainable parameters in %s"
+          % ("PASS" if g["pass"] else "FAIL", g["batch"], g["shortest_in_batch_seconds"], g["longest_seconds"],
+             gb(g["peak_gb_after_first_step"]), gb(g["peak_gb"]), g["max_gb"], g["trainable_parameters"], g["weights_dtype"]))
+    g = report["overfit"]
+    print("[gate] ten-call overfit: %s; %d calls, %d steps at %g; loss %.3f to %.3f; label tokens ranked first %.1f %% to %.1f %%"
+          % ("PASS" if g["pass"] else "FAIL", g["calls"], g["steps"], g["learning_rate"], g["loss_before"], g["loss_after"],
+             100 * g["token_accuracy_before"], 100 * g["token_accuracy_after"]))
+    passed = all(report[k]["pass"] for k in ("padding", "memory", "overfit"))
+    print("[gate] %s" % ("ALL GATES PASSED" if passed else "A GATE FAILED"))
+    return 0 if passed else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

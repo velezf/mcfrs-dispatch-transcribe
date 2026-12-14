@@ -158,8 +158,11 @@ def changed_share(pairs, rounded=False):
     total = sum(p.numel() for p, _ in pairs)
     if not total:
         return None
-    now = (lambda p: p.detach().bfloat16().float().cpu()) if rounded else (lambda p: p.detach().float().cpu())
-    return sum((now(p) != before).float().mean().item() * p.numel() for p, before in pairs) / total
+    if rounded:                       # both sides rounded: the start need not be a bfloat16 value itself
+        differ = lambda p, before: p.detach().bfloat16().float().cpu() != before.bfloat16().float()
+    else:
+        differ = lambda p, before: p.detach().float().cpu() != before
+    return sum(differ(p, before).float().mean().item() * p.numel() for p, before in pairs) / total
 
 
 def change_report(snap):

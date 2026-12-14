@@ -195,7 +195,10 @@ class M:
     def parameters(self): return self.own + [p for k in self.kids.values() for p in k.parameters()]
     def float(self): self.floated = True; return self
 MODEL = M(thinker=M(audio_tower=M([P(7)]), model=M([P(5)])))
-def patch_outer_forward(model): model.patched = True
+def patch_outer_forward(model):
+    model.patched = True
+    if "--odd-start" in sys.argv:                     # a start that bfloat16 cannot hold exactly
+        for p in model.parameters(): p.x = 1.3
 class TrainingArguments:
     def __init__(self, **kw): self.kw = kw
 class DataCollatorForQwen3ASRFinetuning:
@@ -342,6 +345,12 @@ class TestLauncher(unittest.TestCase):
                         "--small-move", "--out", self.out)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("the rest 100.0 % (0.0 % once rounded to bfloat16)", r.stdout)
+
+    def test_weights_that_did_not_move_are_unchanged_once_rounded_whatever_the_start(self):
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "audio", *self.args(), "--odd-start", "--still", "--out", self.out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("audio_tower 0.0 % (0.0 % once rounded to bfloat16), the rest 0.0 % (0.0 % once rounded to bfloat16)",
+                      r.stdout)
 
     def test_the_change_so_far_is_printed_at_every_save_after_the_scripts_own_work(self):
         r = self.launch("--script", self.t / "sft.py", "--freeze", "audio", *self.args(), "--out", self.out)

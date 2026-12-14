@@ -72,7 +72,7 @@ class TestTrainJob(unittest.TestCase):
         order = [first("- build"), first("setup-gpu.sh"), first("setup-train.sh"), first("git rev-parse HEAD"),
                  first("tar -cf - datasets/v3"), first("job_checks.py build"), first("train_qwen.py"),
                  first("job_checks.py trainlog"), first("weight_movement.py"), first("bakeoff.machine_run"),
-                 first("job_checks.py transcripts"),
+                 first("job_checks.py transcripts"), first("token_ceiling.py"),
                  first("train-runs && tar"), first("- transcripts"), first("md5sum")]
         self.assertEqual(order, sorted(order), cmds)
         self.assertEqual(calls[first("- build")]["host"], "apogee-gs")           # the preflight is on the Pi
@@ -132,7 +132,7 @@ class TestTrainJob(unittest.TestCase):
     def test_a_failure_at_any_step_stops_there_and_never_says_ok(self):
         steps = ["- build", "setup-gpu.sh", "setup-train.sh", "git rev-parse HEAD", "tar -cf - datasets/v3", "job_checks.py build",
                  "train_qwen.py", "job_checks.py trainlog", "weight_movement.py", "bakeoff.machine_run",
-                 "job_checks.py transcripts",
+                 "job_checks.py transcripts", "token_ceiling.py",
                  "train-runs && tar", "- transcripts", "md5sum"]
         for n, failing in enumerate(steps):
             if self.log.exists():
@@ -222,6 +222,34 @@ class TestTrainJob(unittest.TestCase):
     def test_every_arm_is_served_with_room_for_a_long_transcript(self):
         server = json.loads((REPO / "infra/aws/engine-checkpoint.json").read_text())["engines"][0]["server"]
         self.assertEqual(server[server.index("--max-new-tokens") + 1], "512")
+
+    def test_transcripts_at_the_token_limit_are_counted_with_the_templates_limit(self):
+        _, _, calls = self.job(*ARGS)
+        cmd = next(c["cmd"] for c in calls if "token_ceiling.py" in c["cmd"])
+        self.assertIn("~/asr/venv-qwen/bin/python infra/aws/token_ceiling.py ~/train/frozen-s1/checkpoint-300 "
+                      "~/job/score/frozen-s1/runs/mcfrs-asr-1.frozen-s1 --limit 512 > ~/job/out/mcfrs-asr-1/frozen-s1/ceiling.txt", cmd)
+
+    def test_gates_only_runs_the_three_gates_on_the_real_model_and_trains_nothing(self):
+        code, out, calls = self.job(*with_value(ARGS, "--arm", "gates-fp32"), "--gates-only")
+        self.assertEqual(code, 0, out)
+        self.assertIn("GATES OK", out)
+        self.assertNotIn("JOB OK", out)
+        cmds = [c["cmd"] for c in calls]
+        gates = next(c for c in cmds if "rehearsal_gates.py" in c)
+        for piece in ("env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python", "--freeze audio", "--weights fp32", "--batch 8",
+                      "--model ~/asr/models/qwen3-asr-p25-0.6b", "--train /home/ubuntu/job/label/datasets/v3/train.jsonl",
+                      "--json ~/job/out/mcfrs-asr-1/gates-fp32/gates.json", "> ~/job/out/mcfrs-asr-1/gates-fp32/gates.log"):
+            self.assertIn(piece, gates)
+        self.assertEqual([c for c in cmds if "train_qwen.py" in c or "bakeoff.machine_run" in c], [])
+        self.assertTrue(any("train-runs && tar" in c for c in cmds))             # the numbers come home
+        self.assertTrue(any("md5sum" in c for c in cmds))
+
+    def test_a_gate_that_fails_is_a_failed_job_with_its_log_sent_home(self):
+        code, out, calls = self.job(*with_value(ARGS, "--arm", "gates-fp32"), "--gates-only", FAKE_FAIL="rehearsal_gates.py")
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("GATES OK", out)
+        self.assertIn("logs salvaged", out)
+        self.assertEqual([c for c in calls if "train_qwen.py" in c["cmd"]], [])
 
     def test_the_checkpoint_is_compared_with_the_starting_model_before_it_is_deleted(self):
         _, _, calls = self.job(*ARGS)
