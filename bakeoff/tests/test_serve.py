@@ -389,6 +389,13 @@ class TestQwenBackend(unittest.TestCase):
         self.assertEqual(model, "/home/ubuntu/asr/models/qwen3-asr-1.7b")
         self.assertEqual((kw["dtype"], kw["device_map"]), ("bfloat16", "cuda:0"))
 
+    def test_the_longest_transcript_is_256_tokens_unless_stated(self):
+        libs = FakeLibs(cuda=True)
+        with libs.installed():
+            serve.QwenBackend("m", language="English")
+            serve.QwenBackend("m", language="English", max_new_tokens=512)
+        self.assertEqual([kw["max_new_tokens"] for c, _, kw in libs.calls if c == "qwen.from_pretrained"], [256, 512])
+
     def test_without_a_gpu_loads_float32_on_the_cpu(self):
         libs = FakeLibs(cuda=False)
         with libs.installed():

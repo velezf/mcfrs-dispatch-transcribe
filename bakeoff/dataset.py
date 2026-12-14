@@ -6,8 +6,9 @@ new folder:
     train.jsonl  dev.jsonl  test.jsonl                 Qwen's fine-tuning format: audio path
                                                        and "language English<asr_text>" + label
     train.nemo.jsonl  dev.nemo.jsonl  test.nemo.jsonl  NeMo manifests: path, duration, text
-    dev.calls.jsonl  test.calls.jsonl                  every gold call on the held-out days:
-                                                       audio path and clip ID, no text
+    dev.manifest.json  test.manifest.json              every gold call on the held-out days, as
+                                                       a corpus manifest: no text
+    splits.json                                        the splits this build was made with
     stats.json                                         counts, exclusions, sha256 of each file
 
 **Split unit: the shift day,** SHIFT_START_HOUR to the same hour next day in TIMEZONE,
@@ -20,10 +21,11 @@ The splits name the test and dev shift days; every other day trains.
   unsure, and audio already in the set (the held-out copy is the one kept).
 - **Held-out calls a person could not fully hear are still scored** (ADR 0013 decision 4).
   `dev.jsonl` and `test.jsonl` hold clean labels only, because the fine-tuning script reads
-  them as text to learn nothing from but measure loss on. `dev.calls.jsonl` and
-  `test.calls.jsonl` list every gold call on those days, marked, unsure and no speech
-  included: a model transcribes all of them and `mcfrs_transcribe/score.py` scores them
-  against the label records.
+  them as text to learn nothing from but measure loss on. `dev.manifest.json` and
+  `test.manifest.json` list every gold call on those days, marked, unsure and no speech
+  included, with the corpus manifest's own entries: put beside the clips as
+  `manifest.json`, one is a corpus the engine harness transcribes, and
+  `mcfrs_transcribe/score.py` scores the result against the label records.
 - **Training options** (ADR 0013 decision 11), each recorded in `stats.json`: calls longer
   than `max_train_seconds` are left out of training only; each gold training line is
   written `gold_repeat` times, which is how gold is drawn more often than silver; `silver`
@@ -107,6 +109,11 @@ def _check_splits(splits):
     return {"test": sorted(set(splits["test"])), "dev": sorted(set(splits["dev"]))}
 
 
+def load_splits_value(splits):
+    """Splits given as a value, checked like a file's."""
+    return _check_splits(splits)
+
+
 def load_splits(path):
     """The splits file: {"test": [shift days], "dev": [shift days]}."""
     try:
@@ -178,7 +185,7 @@ def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TR
         if label["tier"] == "gold" and split != "train":
             if not wav.is_file():
                 raise DatasetError("%s: labeled, but its audio %s is missing" % (clip["id"], clip["wav"]))
-            to_score[split].append(_dump({"audio": audio_prefix + clip["wav"], "clip": clip["id"]}))
+            to_score[split].append(clip)
         if label["tier"] == "silver" and split != "train":
             excluded[SILVER_HELD_OUT] += 1
         elif label["tier"] == "silver" and not silver:
@@ -229,9 +236,12 @@ def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TR
         stats_splits[split] = {"clips": len(chosen[split]), "lines": len(qwen), "seconds": round(seconds, 3),
                                "tiers": dict(tiers), "shift_days": dict(shift_days), "bands": dict(bands)}
         if split in to_score:
-            files[split + ".calls.jsonl"] = "".join(x + "\n" for x in to_score[split])
+            files[split + ".manifest.json"] = json.dumps(
+                {"format": corpus.MANIFEST_FORMAT, "selection": {"dataset": split, "days": days[split]},
+                 "clips": to_score[split]}, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
             stats_splits[split]["calls_to_score"] = len(to_score[split])
 
+    files["splits.json"] = json.dumps(days, sort_keys=True, indent=1) + "\n"
     held_texts = {split: {_without_time(i["label"]["text"]) for i in chosen[split]} for split in ("test", "dev")}
     stats = {
         "style": labels.STYLE_VERSION,

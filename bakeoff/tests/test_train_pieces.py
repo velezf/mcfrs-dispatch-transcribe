@@ -173,28 +173,63 @@ class TestFreeze(unittest.TestCase):
 
 
 FAKE_SFT = """
-import json, sys
-class P:
-    def __init__(self, n): self.n, self.requires_grad = n, True
+import json, os, sys
+class V:                       # a stand-in tensor holding one number
+    def __init__(self, x): self.x = x
+    def detach(self): return self
+    def float(self): return self
+    def cpu(self): return self
+    def clone(self): return V(self.x)
+    def __ne__(self, other): return V(float(self.x != other.x))
+    def mean(self): return self
+    def item(self): return self.x
+    def bfloat16(self): return V(float(round(self.x)))      # coarse on purpose: 1.2 rounds back to 1
+class P(V):
+    def __init__(self, n): self.n, self.requires_grad, self.x = n, True, 1.0
     def numel(self): return self.n
 class M:
     def __init__(self, params=(), **kids):
-        self.own, self.kids = list(params), kids
+        self.own, self.kids, self.floated = list(params), kids, False
         for k, v in kids.items(): setattr(self, k, v)
     def named_children(self): return list(self.kids.items())
     def parameters(self): return self.own + [p for k in self.kids.values() for p in k.parameters()]
+    def float(self): self.floated = True; return self
 MODEL = M(thinker=M(audio_tower=M([P(7)]), model=M([P(5)])))
 def patch_outer_forward(model): model.patched = True
+class TrainingArguments:
+    def __init__(self, **kw): self.kw = kw
+class DataCollatorForQwen3ASRFinetuning:
+    def __call__(self, features):
+        return {"attention_mask": [[0, 1], [1, 1]] if "--left-pad" in sys.argv else [[1, 1], [1, 0]]}
+class State:
+    global_step = 50
+class MakeEveryCheckpointInferableCallback:
+    def on_save(self, args, state, control, **kwargs): MODEL.saves = getattr(MODEL, "saves", 0) + 1
 def main():
+    import qwen_asr.core.transformers_backend.processing_qwen3_asr as proc
     if "--skip-patch" not in sys.argv: patch_outer_forward(MODEL)
+    built = None if "--skip-args" in sys.argv else TrainingArguments(num_train_epochs=1.0, learning_rate=2e-5).kw
+    DataCollatorForQwen3ASRFinetuning()(None)
+    if "--still" not in sys.argv: MODEL.thinker.model.own[0].x = 1.2 if "--small-move" in sys.argv else 2.0
+    if "--skip-patch" not in sys.argv: MakeEveryCheckpointInferableCallback().on_save(None, State(), None)
+    if "--move-audio" in sys.argv: MODEL.thinker.audio_tower.own[0].x = 2.0
+    out = sys.argv[sys.argv.index("--output_dir") + 1]
+    steps = 3 if "--stale-only" in sys.argv else (built or {}).get("max_steps", 3)
     if "--no-save" not in sys.argv:
-        import os
-        out = sys.argv[sys.argv.index("--output_dir") + 1]
-        os.makedirs(os.path.join(out, "checkpoint-3"), exist_ok=True)
-        open(os.path.join(out, "checkpoint-3", "model.safetensors"), "w").write("x")
-    json.dump({"argv": sys.argv[1:], "patched": getattr(MODEL, "patched", False),
+        ck = os.path.join(out, "checkpoint-%d" % steps)
+        os.makedirs(ck, exist_ok=True)
+        open(os.path.join(ck, "model.safetensors"), "w").write("x")
+        json.dump({"global_step": 1 if "--wrong-step" in sys.argv else steps}, open(os.path.join(ck, "trainer_state.json"), "w"))
+        if "--no-preproc" not in sys.argv: open(os.path.join(ck, "preprocessor_config.json"), "w").write("{}")
+    json.dump({"argv": sys.argv[1:], "training": built, "patched": getattr(MODEL, "patched", False),
+               "floated": MODEL.floated, "saves": getattr(MODEL, "saves", 0), "padding": proc.Qwen3ASRProcessorKwargs._defaults["text_kwargs"]["padding_side"],
                "audio": [p.requires_grad for p in MODEL.thinker.audio_tower.parameters()],
                "text": [p.requires_grad for p in MODEL.thinker.model.parameters()]}, open(sys.argv[sys.argv.index("--out") + 1], "w"))
+"""
+
+FAKE_PROCESSING = """
+class Qwen3ASRProcessorKwargs:
+    _defaults = {"text_kwargs": {"padding": False, "padding_side": "left"}}
 """
 
 
@@ -204,6 +239,9 @@ class TestLauncher(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.t = pathlib.Path(self._tmp.name)
         (self.t / "sft.py").write_text(FAKE_SFT)
+        pkg = self.t / "lib/qwen_asr/core/transformers_backend"
+        pkg.mkdir(parents=True)
+        (pkg / "processing_qwen3_asr.py").write_text(FAKE_PROCESSING)
         (self.t / "model").mkdir()
         (self.t / "a.wav").write_bytes(b"RIFF")
         for name in ("train.jsonl", "dev.jsonl"):
@@ -212,12 +250,15 @@ class TestLauncher(unittest.TestCase):
 
     def args(self, **change):
         a = {"--model_path": self.t / "model", "--train_file": self.t / "train.jsonl",
-             "--eval_file": self.t / "dev.jsonl", "--output_dir": self.t / "run"}
+             "--eval_file": self.t / "dev.jsonl", "--output_dir": self.t / "run",
+             "--max_steps": 300, "--seed": 7, "--weights": "bf16"}
         a.update(change)
         return [str(x) for pair in a.items() if pair[1] is not None for x in pair]
 
     def launch(self, *args):
-        return subprocess.run([sys.executable, str(LAUNCHER)] + [str(a) for a in args], capture_output=True, text=True, timeout=30)
+        env = dict(os.environ, PYTHONPATH=str(self.lib if hasattr(self, "lib") else self.t / "lib"))
+        return subprocess.run([sys.executable, str(LAUNCHER)] + [str(a) for a in args], capture_output=True, text=True,
+                              timeout=30, env=env)
 
     def ran(self):
         return json.loads(self.out.read_text()) if self.out.exists() else None
@@ -230,6 +271,105 @@ class TestLauncher(unittest.TestCase):
         self.assertIn("--lr", out["argv"])
         self.assertEqual((out["patched"], out["audio"], out["text"]), (True, [False], [True]))
         self.assertIn("frozen audio_tower: 7 parameters; training 5", r.stdout)
+
+    def test_the_step_count_and_the_seed_reach_the_trainer_and_not_the_scripts_own_arguments(self):
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "none", *self.args(), "--out", self.out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = self.ran()
+        self.assertEqual(out["training"], {"num_train_epochs": 1.0, "learning_rate": 2e-5, "max_steps": 300, "seed": 7,
+                                           "per_device_eval_batch_size": 1, "save_only_model": True})
+        self.assertNotIn("--max_steps", out["argv"])
+        self.assertNotIn("--seed", out["argv"])
+        self.assertIn("300 optimizer steps, seed 7", r.stdout)
+
+    def test_the_step_count_and_the_seed_must_be_stated_as_whole_numbers(self):
+        for change in ({"--max_steps": None}, {"--seed": None}, {"--max_steps": 0}, {"--max_steps": "2.5"},
+                       {"--seed": "x"}):
+            r = self.launch("--script", self.t / "sft.py", "--freeze", "none", *self.args(**change), "--out", self.out)
+            self.assertNotEqual(r.returncode, 0, change)
+            self.assertIn(list(change)[0], r.stderr)
+            self.assertIsNone(self.ran(), change)
+
+    def test_a_run_whose_steps_and_seed_were_never_applied_exits_non_zero(self):
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "none", *self.args(), "--skip-args", "--out", self.out)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("step count and seed", r.stderr)
+
+    def test_the_processor_pads_on_the_right_while_training(self):
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "none", *self.args(), "--out", self.out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.ran()["padding"], "right")
+        self.assertIn("padding side right", r.stdout)
+
+    def test_a_batch_that_still_starts_with_padding_stops_the_run(self):
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "none", *self.args(), "--left-pad", "--out", self.out)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("starts with padding", r.stderr)
+
+    def test_without_the_package_to_patch_nothing_runs(self):
+        self.lib = self.t / "nowhere"
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "none", *self.args(), "--out", self.out)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("padding side", r.stderr)
+        self.assertIsNone(self.ran())
+
+    def test_the_weight_precision_is_stated_and_fp32_converts_the_model_before_training(self):
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "none", *self.args(**{"--weights": "fp32"}), "--out", self.out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(self.ran()["floated"])
+        self.assertIn("weights fp32", r.stdout)
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "none", *self.args(**{"--output_dir": self.t / "run2"}), "--out", self.out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(self.ran()["floated"])
+        self.assertIn("weights bf16", r.stdout)
+        for change in ({"--weights": None}, {"--weights": "fp16"}):
+            r = self.launch("--script", self.t / "sft.py", "--freeze", "none", *self.args(**change, **{"--output_dir": self.t / "run3"}))
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("--weights", r.stderr)
+
+    def test_it_reports_how_much_of_each_part_changed(self):
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "audio", *self.args(), "--out", self.out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("changed from the start: audio_tower 0.0 % (0.0 % once rounded to bfloat16), "
+                      "the rest 100.0 % (100.0 % once rounded to bfloat16)", r.stdout)
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "none", *self.args(**{"--output_dir": self.t / "run2"}),
+                        "--still", "--out", self.out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)          # one step at rate 0 moves nothing
+        self.assertIn("the rest 0.0 %", r.stdout)
+
+    def test_a_change_too_small_to_survive_serving_precision_is_reported_as_such(self):
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "audio", *self.args(**{"--weights": "fp32"}),
+                        "--small-move", "--out", self.out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("the rest 100.0 % (0.0 % once rounded to bfloat16)", r.stdout)
+
+    def test_the_change_so_far_is_printed_at_every_save_after_the_scripts_own_work(self):
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "audio", *self.args(), "--out", self.out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.ran()["saves"], 1)                       # the script's callback still ran
+        self.assertIn("[train_qwen] step 50: changed from the start: audio_tower 0.0 %", r.stdout)
+
+    def test_a_frozen_encoder_that_changed_exits_non_zero(self):
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "audio", *self.args(), "--move-audio", "--out", self.out)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("frozen", r.stderr)
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "none", *self.args(**{"--output_dir": self.t / "run2"}),
+                        "--move-audio", "--out", self.out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_the_checkpoint_of_the_last_step_must_be_there_whole(self):
+        for n, flag in enumerate(("--no-save", "--stale-only", "--wrong-step", "--no-preproc")):
+            r = self.launch("--script", self.t / "sft.py", "--freeze", "none",
+                            *self.args(**{"--output_dir": self.t / ("run-%d" % n)}), flag, "--out", self.out)
+            self.assertNotEqual(r.returncode, 0, flag)
+            self.assertIn("checkpoint-300", r.stderr, flag)
+
+    def test_an_output_folder_that_already_holds_something_is_refused(self):
+        (self.t / "run/checkpoint-600").mkdir(parents=True)
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "none", *self.args(), "--out", self.out)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--output_dir", r.stderr)
+        self.assertIsNone(self.ran())
 
     def test_freeze_none_trains_everything_and_says_so(self):
         r = self.launch("--script", self.t / "sft.py", "--freeze", "none", *self.args(), "--out", self.out)

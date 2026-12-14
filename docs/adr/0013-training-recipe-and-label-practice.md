@@ -364,9 +364,10 @@ Written the evening this was accepted. Nothing here has run on a GPU.
   2026-12-04. These are the numbers a trained model has to beat, read by the
   same program.
 - **The dataset build** (`bakeoff/dataset.py`; its docstring is the
-  authority). `dev.calls.jsonl` and `test.calls.jsonl` list every gold call
-  on the held-out days for a model to transcribe, the ones a person could not
-  fully hear included; `dev.jsonl` and `test.jsonl` keep clean labels only,
+  authority). `dev.manifest.json` and `test.manifest.json` (first written as
+  `.calls.jsonl`; changed 2026-12-14 so the engine harness reads them as a
+  corpus) list every gold call on the held-out days for a model to
+  transcribe, the ones a person could not fully hear included; `dev.jsonl` and `test.jsonl` keep clean labels only,
   because the fine-tuning script measures loss on them. Also built: the
   60-second limit on training calls, each gold training line written N times,
   a build with no silver, and leak counts that ignore the time at the end of
@@ -390,3 +391,103 @@ Written the evening this was accepted. Nothing here has run on a GPU.
   which days to score, and for a trained model it must score only the days
   that run held out; the job script (decision 16); the three probes; the
   corpus layout for the four audio variants.
+
+## Changed 2026-12-14, after a review of the training job
+
+Three independent reviews of `infra/aws/train-job.sh` (sources, method, consistency)
+and a second look at numerical precision. Frank's decisions that day are marked.
+Nothing here has run on a GPU.
+
+**Corrections to statements above.**
+
+- **"The chat prefix and the audio are masked" is wrong for the script as shipped.**
+  It masks by position, which holds only with padding on the right, and the
+  `qwen-asr` processor pads on the left. In a batch of mixed lengths every row but
+  the longest is trained mostly on the chat template and the audio placeholders
+  (read at both sources; a reviewer ran the real collator: rows meant to supervise
+  8, 10 and 4 tokens supervised 62, 10 and 123). This answers the padding item
+  under "Open". Evaluation loss is the same mixture.
+- **A checkpoint is saved at the last step whatever the save interval;** only the
+  evaluation there depends on the interval dividing the step count.
+- **An empty transcript is a valid training target** (run on a tiny model by a
+  reviewer), which answers the first item under "Open". The dataset build still
+  leaves no-speech gold out of training; that is now a choice, not a limit.
+- **The first optimizer step has learning rate 0** (warmup starts there), so a
+  one-step run saves the starting model.
+
+**Decision 15 changes: the script is no longer run "as shipped"** (Frank: patch
+it; the practice here is still being worked out, so stay nimble). The launcher
+now changes three things, each stated in its docstring and each checked:
+
+1. **Padding on the right while training,** and a run stops if a batch still
+   starts with padding. Serving is another process and keeps left padding.
+2. **The weights' precision is stated per arm,** `bf16` or `fp32` (below).
+3. **Where the script builds its training arguments:** the step count and seed
+   (the script has an option for neither), evaluation one call at a time (the
+   script leaves 8, and held-out calls have no length limit), and checkpoints
+   without optimizer state.
+
+**Precision is an arm, and comes before the learning rate.**
+
+- **Shown:** the script loads the model in bfloat16 and trains those numbers
+  directly; there are no float32 master weights; the optimizer's state is
+  bfloat16 too.
+- **Shown in a simulation** (synthetic weights of typical size, AdamW, 300
+  steps): in bfloat16 at 2e-5, 86 % of single-step updates round away and 30 %
+  of weights have changed at the end, against 100 % in float32; at 1e-5, 15 %;
+  at 5e-6, 8 %. Average movement is 4.6, 9 and 18 times smaller.
+- **Consistent with it:** measurement 1 above (26 to 33 % of values changed in
+  several matrices of the starting model).
+- **Not shown:** that this costs accuracy on our calls, that float32 weights
+  generalise better, or that a lower rate is better under float32.
+- **So decision 8's first sweep is replaced** by three arms at the same steps,
+  seed, batch and freeze: bfloat16 at 2e-5, float32 at 2e-5, float32 at 5e-6.
+  It compares two precision policies (weights and optimizer state together),
+  not weight rounding alone. The 1e-5 against 2e-5 comparison in bfloat16 would
+  mostly have measured rounding.
+- **Every arm reports** the share of weights changed, at each evaluation and at
+  the end, and the share still changed once rounded to bfloat16, which is how a
+  checkpoint is served (`bakeoff/serve.py`); and `infra/aws/weight_movement.py`
+  compares the saved checkpoint with the starting model by the size of the
+  starting weight. Every arm's transcripts are therefore already "after
+  deployment rounding".
+
+**Decision 3 as applied to a sweep** (Frank: accepted). On the dev days the
+primary measure can only show differences of roughly 8 to 10 points of unit
+precision (a reviewer's estimate from the counts above), so arms are ranked by
+word error rate, with unit precision and text written on no-speech calls as
+guards that must not get worse, and fewer arms are run. Unit precision stays
+the measure a model is finally judged on.
+
+**The rehearsal runs the production path** (Frank: "rehearse what we plan to
+run in production, so if we need to experiment do it there"). It is
+`train-job.sh` itself, not a separate script, and the three precision arms are
+its experiment.
+
+**The baseline arm** is `--steps 1 --save-steps 1`: the starting model saved and
+served the way every arm's checkpoint is, in the same session. The stored
+engine transcripts are not a like-for-like baseline (another session, 256 new
+tokens against the 512 every arm is now served with).
+
+**Decision 1 is now built.** `python3 -m bakeoff dataset --fold-day D` holds out
+one day and always the splits file's test days. `score.py --days arms` scores
+each arm folder on its own build's dev days, pools folds, averages seeds and
+lists each, and refuses arms that cover different days or a build that did not
+hold the test days out.
+
+**What "JOB OK" now means** is in the header of `infra/aws/train-job.sh`. The
+review found it could be printed over partly failed transcription, that logs
+were lost when a late step failed, and that one arm's checkpoints nearly filled
+the disk; each has a check or a fix, and a test that fails without it.
+
+**Backup** (amends ADR 0011): `infra/pi/backup.sh` copies `label/datasets/` and
+`label/train-runs/`. Weights are still not backed up; they are deleted from the
+instance after each arm.
+
+**Still to write before the rehearsal:** its own checks that are not an arm
+(ten calls overfit to their labels; the eight longest training calls in one
+batch, with peak memory; the same example's loss alone and inside a padded
+batch); the three probes; the context-word baseline (decision 7), which needs
+an option in `bakeoff/serve.py`; the audio variants (decision 6). Also open:
+whether the starting model's folder overrides the padding side or has dropout,
+and its exact file names, all of which the first minutes on the instance show.

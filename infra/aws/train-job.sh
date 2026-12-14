@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# One command from a launched instance to one trained arm's transcripts verified on the Pi
+# (ADR 0013 decision 16). Run it from the Mac, in the background, right after launch, so
+# that no step waits on a person: an instance ends itself at its time cap whether or not
+# its results were copied back. Keep the Mac awake for it (`caffeinate -i`).
+#
+#   infra/aws/train-job.sh --ip IP --run mcfrs-asr-N --commit COMMIT --build NAME \
+#       --arm NAME --freeze audio|none --weights bf16|fp32 --steps N --seed N --lr RATE \
+#       [--batch 8] [--save-steps 50] [--score dev|test] [--no-setup] [--keep-weights] \
+#       [--terminate INSTANCE_ID]
+#   infra/aws/train-job.sh --ip IP --commit COMMIT --setup-only
+#
+#   --commit    a commit ID (7 to 40 hex digits) the instance checks out; pushed to GitHub
+#   --build     a dataset build on the Pi, corpus/label/datasets/NAME, made with
+#               --audio-prefix /home/ubuntu/job/label/ (bakeoff/README.md, "Dataset")
+#   --arm       names this run's folder and its transcripts: small letters, digits, dashes
+#   --freeze, --weights, --steps, --seed, --lr   stated for every arm; none has a default
+#   --save-steps an evaluation and a checkpoint every so many steps; must divide --steps,
+#               so that the last step is evaluated (it is saved either way)
+#   --score     which held-out calls the last checkpoint transcribes (default dev; test
+#               once a round)
+#   --no-setup  the instance already has both environments at COMMIT (a second arm)
+#   --keep-weights leave the arm's checkpoints on the instance after JOB OK
+#   --terminate end this instance once the Pi provably holds the results
+#   --setup-only set both environments up and stop, before any audio or label reaches the
+#               instance: the state an image may be made from (ADR 0012)
+#
+# The baseline arm is `--steps 1 --save-steps 1`: the first step's learning rate is 0, so
+# its checkpoint is the starting model, saved and served the way every arm's is.
+#
+# Steps, each of which stops the job when it fails:
+#   1. on the Pi: the build is whole and has the instance's audio prefix; no results for
+#      this run and arm are there yet
+#   2. setup at COMMIT (setup-gpu.sh, setup-train.sh); the checkout is at COMMIT
+#   3. the build and the audio from the Pi; the build checked again on the instance; disk
+#   4. training through train_qwen.py from qwen3-asr-p25-0.6b, into an empty folder; its
+#      log says this arm and a whole checkpoint of the last step; how far the weights
+#      moved from the starting model (weight_movement.py)
+#   5. that checkpoint transcribes the build's held-out calls; one transcript per call
+#   6. transcripts, logs, trainer_state.json, the build's stats.json and splits.json back
+#      to corpus/label/train-runs/RUN/ARM on the Pi; one transcript per call there too
+#   7. a count and checksum of that folder on both sides
+# Weights never leave the instance. From step 4 on, a failure first sends whatever logs
+# exist to corpus/label/train-runs/RUN/ARM.failed on the Pi.
+# Exit 0 and "JOB OK" only when every check held; 1 when a step failed; 2 for a bad command
+# line. With --terminate the instance is ended after JOB OK and only then. Exit 3 when the
+# results are safe but the instance could not be ended.
+set -uo pipefail
+
+PI=apogee-gs
+PI_LABEL='~/mcfrs-dispatch-transcribe/corpus/label'
+CLONE=https://github.com/velezf/mcfrs-dispatch-transcribe
+START_MODEL='~/asr/models/qwen3-asr-p25-0.6b'      # where setup-gpu.sh puts it
+JOB_LABEL=/home/ubuntu/job/label                   # the build's --audio-prefix, less the last slash
+FREE_GB=15                                         # least free disk before training
+PORT=18020                                         # engine-checkpoint.json
+HERE=$(cd "$(dirname "$0")" && pwd)
+IP= RUN= COMMIT= BUILD= ARM= FREEZE= WEIGHTS= STEPS= SEED= LR= BATCH=8 SAVE=50 SCORE=dev
+SETUP=1 SETUP_ONLY=0 KEEP=0 TERMINATE=
+usage() { sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-setup) SETUP=0; shift; continue ;;
+    --setup-only) SETUP_ONLY=1; shift; continue ;;
+    --keep-weights) KEEP=1; shift; continue ;;
+  esac
+  [ $# -ge 2 ] || usage
+  case "$1" in
+    --ip) IP=$2 ;;
+    --run) RUN=$2 ;;
+    --commit) COMMIT=$2 ;;
+    --build) BUILD=$2 ;;
+    --arm) ARM=$2 ;;
+    --freeze) FREEZE=$2 ;;
+    --weights) WEIGHTS=$2 ;;
+    --steps) STEPS=$2 ;;
+    --seed) SEED=$2 ;;
+    --lr) LR=$2 ;;
+    --batch) BATCH=$2 ;;
+    --save-steps) SAVE=$2 ;;
+    --score) SCORE=$2 ;;
+    --terminate) TERMINATE=$2 ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+whole() { [[ "$1" =~ ^[0-9]+$ ]]; }
+[[ "$IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || usage
+[[ "$COMMIT" =~ ^[0-9a-f]{7,40}$ ]] || usage
+if [ "$SETUP_ONLY" = 0 ]; then
+  [[ "$RUN" =~ ^mcfrs-asr-[0-9]+$ ]] || usage
+  [[ "$BUILD" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || usage
+  [[ "$ARM" =~ ^[a-z0-9][a-z0-9-]*$ ]] || usage
+  [[ "$LR" =~ ^[0-9]+(\.[0-9]+)?(e-?[0-9]+)?$ ]] || usage
+  [ "$FREEZE" = audio ] || [ "$FREEZE" = none ] || usage
+  [ "$WEIGHTS" = bf16 ] || [ "$WEIGHTS" = fp32 ] || usage
+  [ "$SCORE" = dev ] || [ "$SCORE" = test ] || usage
+  whole "$STEPS" && whole "$SEED" && whole "$BATCH" && whole "$SAVE" || usage
+  [ "$STEPS" -ge 1 ] && [ "$SAVE" -ge 1 ] && [ "$BATCH" -ge 1 ] && [ $((STEPS % SAVE)) -eq 0 ] || usage
+fi
+
+B="$JOB_LABEL/datasets/$BUILD"
+OUT="~/job/out/$RUN/$ARM"
+SC="~/job/score/$ARM"
+CHECKS="python3 infra/aws/job_checks.py"
+bk() { ssh -i ~/.ssh/mcfrs-bakeoff -o UserKnownHostsFile="$HOME/.ssh/known_hosts.mcfrs-bakeoff" -o BatchMode=yes \
+           -o ConnectTimeout=15 -o ServerAliveInterval=30 "ubuntu@$IP" "$@"; }
+pi() { ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 "$PI" "$@"; }
+step() { echo "=== $(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
+die() { echo "JOB FAILED: $*"; exit 1; }
+salvage() {   # best effort: whatever logs exist, to the Pi, under a name that blocks no retry
+  bk "mkdir -p $OUT && cd ~/job/out/$RUN && { cp ~/train/$ARM/checkpoint-*/trainer_state.json $ARM/ ; cp -r $SC/logs $ARM/server-logs ; cp $SC/runs/$RUN.$ARM/results.json $ARM/ ; } 2>/dev/null; rm -rf $ARM.failed && cp -r $ARM $ARM.failed && tar -C ~/job/out -cf - $RUN/$ARM.failed" </dev/null \
+    | pi "mkdir -p $PI_LABEL/train-runs && tar -C $PI_LABEL/train-runs -xf - # the logs of a failed arm"
+}
+die_late() {
+  echo "JOB FAILED: $*"
+  if salvage; then echo "logs salvaged to corpus/label/train-runs/$RUN/$ARM.failed on the Pi"; else echo "logs NOT salvaged"; fi
+  exit 1
+}
+
+if [ "$SETUP_ONLY" = 0 ]; then
+  step "on the Pi: build $BUILD is whole, nothing yet for $RUN/$ARM"
+  pi "cd $PI_LABEL && [ ! -e train-runs/$RUN/$ARM ] && python3 - build datasets/$BUILD --prefix $JOB_LABEL/ --score $SCORE" < "$HERE/job_checks.py" \
+    || die "the build is not ready, or corpus/label/train-runs/$RUN/$ARM already exists on the Pi"
+fi
+
+if [ "$SETUP" = 1 ]; then
+  step "setup at $COMMIT"
+  bk "[ -d ~/mcfrs-dispatch-transcribe ] || git clone -q $CLONE ~/mcfrs-dispatch-transcribe; cd ~/mcfrs-dispatch-transcribe && git fetch -q && git checkout -q $COMMIT && bash infra/aws/setup-gpu.sh > ~/setup.out 2>&1" </dev/null \
+    || die "setup (see ~/setup.out and ~/asr/setup.log on the instance)"
+  step "training environment"
+  bk "cd ~/mcfrs-dispatch-transcribe && bash infra/aws/setup-train.sh > ~/setup-train.out 2>&1" </dev/null \
+    || die "training environment (see ~/setup-train.out on the instance)"
+fi
+step "the checkout is at $COMMIT"
+bk "cd ~/mcfrs-dispatch-transcribe && case \$(git rev-parse HEAD) in $COMMIT*) ;; *) exit 1 ;; esac" </dev/null \
+  || die "the instance's checkout is not at $COMMIT"
+if [ "$SETUP_ONLY" = 1 ]; then
+  step "SETUP OK: no audio and no labels are on this instance"
+  exit 0
+fi
+
+step "build $BUILD and audio from the Pi"
+pi "cd $PI_LABEL && tar -cf - datasets/$BUILD clips" </dev/null \
+  | bk "mkdir -p $JOB_LABEL && tar -C $JOB_LABEL -xf -" || die "copy to the instance"
+bk "cd ~/mcfrs-dispatch-transcribe && $CHECKS build $B --prefix $JOB_LABEL/ --score $SCORE && [ \$(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) -ge $FREE_GB ]" </dev/null \
+  || die "the build on the instance is not the one on the Pi, or under $FREE_GB GB of disk is free"
+
+step "train $ARM: freeze $FREEZE, weights $WEIGHTS, $STEPS steps, seed $SEED, lr $LR, batch $BATCH"
+bk "rm -rf ~/train/$ARM $OUT && mkdir -p ~/train $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN arm $ARM commit $COMMIT build $BUILD freeze $FREEZE weights $WEIGHTS steps $STEPS seed $SEED lr $LR batch $BATCH save_steps $SAVE scored $SCORE' > $OUT/arm.txt && { df -h ~; nvidia-smi; } > $OUT/machine.txt 2>&1; env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/train_qwen.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --freeze $FREEZE --weights $WEIGHTS --max_steps $STEPS --seed $SEED --model_path $START_MODEL --train_file $B/train.jsonl --eval_file $B/dev.jsonl --output_dir ~/train/$ARM --batch_size $BATCH --grad_acc 1 --lr $LR --save_steps $SAVE --save_total_limit 2 > $OUT/train.log 2>&1" </dev/null \
+  || die_late "training (train.log)"
+bk "cd ~/mcfrs-dispatch-transcribe && $CHECKS trainlog $OUT/train.log --freeze $FREEZE --steps $STEPS --seed $SEED --weights $WEIGHTS" </dev/null \
+  || die_late "the training log does not show this arm finished as stated"
+bk "cd ~/mcfrs-dispatch-transcribe && env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/weight_movement.py $START_MODEL ~/train/$ARM/checkpoint-$STEPS --json $OUT/weights.json > $OUT/weights.txt 2>&1" </dev/null \
+  || die_late "comparing the checkpoint with the starting model (weights.txt)"
+
+step "transcribe the $SCORE calls with checkpoint-$STEPS"
+bk "! curl -s -m 2 -o /dev/null http://127.0.0.1:$PORT/health && rm -rf $SC && mkdir -p $SC && cp $B/$SCORE.manifest.json $SC/manifest.json && ln -s $JOB_LABEL/clips $SC/clips && cd ~/mcfrs-dispatch-transcribe && sed -e 's|ARM_NAME|$ARM|' -e \"s|CHECKPOINT_DIR|\$HOME/train/$ARM/checkpoint-$STEPS|\" infra/aws/engine-checkpoint.json > $SC/spec.json && python3 -m bakeoff.machine_run --spec $SC/spec.json --asr ~/asr --corpus $SC --prefix $RUN > $OUT/transcribe.log 2>&1" </dev/null \
+  || die_late "transcribing (transcribe.log), or a server was already answering on port $PORT"
+bk "cd ~/mcfrs-dispatch-transcribe && $CHECKS transcripts $SC/manifest.json $SC/runs/$RUN.$ARM" </dev/null \
+  || die_late "not every held-out call has a transcript"
+
+step "results back"
+bk "rm -rf $OUT/transcripts $OUT/versions $OUT/server-logs && cp -r $SC/runs/$RUN.$ARM $OUT/transcripts && cp -r $SC/logs $OUT/server-logs && cp -r ~/asr/versions $OUT/versions && cp ~/train/$ARM/checkpoint-$STEPS/trainer_state.json $SC/machine-run.$RUN.json $B/stats.json $B/splits.json $OUT/ && tar -C ~/job/out -cf - $RUN/$ARM" </dev/null \
+  | pi "mkdir -p $PI_LABEL/train-runs && tar -C $PI_LABEL/train-runs -xf -" || die "copy back"
+pi "cd $PI_LABEL && python3 - transcripts datasets/$BUILD/$SCORE.manifest.json train-runs/$RUN/$ARM/transcripts" < "$HERE/job_checks.py" \
+  || die "the Pi does not hold a transcript for every held-out call"
+
+step "verify"
+LIST="for r in $RUN/$ARM; do echo \"\$r \$(find \$r -type f | wc -l | tr -d ' ') \$(find \$r -type f | LC_ALL=C sort | xargs cat | md5sum | cut -c1-12)\"; done"
+there=$(bk "cd ~/job/out && $LIST" </dev/null) || die "listing on the instance"
+here=$(pi "cd $PI_LABEL/train-runs && $LIST" </dev/null) || die "listing on the Pi"
+echo "instance:"; echo "$there"; echo "Pi:"; echo "$here"
+[ -n "$there" ] && [ "$there" = "$here" ] || die "the results on the instance and the Pi differ"
+step "JOB OK"
+echo "Score it on the Pi, the baseline arm first; more folders under one name are seeds or folds:"
+echo "  uv run python -m mcfrs_transcribe.score --corpus corpus/label --splits config/splits.json --days arms --system BASELINE=corpus/label/train-runs/$RUN/BASELINE_ARM --system $ARM=corpus/label/train-runs/$RUN/$ARM"
+
+if [ "$KEEP" = 0 ]; then
+  bk "rm -rf ~/train/$ARM" </dev/null || echo "the arm's checkpoints could not be deleted from the instance"
+fi
+if [ -n "$TERMINATE" ]; then
+  step "terminate $TERMINATE"
+  (cd "$HERE/../.." && "${PYTHON:-python3}" -m bakeoff.aws terminate "$TERMINATE") \
+    || { echo "STILL ALIVE: $TERMINATE could not be ended. Run infra/aws/status.sh, then stop-all.sh."; exit 3; }
+fi

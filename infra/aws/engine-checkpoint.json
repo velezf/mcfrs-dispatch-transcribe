@@ -1,0 +1,29 @@
+{
+ "about": "One engine for bakeoff.machine_run: a checkpoint written by infra/aws/train_qwen.py, served like qwen3-asr-p25-0.6b in engines-gpu.json, but with room for 512 new tokens, not 256: a transcript in the style guide's form is longer than a raw one, and the baseline arm is served by this same entry. infra/aws/train-job.sh fills in ARM_NAME and CHECKPOINT_DIR on the instance.",
+ "engines": [
+  {
+   "name": "ARM_NAME",
+   "port": 18020,
+   "timeout_s": 120,
+   "server": [
+    "env",
+    "-u",
+    "LD_LIBRARY_PATH",
+    "{asr}/venv-qwen/bin/python",
+    "-m",
+    "bakeoff.serve",
+    "--backend",
+    "qwen",
+    "--model",
+    "CHECKPOINT_DIR",
+    "--port",
+    "{port}",
+    "--language",
+    "English",
+    "--max-new-tokens",
+    "512"
+   ],
+   "notes": "a training arm's checkpoint; qwen-asr, bfloat16"
+  }
+ ]
+}

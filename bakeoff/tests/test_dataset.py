@@ -181,12 +181,18 @@ class Build(BuildCase):
         other = self.dir / "datasets" / "again"
         stats = self.build(out=other)
         names = sorted(p.name for p in self.out.iterdir())
-        self.assertEqual(names, ["dev.calls.jsonl", "dev.jsonl", "dev.nemo.jsonl", "stats.json",
-                                 "test.calls.jsonl", "test.jsonl", "test.nemo.jsonl",
+        self.assertEqual(names, ["dev.jsonl", "dev.manifest.json", "dev.nemo.jsonl", "splits.json",
+                                 "stats.json", "test.jsonl", "test.manifest.json", "test.nemo.jsonl",
                                  "train.jsonl", "train.nemo.jsonl"])
         for name in names:
             self.assertEqual((self.out / name).read_bytes(), (other / name).read_bytes(), name)
         self.assertEqual(sorted(stats["sha256"]), [n for n in names if n != "stats.json"])
+
+    def test_the_build_keeps_the_splits_it_was_made_with_for_the_scorer(self):
+        self.label_all()
+        self.build()
+        self.assertEqual(dataset.load_splits(self.out / "splits.json"),
+                         {"test": ["2026-12-03"], "dev": ["2026-12-04"]})
 
     def test_outputs_are_private(self):
         self.label_all()
@@ -198,15 +204,21 @@ class Build(BuildCase):
 class HeldOutCalls(BuildCase):
     """ADR 0013 decision 4: every gold call on a held-out day is transcribed and scored."""
 
+    def to_score(self, split):
+        """The split's manifest, read the way the engine harness reads a corpus's."""
+        folder = self.root / ("as-corpus-" + split)
+        folder.mkdir(exist_ok=True)
+        (folder / "manifest.json").write_bytes((self.out / (split + ".manifest.json")).read_bytes())
+        return corpus.load_manifest(folder)
+
     def test_every_gold_call_on_a_held_out_day_is_listed_marked_or_not(self):
         self.gold(self.a)
         self.gold(self.test_clip, "Engine [?].")
         self.gold(self.dev_clip, "", no_speech=True)
         stats = self.build(audio_prefix="/d/")
-        self.assertEqual(self.lines("test.calls.jsonl"),
-                         [{"audio": "/d/clips/%s.wav" % self.test_clip, "clip": self.test_clip}])
-        self.assertEqual(self.lines("dev.calls.jsonl"),
-                         [{"audio": "/d/clips/%s.wav" % self.dev_clip, "clip": self.dev_clip}])
+        by_id = {c["id"]: c for c in corpus.load_manifest(self.dir)}
+        self.assertEqual(self.to_score("test"), [by_id[self.test_clip]])       # the corpus's own entry,
+        self.assertEqual(self.to_score("dev"), [by_id[self.dev_clip]])         # path relative to a corpus
         self.assertEqual(self.ids_in("test.jsonl"), [])          # the evaluation file: clean labels only
         self.assertEqual(self.ids_in("dev.jsonl"), [])
         self.assertEqual(stats["splits"]["test"]["calls_to_score"], 1)
@@ -216,15 +228,15 @@ class HeldOutCalls(BuildCase):
     def test_a_clean_gold_call_is_in_both_files(self):
         self.label_all()
         self.build()
-        self.assertEqual([x["clip"] for x in self.lines("test.calls.jsonl")], [self.test_clip])
+        self.assertEqual([c["id"] for c in self.to_score("test")], [self.test_clip])
         self.assertEqual(self.ids_in("test.jsonl"), [self.test_clip])
 
     def test_silver_and_unlabeled_calls_are_not_listed_and_no_label_text_is(self):
         self.silver(self.test_clip)
         self.gold(self.dev_clip, "Engine 714, chest pain.")
         self.build()
-        self.assertEqual(self.lines("test.calls.jsonl"), [])
-        self.assertNotIn("Engine", (self.out / "dev.calls.jsonl").read_text())
+        self.assertEqual(self.to_score("test"), [])
+        self.assertNotIn("Engine", (self.out / "dev.manifest.json").read_text())
 
     def test_a_listed_call_without_its_audio_is_refused(self):
         self.gold(self.test_clip, "Engine [?].")
@@ -367,6 +379,27 @@ class Cli(BuildCase):
         self.assertIn("train 1 clips, 2 lines", buf.getvalue())
         self.assertIn("training texts also in dev: 0", buf.getvalue())
         self.assertIn("to score: dev 0, test 0", buf.getvalue())
+
+    def fold(self, day, *more):
+        splits = self.root / "splits.json"
+        splits.write_text(json.dumps(self.splits))                  # test 2026-12-03, dev 2026-12-04
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return cli.main(["dataset", "--corpus", str(self.dir), "--splits", str(splits), "--out", str(self.out),
+                             "--fold-day", day, *more])
+
+    def test_a_fold_holds_out_one_day_and_always_the_test_days(self):
+        self.label_all()
+        self.assertEqual(self.fold("2026-12-02"), 0)
+        self.assertEqual(dataset.load_splits(self.out / "splits.json"), {"test": ["2026-12-03"], "dev": ["2026-12-02"]})
+        self.assertEqual(self.ids_in("dev.jsonl"), [self.a, self.b, self.c])
+        self.assertEqual(self.ids_in("train.jsonl"), [self.dev_clip])       # the usual dev day trains in this fold
+        self.assertEqual(self.ids_in("test.jsonl"), [self.test_clip])
+
+    def test_a_fold_on_a_test_day_or_a_day_that_is_not_a_date_is_refused(self):
+        self.label_all()
+        self.assertEqual(self.fold("2026-12-03"), 2)
+        self.assertEqual(self.fold("tuesday"), 2)
+        self.assertFalse(self.out.exists())
 
     def test_bad_splits_file_exits_2(self):
         splits = self.root / "splits.json"

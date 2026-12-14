@@ -11,7 +11,10 @@ The protocol, the identity and the machines are `docs/adr/0007-aws-bakeoff-proto
 | `status.sh` | Lists what is alive and changes nothing. |
 | `versions.env` | Every pinned commit and model revision; both setup scripts read it. |
 | `setup-gpu.sh`, `setup-arm.sh` | Set up a GPU machine (the DLAMI) or the Graviton machine (Ubuntu arm64): runtimes, models and versions, in `~/asr`. |
-| `setup-train.sh`, `prep-audio.sh`, `train_qwen.py` | Training (ADR 0013): the training environment; the audio preparation the starting checkpoint was trained on; Qwen's fine-tuning script run as shipped, with the audio encoder frozen or not as stated on the command line. Not run on a GPU yet. |
+| `setup-train.sh`, `prep-audio.sh`, `train_qwen.py` | Training (ADR 0013): the training environment; the audio preparation the starting checkpoint was trained on; a launcher around Qwen's fine-tuning script, whose docstring lists what it changes (padding side, weight precision, step count and seed) and what it refuses. Not run on a GPU yet. |
+| `train-job.sh`, `engine-checkpoint.json` | One training arm as one command (ADR 0013 decision 16). Its header lists the steps and what "JOB OK" means; `--setup-only` is the state an image may be made from; `--steps 1 --save-steps 1` is the baseline arm. Weights stay on the instance and are deleted after each arm. Tested with a fake `ssh` and by running its remote command strings locally; not run on a GPU yet. |
+| `job_checks.py` | The checks the job makes, each of which can fail: a dataset build is whole and is the one built, there is one transcript per held-out call, a training log shows the stated arm finished. |
+| `weight_movement.py` | How far a checkpoint's weights moved from the starting model, by the size of the starting weight, and how much of that survives rounding to bfloat16. Run by the job on every arm. Needs torch. |
 | `run-job.sh` | Steps 2 to 5 of the run checklist as one command: setup, audio over, engines, transcripts back to the Pi, then counts and checksums compared on both sides. |
 | `engines-gpu.json`, `engines-arm.json` | Each machine's engine list for `python3 -m bakeoff.machine_run`. |
 | `hf_fetch.py` | Downloads model files at a pinned revision (stdlib only). |

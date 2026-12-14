@@ -37,9 +37,16 @@
   and the plan: gold on more days first, a rehearsal that tests the path,
   then runs compared at equal steps with seeds. Built, never run on a GPU:
   `infra/aws/prep-audio.sh`, `train_qwen.py`, `setup-train.sh`. To write
-  before the rehearsal: its "Consequences", less the scorer and the dataset
-  build changes (both written; the build does not yet train on no-speech
-  gold, which waits on whether the script accepts an empty transcript).
+  before the rehearsal: ADR 0013, "Changed 2026-12-14", last paragraph.
+- **The training job was reviewed on 2026-12-14** by three independent
+  reviews, and rewritten. What changed and why is in ADR 0013, "Changed
+  2026-12-14": Qwen's script trains on the wrong tokens unless padding is
+  set to the right (now patched and checked); weights stored in bfloat16
+  lose most small updates, so precision is the rehearsal's first experiment
+  (bfloat16 at 2e-5, float32 at 2e-5, float32 at 5e-6); arms are ranked by
+  word error rate with unit precision as a guard; the rehearsal is
+  `infra/aws/train-job.sh` itself. The scorer now handles seeds and folds
+  (`--days arms`), and `dataset --fold-day` builds one fold.
 - **The scorer is written** (`mcfrs_transcribe/score.py`; its docstring is
   the authority for what it counts): unit precision at coverage against the
   gold label records, word errors, box area and time beside it, intervals by

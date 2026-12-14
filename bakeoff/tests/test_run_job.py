@@ -31,7 +31,7 @@ with open(os.environ["FAKE_LOG"], "a") as f:
 if not sys.stdin.isatty():
     sys.stdin.buffer.read()
 fail = os.environ.get("FAKE_FAIL", "")
-if fail and fail in cmd:
+if fail and fail in cmd and os.environ.get("FAKE_FAIL_HOST", host) == host:
     sys.stderr.write("fake ssh: failing %s\n" % fail)
     sys.exit(1)
 if "md5sum" in cmd:

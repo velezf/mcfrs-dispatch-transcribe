@@ -78,6 +78,8 @@ def parse_args(argv):
     d.add_argument("--gold-repeat", type=int, default=1,
                    help="write each gold training line this many times (default: %(default)s)")
     d.add_argument("--no-silver", action="store_true", help="train on gold only")
+    d.add_argument("--fold-day", help="one fold of leave-one-day-out: hold out this shift day as dev, in place of "
+                                      "the splits file's dev days, which then train; its test days stay held out")
     d.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
 
     p = sub.add_parser("report", help="score every run and write report.md into the corpus")
@@ -168,7 +170,12 @@ def cmd_archive(a):
 
 
 def cmd_dataset(a):
-    stats = dataset.build(a.corpus, dataset.load_splits(a.splits), a.out, a.audio_prefix,
+    splits = dataset.load_splits(a.splits)
+    if a.fold_day:
+        if a.fold_day in splits["test"]:
+            raise dataset.DatasetError("%s is a test day: a fold never scores or trains on one" % a.fold_day)
+        splits = dataset.load_splits_value({"test": splits["test"], "dev": [a.fold_day]})
+    stats = dataset.build(a.corpus, splits, a.out, a.audio_prefix,
                           max_train_seconds=a.max_train_seconds, gold_repeat=a.gold_repeat,
                           silver=not a.no_silver)
     for split in dataset.SPLITS:

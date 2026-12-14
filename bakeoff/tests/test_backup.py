@@ -168,6 +168,32 @@ class Backup(unittest.TestCase):
         self.assertIn("backed up", r.stdout)
         self.assertIn("8 files", r.stdout.split("label files")[1])      # 4 as before, 3 transcripts, 1 manifest
 
+    def training(self):
+        """A dataset build and one arm's results (ADR 0013): the Pi holds the only copy once the instance ends."""
+        for rel in ("datasets/v3/train.jsonl", "datasets/v3/stats.json",
+                    "train-runs/mcfrs-asr-1/frozen-s1/arm.txt", "train-runs/mcfrs-asr-1/frozen-s1/transcripts/clip1.txt"):
+            f = self.corpus / "label" / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("x")
+
+    def test_dataset_builds_and_training_results_go_along(self):
+        self.training()
+        r = self.run_backup()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        remote = self.remote(LABELS)
+        for key in ("label/datasets/v3/train.jsonl", "label/datasets/v3/stats.json",
+                    "label/train-runs/mcfrs-asr-1/frozen-s1/arm.txt",
+                    "label/train-runs/mcfrs-asr-1/frozen-s1/transcripts/clip1.txt"):
+            self.assertIn(key, remote)
+        self.assertIn("8 files", r.stdout.split("label files")[1])      # 4 as before, 2 of the build, 2 of the arm
+
+    def test_a_training_result_missing_from_the_bucket_fails(self):
+        self.training()
+        self.world({"lose": [LABELS + "/label/train-runs/mcfrs-asr-1/frozen-s1/transcripts/clip1.txt"]})
+        r = self.run_backup()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("train-runs/mcfrs-asr-1/frozen-s1/transcripts", r.stdout + r.stderr)
+
     def test_an_engine_transcript_missing_from_the_bucket_fails_and_names_its_folder(self):
         self.runs()
         for key in ("label/runs/g6.xlarge.two/clip1.txt", "label-short/runs/g6.xlarge.one/clip9.txt"):

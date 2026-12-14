@@ -349,7 +349,7 @@ python3 -m bakeoff dataset --splits splits.json --out corpus/datasets/v1
   the machine that trains.
 - **Training options** (ADR 0013): `--max-train-seconds`, `--gold-repeat`, `--no-silver`.
   What each does is in the same docstring; `stats.json` records the ones used.
-- **`dev.calls.jsonl` and `test.calls.jsonl`** list every gold call on the held-out days
+- **`dev.manifest.json` and `test.manifest.json`** list every gold call on the held-out days
   for a model to transcribe; `mcfrs_transcribe/score.py` scores the result.
 - **It prints counts only.** `stats.json` holds them per split, shift day and day or night,
   with the sha256 of each file; the same inputs give the same bytes.

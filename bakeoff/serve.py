@@ -35,6 +35,9 @@ def _load_16k_mono(path):
     return audio
 
 
+MAX_NEW_TOKENS = 256      # what every engine transcript so far was made with
+
+
 class NemoBackend:
     """NVIDIA NeMo ASR models (Parakeet-TDT 0.6B v3)."""
     name = "nemo"
@@ -60,14 +63,14 @@ class QwenBackend:
     """Qwen3-ASR through the official qwen-asr package (stock 0.6B and 1.7B, the P25 fine-tune)."""
     name = "qwen"
 
-    def __init__(self, model, language=None):
+    def __init__(self, model, language=None, max_new_tokens=None):
         import torch
         from qwen_asr import Qwen3ASRModel
         self.model, self._language = model, language
         cuda = torch.cuda.is_available()
         self._asr = Qwen3ASRModel.from_pretrained(
             model, dtype=torch.bfloat16 if cuda else torch.float32,
-            device_map="cuda:0" if cuda else "cpu", max_new_tokens=256)
+            device_map="cuda:0" if cuda else "cpu", max_new_tokens=max_new_tokens or MAX_NEW_TOKENS)
 
     def transcribe(self, path):
         [result] = self._asr.transcribe(audio=(_load_16k_mono(path), SAMPLE_RATE), language=self._language)
@@ -163,13 +166,18 @@ def main(argv=None):
     p.add_argument("--backend", required=True, help="one of: %s" % ", ".join(sorted(BACKENDS)))
     p.add_argument("--model", required=True, help="Hugging Face model ID or local path")
     p.add_argument("--language", default=None, help="force a language where the backend supports it")
+    p.add_argument("--max-new-tokens", type=int, default=None,
+                   help="the longest transcript the qwen backend may write (default: %d)" % MAX_NEW_TOKENS)
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, required=True)
     args = p.parse_args(argv)
     if args.backend not in BACKENDS:
         p.error("unknown backend %r (known: %s)" % (args.backend, ", ".join(sorted(BACKENDS))))
     t0 = time.monotonic()
-    backend = BACKENDS[args.backend](args.model, language=args.language)
+    options = {"max_new_tokens": args.max_new_tokens} if args.max_new_tokens else {}
+    if options and args.backend != "qwen":
+        p.error("--max-new-tokens is for the qwen backend")
+    backend = BACKENDS[args.backend](args.model, language=args.language, **options)
     print("serve: %s %s loaded in %.1f s" % (args.backend, args.model, time.monotonic() - t0), file=sys.stderr)
     server = make_server(backend, args.host, args.port, log=sys.stderr)
     print("serve: listening on http://%s:%d" % server.server_address[:2], file=sys.stderr, flush=True)

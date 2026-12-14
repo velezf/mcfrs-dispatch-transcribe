@@ -10,7 +10,9 @@
 #   raw bucket     archive/<talkgroup>/<UTC day>/<stem>.wav and .json
 #   labels bucket  label/labels/, label/manifest.json, label/merge-batches/ (if any),
 #                  label/config/splits.json, label/runs/ (the engines' transcripts),
-#                  label-short/manifest.json and label-short/runs/ (if any)
+#                  label-short/manifest.json and label-short/runs/ (if any),
+#                  label/datasets/ and label/train-runs/ (dataset builds and each training
+#                  arm's transcripts and logs; never weights, which stay on the instance)
 #
 # After copying it lists both buckets and compares every file's size with the Pi's.
 # "backed up" is printed only when that comparison finds no difference.
@@ -71,6 +73,11 @@ if [ -d "$label/merge-batches" ]; then
   step "the merge batches" s3 sync "$label/merge-batches" "s3://$LABELS_BUCKET/label/merge-batches"
 fi
 # The engines' transcripts can be made again from the audio, but only with a GPU run.
+for extra in datasets train-runs; do      # dataset builds and training results (ADR 0013)
+  if [ -d "$label/$extra" ]; then
+    step "label/$extra" s3 sync "$label/$extra" "s3://$LABELS_BUCKET/label/$extra"
+  fi
+done
 if [ -d "$label/runs" ]; then
   step "the engines' transcripts" s3 sync "$label/runs" "s3://$LABELS_BUCKET/label/runs"
 fi
@@ -150,7 +157,9 @@ for path, key in ((os.path.join(label, "manifest.json"), "label/manifest.json"),
 batches = os.path.join(label, "merge-batches")
 if os.path.isdir(batches):
     labels_here.update(tree(batches, "label/merge-batches"))
-for folder, prefix in ((os.path.join(label, "runs"), "label/runs"), (os.path.join(short, "runs"), "label-short/runs")):
+for folder, prefix in ((os.path.join(label, "runs"), "label/runs"), (os.path.join(short, "runs"), "label-short/runs"),
+                       (os.path.join(label, "datasets"), "label/datasets"),
+                       (os.path.join(label, "train-runs"), "label/train-runs")):
     if os.path.isdir(folder):
         labels_here.update(tree(folder, prefix))
 

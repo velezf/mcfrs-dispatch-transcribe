@@ -1,12 +1,25 @@
 """Score transcripts against the gold label records (ADR 0013 decisions 1, 3 and 4).
 
     uv run python -m mcfrs_transcribe.score --corpus corpus/label --splits config/splits.json \\
-        --system NAME[=FOLDER] [--system ...] [--days not-test|dev|test] [--json FILE] [--boot N] [--seed N]
+        --system NAME[=FOLDER[,FOLDER...]] [--system ...] [--days not-test|dev|test|arms] \\
+        [--json FILE] [--boot N] [--seed N]
 
-A system is an engine named in the label records (`NAME`), or a folder of `<clip>.txt`
-files (`NAME=FOLDER`), which is how a trained model's output arrives. Every system needs a
-transcript for every scored call: a missing one is refused, an empty one is scored as
-nothing reported.
+A system is an engine named in the label records (`NAME`), or folders (`NAME=FOLDER,...`).
+A folder is either plain, `<clip>.txt` files for every scored call, or an *arm folder* as
+`infra/aws/train-job.sh` leaves it: `transcripts/`, the `splits.json` of the build it
+trained on, and `arm.txt` with its seed. Every system needs a transcript for every scored
+call: a missing one is refused, an empty one is scored as nothing reported.
+
+**Seeds.** Several folders under one name are seeds of one arm. Its value is the mean over
+seeds, each seed is listed, and the interval resamples the seeds as well as the calls. With
+two or three seeds that interval understates what another seed could do; the per-seed lines
+are the honest picture of the spread.
+
+**Folds.** With `--days arms` the days come from the arm folders: each is scored on the dev
+days of its own build, so no model is scored on a day it trained on, and folds that held
+out different days are pooled before anything is compared (ADR 0013 decision 1). Refused:
+arms that cover different days, a fold with other seeds than the next, a build whose test
+days are not the splits file's (it would have trained on them).
 
 **Which calls.** Every call whose label in force is gold, on the days `--days` names:
 
@@ -15,6 +28,7 @@ nothing reported.
 - `dev`: the splits file's dev days. Right for a trained model, with the splits file of
   the build it trained on: gold it trained on says nothing about it.
 - `test`: the test days, which ADR 0013 allows once per round.
+- `arms`: the arm folders' own dev days ("Folds" above).
 
 **The primary measure** is unit precision at the coverage reached: of the units a system
 names, how many the gold names (precision), and of the units the gold names, how many the
@@ -59,7 +73,8 @@ from mcfrs_transcribe import silver_checks
 BOOT = 2000
 SEED = 13
 STAGE = "before matching"
-DAYS = {"not-test": "outside the test days", "dev": "on the dev days", "test": "on the test days"}
+DAYS = {"not-test": "outside the test days", "dev": "on the dev days", "test": "on the test days",
+        "arms": "on the arms' own held-out days"}
 RATES = ("precision", "coverage", "wer")
 
 _PAUSE = re.compile(r"[,.;:!?]+")
@@ -68,6 +83,7 @@ _LONGEST = max(len(name) for name in _NAMES)
 _DISPATCH_FORM = re.compile(      # "PE708", "A708B", "M 708": capitals only, small letters are words
     r"\b(" + "|".join(sorted(silver_checks._PREFIXES, key=len, reverse=True)) + r") ?(\d{3})([A-Z]?)\b")
 _LETTERS = {name.casefold(): name[0] for name in silver_checks._PHONETIC}
+_SEED = re.compile(r"\bseed (\d+)\b")
 
 
 class ScoreError(Exception):
@@ -198,38 +214,99 @@ def _interval(values: list[float | None]) -> list[float] | None:
     return [kept[int(0.025 * len(kept))], kept[min(len(kept) - 1, int(0.975 * len(kept)))]]
 
 
-def _load(corpus_dir: Path, spec: str, clip_ids: Sequence[str]) -> tuple[str, dict[str, str]]:
-    name, _, folder = spec.partition("=")
-    if not name:
-        raise ScoreError("a system needs a name: NAME or NAME=FOLDER, not %r" % spec)
-    if folder:
-        if not Path(folder).is_dir():
-            raise ScoreError("system %s: %s is not a folder" % (name, folder))
-        texts = {}
-        for c in clip_ids:
-            try:
-                texts[c] = (Path(folder) / (c + ".txt")).read_text()
-            except FileNotFoundError:
-                pass
-    else:
-        texts = {c: t[name] for c in clip_ids if name in (t := labels.transcripts(corpus_dir, c))}
+def _read(name: str, folder: Path, clip_ids: Sequence[str]) -> dict[str, str]:
+    """`<clip>.txt` for each of `clip_ids` in `folder`; a missing one is refused."""
+    if not folder.is_dir():
+        raise ScoreError("system %s: %s is not a folder" % (name, folder))
+    texts = {}
+    for c in clip_ids:
+        try:
+            texts[c] = (folder / (c + ".txt")).read_text()
+        except FileNotFoundError:
+            pass
+    _whole(name, texts, clip_ids)
+    return texts
+
+
+def _whole(name: str, texts: Mapping, clip_ids: Sequence[str]) -> None:
     lacking = [c for c in clip_ids if c not in texts]
     if lacking:
         raise ScoreError("system %s has no transcript for %d of %d scored calls (first: %s)"
                          % (name, len(lacking), len(clip_ids), lacking[0]))
-    return name, texts
+
+
+def _arm(name: str, folder: Path, test_days: Sequence[str]) -> tuple[tuple[str, ...], int]:
+    """An arm folder's dev days and seed; refused when its build did not hold the test days out."""
+    built = dataset.load_splits(folder / "splits.json")
+    if built["test"] != sorted(set(test_days)):
+        raise ScoreError("system %s: %s was built with test days %s, not the splits file's %s: it may have "
+                         "trained on the test days" % (name, folder, built["test"], sorted(set(test_days))))
+    try:
+        seed = _SEED.search((folder / "arm.txt").read_text())
+    except OSError:
+        seed = None
+    if seed is None:
+        raise ScoreError("system %s: %s has no arm.txt naming its seed" % (name, folder))
+    return tuple(built["dev"]), int(seed.group(1))
+
+
+def _systems(specs: Sequence[str], test_days: Sequence[str], days: str) -> dict:
+    """{name: None for an engine | [plain folders] | {dev days: {seed: transcripts folder}}}."""
+    if not specs:
+        raise ScoreError("name at least one system to score")
+    out: dict = {}
+    for spec in specs:
+        name, _, rest = spec.partition("=")
+        if not name:
+            raise ScoreError("a system needs a name: NAME or NAME=FOLDER, not %r" % spec)
+        if name in out:
+            raise ScoreError("system %s is named twice" % name)
+        folders = [Path(f) for f in rest.split(",") if f]
+        arms = [f for f in folders if (f / "splits.json").is_file()]
+        if not folders:
+            out[name] = None
+        elif not arms:
+            out[name] = folders
+        elif len(arms) != len(folders):
+            raise ScoreError("system %s mixes arm folders with plain ones" % name)
+        elif days != "arms":
+            raise ScoreError("system %s is given as arm folders: score them with --days arms" % name)
+        else:
+            folds: dict = {}
+            for f in arms:
+                dev, seed = _arm(name, f, test_days)
+                if seed in folds.setdefault(dev, {}):
+                    raise ScoreError("system %s has seed %d twice for the days %s" % (name, seed, ", ".join(dev)))
+                folds[dev][seed] = f / "transcripts"
+            if len({tuple(sorted(by_seed)) for by_seed in folds.values()}) != 1:
+                raise ScoreError("system %s: every fold needs the same seeds, got %s" % (
+                    name, "; ".join("%s: %s" % (", ".join(dev), sorted(by)) for dev, by in sorted(folds.items()))))
+            out[name] = folds
+    return out
+
+
+def _mean(values: Sequence[float | None]) -> float | None:
+    return None if any(v is None for v in values) else sum(values) / len(values)
 
 
 def score(corpus_dir, splits: Mapping, systems: Sequence[str], days: str = "not-test",
           boot: int = BOOT, seed: int = SEED) -> dict:
     """The report for `systems` on the gold calls of the chosen days."""
     corpus_dir = Path(corpus_dir)
-    if not systems:
-        raise ScoreError("name at least one system to score")
     if days not in DAYS:
         raise ScoreError("days is one of %s, not %r" % (", ".join(DAYS), days))
     which = days
-    named = set(splits["dev" if which == "dev" else "test"])
+    given = _systems(systems, splits["test"], which)
+    if which == "arms":
+        covered = {name: sorted(d for dev in folds for d in dev) for name, folds in given.items() if isinstance(folds, dict)}
+        if not covered:
+            raise ScoreError("--days arms needs at least one arm folder (a folder with splits.json) to say which days")
+        if len({tuple(c) for c in covered.values()}) != 1:
+            raise ScoreError("the arms do not cover the same days: %s"
+                             % "; ".join("%s: %s" % (n, ", ".join(c)) for n, c in covered.items()))
+        named = set(next(iter(covered.values())))
+    else:
+        named = set(splits["dev" if which == "dev" else "test"])
     calls = []
     for clip in sorted(bakeoff_corpus.load_manifest(corpus_dir), key=lambda c: c["id"]):
         day = dataset.shift_day(clip["start"])
@@ -246,18 +323,43 @@ def score(corpus_dir, splits: Mapping, systems: Sequence[str], days: str = "not-
     report = {"stage": STAGE, "days": sorted(set(days)), "calls": len(calls), "boot": boot, "seed": seed,
               "scored": which, "systems": {}, "against": {}}
     sampled: dict[str, list[dict]] = {}
-    for spec in systems:
-        name, texts = _load(corpus_dir, spec, ids)
-        if name in report["systems"]:
-            raise ScoreError("system %s is named twice" % name)
-        scores = [score_call(label["text"], label.get("fields") or {}, texts[c]) for c, _, label in calls]
-        sampled[name] = [_rates([scores[i] for i in idx]) for idx in draws]
-        pooled = totals(scores)
+    for name, source in given.items():
+        if source is None:                                   # an engine in the label records
+            texts = {c: t[name] for c in ids if name in (t := labels.transcripts(corpus_dir, c))}
+            _whole(name, texts, ids)
+            runs = [texts]
+        elif isinstance(source, list):                       # plain folders: one seed each
+            runs = [_read(name, folder, ids) for folder in source]
+        else:                                                # arm folders: per seed, each fold's own days
+            runs = []
+            for s in sorted(next(iter(source.values()))):
+                texts = {}
+                for dev, by_seed in source.items():
+                    texts.update(_read(name, by_seed[s], [c for c, d in zip(ids, days) if d in dev]))
+                runs.append(texts)
+        scores = [[score_call(label["text"], label.get("fields") or {}, texts[c]) for c, _, label in calls]
+                  for texts in runs]
+        n = len(scores)
+        if n == 1:
+            sampled[name] = [_rates([scores[0][i] for i in idx]) for idx in draws]
+            pooled = totals(scores[0])
+            by_day = {day: totals([s for s, d in zip(scores[0], days) if d == day]) for day in report["days"]}
+        else:
+            rng = random.Random("%d:%s" % (seed, name))      # which seeds each resample draws
+            sampled[name] = []
+            for idx in draws:
+                picked = [_rates([scores[k][i] for i in idx]) for k in (rng.randrange(n) for _ in range(n))]
+                sampled[name].append({rate: _mean([r[rate] for r in picked]) for rate in RATES})
+            per_seed = [totals(one) for one in scores]
+            pooled = {"calls": len(calls), "seeds": n, "per_seed": per_seed,
+                      **{rate: _mean([t[rate] for t in per_seed]) for rate in RATES}}
+            by_day = {}
+            for day in report["days"]:
+                each = [_rates([s for s, d in zip(one, days) if d == day]) for one in scores]
+                by_day[day] = {"calls": days.count(day), **{rate: _mean([r[rate] for r in each]) for rate in RATES}}
         for rate in RATES:
             pooled[rate + "_ci"] = _interval([r[rate] for r in sampled[name]])
-        report["systems"][name] = {
-            "pooled": pooled,
-            "days": {day: totals([s for s, d in zip(scores, days) if d == day]) for day in report["days"]}}
+        report["systems"][name] = {"pooled": pooled, "days": by_day}
 
     names = list(report["systems"])
     report["against"]["baseline"] = base = names[0]
@@ -286,6 +388,21 @@ def render(report: Mapping) -> str:
                 len(report["days"]), ", ".join(report["days"]), report["boot"], report["seed"]), ""]
     for name, system in report["systems"].items():
         p = system["pooled"]
+        if "seeds" in p:
+            lines += ["%s, mean of %d seeds" % (name, p["seeds"]),
+                      "  word errors    %s (%s)" % (_pct(p["wer"]), _span(p["wer_ci"])),
+                      "  unit precision %s (%s)" % (_pct(p["precision"]), _span(p["precision_ci"])),
+                      "  unit coverage  %s (%s)" % (_pct(p["coverage"]), _span(p["coverage_ci"]))]
+            for k, t in enumerate(p["per_seed"], 1):
+                lines.append("    seed %d: word errors %s, precision %s of %d reported, coverage %s of %d; "
+                             "text on %d of %d no-speech calls"
+                             % (k, _pct(t["wer"]), _pct(t["precision"]), t["reported"], _pct(t["coverage"]),
+                                t["gold_units"], t["false_reports"], t["no_speech_calls"]))
+            for day, t in system["days"].items():
+                lines.append("    %s: %d calls, word errors %s, precision %s, coverage %s"
+                             % (day, t["calls"], _pct(t["wer"]), _pct(t["precision"]), _pct(t["coverage"])))
+            lines.append("")
+            continue
         lines += [name,
                   "  unit precision %s (%s), %d of %d reported units right"
                   % (_pct(p["precision"]), _span(p["precision_ci"]), p["right"], p["reported"]),
@@ -308,6 +425,8 @@ def render(report: Mapping) -> str:
         lines.append("%s - %s, in points, paired by call: " % (name, base) + "; ".join(
             "%s %s (%s)" % ("unit " + r if r != "wer" else "word errors", _pct(diffs[r]["diff"], True),
                             _span(diffs[r]["ci"], True)) for r in RATES))
+    if any("seeds" in system["pooled"] for system in report["systems"].values()):
+        lines += ["", "With few seeds an interval understates what another seed could do; read the per-seed lines."]
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -315,8 +434,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Score transcripts against the gold label records.")
     parser.add_argument("--corpus", required=True, type=Path)
     parser.add_argument("--splits", required=True, type=Path)
-    parser.add_argument("--system", action="append", default=[], metavar="NAME[=FOLDER]",
-                        help="an engine in the label records, or a folder of <clip>.txt; the first is the baseline")
+    parser.add_argument("--system", action="append", default=[], metavar="NAME[=FOLDER,...]",
+                        help="an engine in the label records, or folders (plain, or arm folders; several are "
+                             "seeds); the first system is the baseline")
     parser.add_argument("--days", choices=sorted(DAYS), default="not-test",
                         help="which gold to score (default: %(default)s); dev for a trained model")
     parser.add_argument("--json", type=Path, help="also write the report here as JSON")

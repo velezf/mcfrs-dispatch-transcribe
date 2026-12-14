@@ -343,3 +343,98 @@ def test_a_comma_between_the_unit_type_and_its_number_does_not_hide_the_unit():
 def test_a_unit_letter_is_not_taken_from_past_a_comma():
     s = score.score_call("Ambulance 708 respond", {}, "ambulance 708, Charlie Street")
     assert (s.right, s.wrong) == (1, 0)
+
+
+# --- seeds and folds ----------------------------------------------------------------------
+
+def arm(tmp_path, name, texts, dev, seed, test=("2026-12-11",)):
+    """A folder as infra/aws/train-job.sh leaves it on the Pi: transcripts/, splits.json, arm.txt."""
+    folder = tmp_path / name
+    (folder / "transcripts").mkdir(parents=True)
+    for c, text in texts.items():
+        (folder / "transcripts" / (c + ".txt")).write_text(text)
+    (folder / "splits.json").write_text(json.dumps({"test": list(test), "dev": list(dev)}))
+    (folder / "arm.txt").write_text("run mcfrs-asr-1 arm %s commit abc build v freeze audio steps 300 seed %d lr 2e-5\n" % (name, seed))
+    return str(folder)
+
+
+def on_day(ids, day):
+    return [c for c in ids if c.startswith("202612%02d" % day)]
+
+
+def test_seeds_of_one_arm_are_averaged_and_listed_one_by_one(tmp_path):
+    d, ids = corpus(tmp_path, per_day=20)
+    seeds = ",".join(system(tmp_path, "s%d" % n, mixed(ids, every)).split("=")[1] for n, every in ((1, 2), (2, 4), (3, 1000)))
+    rep = score.score(d, SPLITS, ["arm=" + seeds], boot=200)
+    pooled = rep["systems"]["arm"]["pooled"]
+    each = [s["precision"] for s in pooled["per_seed"]]
+    assert each == [pytest.approx(0.75), pytest.approx(0.875), pytest.approx(79 / 80)]
+    assert pooled["seeds"] == 3
+    assert pooled["precision"] == pytest.approx(sum(each) / 3)
+    lo, hi = pooled["precision_ci"]
+    assert lo < pooled["precision"] < hi
+    alone = score.score(d, SPLITS, [system(tmp_path, "one", mixed(ids, 4))], boot=200)["systems"]["one"]["pooled"]
+    assert hi - lo > alone["precision_ci"][1] - alone["precision_ci"][0]        # seeds differ, so it is wider
+
+
+def test_seeds_that_agree_give_the_single_systems_numbers(tmp_path):
+    d, ids = corpus(tmp_path, per_day=10)
+    one = system(tmp_path, "one", mixed(ids, 3))
+    twice = "two=%s,%s" % (one.split("=")[1], system(tmp_path, "copy", mixed(ids, 3)).split("=")[1])
+    rep = score.score(d, SPLITS, [one, twice], boot=100)
+    assert rep["systems"]["two"]["pooled"]["precision"] == pytest.approx(rep["systems"]["one"]["pooled"]["precision"])
+    assert rep["against"]["two"]["precision"]["diff"] == pytest.approx(0.0)
+    assert rep["against"]["two"]["precision"]["ci"] == [0.0, 0.0]
+
+
+def test_arm_folders_are_scored_on_their_own_held_out_days_and_folds_are_pooled(tmp_path):
+    d, ids = corpus(tmp_path, per_day=10)
+    dec2, dec4 = on_day(ids, 2), on_day(ids, 4)
+    folders = [arm(tmp_path, "f2-s1", {c: GOOD for c in dec2}, ["2026-12-02"], 1),
+               arm(tmp_path, "f2-s2", mixed(dec2, 2), ["2026-12-02"], 2),
+               arm(tmp_path, "f4-s2", mixed(dec4, 2), ["2026-12-04"], 2),
+               arm(tmp_path, "f4-s1", {c: GOOD for c in dec4}, ["2026-12-04"], 1)]
+    for c in ids:
+        labels.add_transcript(d, c, "engine-x", GOOD)
+    rep = score.score(d, SPLITS, ["engine-x", "arm=" + ",".join(folders)], days="arms", boot=100)
+    assert rep["days"] == ["2026-12-02", "2026-12-04"] and rep["calls"] == 20
+    assert rep["scored"] == "arms"
+    pooled = rep["systems"]["arm"]["pooled"]
+    assert pooled["seeds"] == 2
+    assert [s["precision"] for s in pooled["per_seed"]] == [1.0, pytest.approx(0.75)]     # seed 1, then seed 2
+    assert rep["systems"]["engine-x"]["pooled"]["precision"] == 1.0
+    assert rep["against"]["arm"]["precision"]["diff"] == pytest.approx(-0.125)
+
+
+def test_arm_folders_that_do_not_fit_together_are_refused(tmp_path):
+    d, ids = corpus(tmp_path, per_day=4)
+    dec2, dec4 = on_day(ids, 2), on_day(ids, 4)
+    a1 = arm(tmp_path, "a1", {c: GOOD for c in dec2}, ["2026-12-02"], 1)
+    a2 = arm(tmp_path, "a2", {c: GOOD for c in dec4}, ["2026-12-04"], 1)
+    b1 = arm(tmp_path, "b1", {c: GOOD for c in dec2}, ["2026-12-02"], 1)
+    with pytest.raises(score.ScoreError, match="same days"):               # the other arm held out fewer days
+        score.score(d, SPLITS, ["a=%s,%s" % (a1, a2), "b=" + b1], days="arms", boot=50)
+    extra = arm(tmp_path, "a3", {c: GOOD for c in dec2}, ["2026-12-02"], 2)
+    with pytest.raises(score.ScoreError, match="seeds"):                   # two seeds on one fold, one on the other
+        score.score(d, SPLITS, ["a=%s,%s,%s" % (a1, a2, extra)], days="arms", boot=50)
+    twin = arm(tmp_path, "a4", {c: GOOD for c in dec2}, ["2026-12-02"], 1)
+    with pytest.raises(score.ScoreError, match="seed 1 twice"):
+        score.score(d, SPLITS, ["a=%s,%s" % (a1, twin)], days="arms", boot=50)
+    leak = arm(tmp_path, "leak", {c: GOOD for c in dec2}, ["2026-12-02"], 1, test=[])
+    with pytest.raises(score.ScoreError, match="test days"):               # its build did not hold the test days out
+        score.score(d, SPLITS, ["a=" + leak], days="arms", boot=50)
+    with pytest.raises(score.ScoreError, match="arm folder"):              # nothing says which days to score
+        score.score(d, SPLITS, [system(tmp_path, "plain", {c: GOOD for c in ids})], days="arms", boot=50)
+    with pytest.raises(score.ScoreError, match="--days arms"):             # an arm folder under another choice of days
+        score.score(d, SPLITS, ["a=" + a1], days="dev", boot=50)
+
+
+def test_the_report_shows_each_seed_and_says_what_three_seeds_can_tell(tmp_path, capsys):
+    d, ids = corpus(tmp_path, per_day=10)
+    seeds = ",".join(system(tmp_path, "s%d" % n, mixed(ids, every)).split("=")[1] for n, every in ((1, 2), (2, 4)))
+    assert run(tmp_path, d, system(tmp_path, "base", mixed(ids, 3)), "arm=" + seeds) == 0
+    out = capsys.readouterr().out
+    assert "arm, mean of 2 seeds" in out
+    assert "seed 1:" in out and "seed 2:" in out
+    assert "word errors" in out.split("arm, mean of 2 seeds")[1].split("seed 1:")[0]
+    assert "few seeds" in out

@@ -1,0 +1,331 @@
+"""infra/aws/train-job.sh: one command from a launched instance to a trained arm's
+transcripts verified on the Pi (ADR 0013 decision 16).
+
+Run here with the fake `ssh` of test_run_job first on PATH: it logs each call, drains
+standard input, and answers the checksum listing. Nothing here trains anything.
+"""
+import json
+import os
+import pathlib
+import subprocess
+import tempfile
+import unittest
+
+from bakeoff.tests.test_run_job import FAKE_SSH
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+JOB = REPO / "infra/aws/train-job.sh"
+
+SUMS = "mcfrs-asr-1/frozen-s1 55 abc"
+ARGS = ["--ip", "203.0.113.9", "--run", "mcfrs-asr-1", "--commit", "abc1234", "--build", "v3",
+        "--arm", "frozen-s1", "--freeze", "audio", "--weights", "fp32", "--steps", "300", "--seed", "1",
+        "--lr", "2e-5"]
+
+
+def without(args, name):
+    i = args.index(name)
+    return args[:i] + args[i + 2:]
+
+
+def with_value(args, name, value):
+    i = args.index(name)
+    return args[:i + 1] + [value] + args[i + 2:]
+
+
+class TestTrainJob(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        root = pathlib.Path(self._tmp.name)
+        (root / "bin").mkdir()
+        fake = root / "bin/ssh"
+        fake.write_text(FAKE_SSH)
+        fake.chmod(0o755)
+        self.log = root / "log.jsonl"
+        self.env = dict(os.environ, PATH="%s:%s" % (root / "bin", os.environ["PATH"]), FAKE_LOG=str(self.log),
+                        FAKE_SUM_PI=SUMS, FAKE_SUM_INSTANCE=SUMS)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def job(self, *args, **env):
+        p = subprocess.run(["bash", str(JOB)] + list(args), input="", capture_output=True, text=True,
+                           env=dict(self.env, **env), timeout=30)
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+        return p.returncode, p.stdout + p.stderr, calls
+
+    def fake_python(self, code=0):
+        fake = pathlib.Path(self._tmp.name) / "bin/fake-python"
+        fake.write_text('#!/bin/bash\necho "$@" >> "$FAKE_LOG.python"\nexit %d\n' % code)
+        fake.chmod(0o755)
+        return str(fake)
+
+    def python_calls(self):
+        log = pathlib.Path(str(self.log) + ".python")
+        return log.read_text().splitlines() if log.exists() else []
+
+    def test_sets_up_copies_trains_transcribes_copies_back_and_verifies_in_that_order(self):
+        code, out, calls = self.job(*ARGS)
+        self.assertEqual(code, 0, out)
+        self.assertIn("JOB OK", out)
+        cmds = [c["cmd"] for c in calls]
+        first = lambda text: next(i for i, c in enumerate(cmds) if text in c)
+        order = [first("- build"), first("setup-gpu.sh"), first("setup-train.sh"), first("git rev-parse HEAD"),
+                 first("tar -cf - datasets/v3"), first("job_checks.py build"), first("train_qwen.py"),
+                 first("job_checks.py trainlog"), first("weight_movement.py"), first("bakeoff.machine_run"),
+                 first("job_checks.py transcripts"),
+                 first("train-runs && tar"), first("- transcripts"), first("md5sum")]
+        self.assertEqual(order, sorted(order), cmds)
+        self.assertEqual(calls[first("- build")]["host"], "apogee-gs")           # the preflight is on the Pi
+        self.assertIn("git checkout -q abc1234", cmds[first("setup-gpu.sh")])
+        self.assertEqual(calls[first("tar -cf - datasets/v3")]["host"], "apogee-gs")    # the build comes from the Pi
+        self.assertIn("clips", cmds[first("tar -cf - datasets/v3")])
+
+    def test_the_arm_is_trained_as_stated(self):
+        _, _, calls = self.job(*ARGS)
+        train = next(c["cmd"] for c in calls if "train_qwen.py" in c["cmd"])
+        for piece in ("env -u LD_LIBRARY_PATH", "--freeze audio", "--weights fp32", "--max_steps 300", "--seed 1",
+                      "--lr 2e-5", "--batch_size 8", "--grad_acc 1", "--save_steps 50", "--save_total_limit 2",
+                      "qwen3_asr_sft.py", "rm -rf ~/train/frozen-s1",
+                      "--model_path ~/asr/models/qwen3-asr-p25-0.6b",
+                      "--train_file /home/ubuntu/job/label/datasets/v3/train.jsonl",
+                      "--eval_file /home/ubuntu/job/label/datasets/v3/dev.jsonl", "--output_dir ~/train/frozen-s1"):
+            self.assertIn(piece, train)
+
+    def test_batch_and_save_steps_can_be_stated(self):
+        _, _, calls = self.job(*ARGS, "--batch", "4", "--save-steps", "100")
+        train = next(c["cmd"] for c in calls if "train_qwen.py" in c["cmd"])
+        self.assertIn("--batch_size 4", train)
+        self.assertIn("--save_steps 100", train)
+
+    def test_the_last_checkpoint_transcribes_the_dev_calls_unless_test_is_asked(self):
+        _, _, calls = self.job(*ARGS)
+        cmds = " ".join(c["cmd"] for c in calls)
+        self.assertIn("datasets/v3/dev.manifest.json", cmds)
+        self.assertIn("checkpoint-300", cmds)
+        self.assertNotIn("test.manifest.json", cmds)
+        run = next(c["cmd"] for c in calls if "bakeoff.machine_run" in c["cmd"])
+        self.assertIn("--prefix mcfrs-asr-1", run)
+        self.log.unlink()
+        _, _, calls = self.job(*ARGS, "--score", "test")
+        self.assertIn("datasets/v3/test.manifest.json", " ".join(c["cmd"] for c in calls))
+
+    def test_what_comes_back_is_transcripts_logs_and_numbers_never_weights(self):
+        _, _, calls = self.job(*ARGS)
+        back = [c["cmd"] for c in calls if c["host"] == "apogee-gs" and "-xf -" in c["cmd"]]
+        self.assertEqual(len(back), 1, back)
+        self.assertIn("corpus/label/train-runs", back[0])
+        packed = next(c["cmd"] for c in calls if c["host"] != "apogee-gs" and "tar -C ~/job/out -cf -" in c["cmd"])
+        members = packed.split("tar -C ~/job/out -cf - ")[1].split()
+        self.assertEqual(members, ["mcfrs-asr-1/frozen-s1"])                      # the arm's folder and nothing else
+        made = packed.split("tar -C ~/job/out")[0]
+        for piece in ("transcripts", "trainer_state.json", "stats.json", "splits.json", "server-logs", "versions"):
+            self.assertIn(piece, made)
+        self.assertIn("frozen-s1/versions", made.split(" && ")[0])               # cleared first, or a rerun nests it
+        train = next(c["cmd"] for c in calls if "train_qwen.py" in c["cmd"])
+        self.assertIn("weights fp32 steps 300 seed 1 lr 2e-5 batch 8 save_steps 50 scored dev' > "
+                      "~/job/out/mcfrs-asr-1/frozen-s1/arm.txt", train)
+        for c in calls:                                                           # weights are never packed or copied out
+            if "tar" in c["cmd"] and "-cf -" in c["cmd"] and c["host"] != "apogee-gs":
+                self.assertNotIn("~/train", c["cmd"].split("-cf -")[1])
+                self.assertNotIn("safetensors", c["cmd"])
+
+    def test_a_failure_at_any_step_stops_there_and_never_says_ok(self):
+        steps = ["- build", "setup-gpu.sh", "setup-train.sh", "git rev-parse HEAD", "tar -cf - datasets/v3", "job_checks.py build",
+                 "train_qwen.py", "job_checks.py trainlog", "weight_movement.py", "bakeoff.machine_run",
+                 "job_checks.py transcripts",
+                 "train-runs && tar", "- transcripts", "md5sum"]
+        for n, failing in enumerate(steps):
+            if self.log.exists():
+                self.log.unlink()
+            code, out, calls = self.job(*ARGS, FAKE_FAIL=failing)
+            self.assertEqual(code, 1, (failing, out))
+            self.assertIn("JOB FAILED", out)
+            self.assertNotIn("JOB OK", out)
+            cmds = [c["cmd"] for c in calls]
+            for later in steps[n + 1:]:
+                if later not in failing and failing not in later:
+                    self.assertEqual([c for c in cmds if later in c and "failed" not in c], [], (failing, later))
+
+    def test_a_failure_after_training_started_sends_the_logs_home_under_another_name(self):
+        for failing in ("train_qwen.py", "bakeoff.machine_run", "job_checks.py transcripts"):
+            if self.log.exists():
+                self.log.unlink()
+            code, out, calls = self.job(*ARGS, FAKE_FAIL=failing)
+            saved = [c["cmd"] for c in calls if c["host"] == "apogee-gs" and "-xf -" in c["cmd"]]
+            self.assertEqual(len(saved), 1, (failing, saved))
+            self.assertIn("logs salvaged", out)
+            packed = next(c["cmd"] for c in calls if "frozen-s1.failed" in c["cmd"] and c["host"] != "apogee-gs")
+            self.assertIn("trainer_state.json", packed)
+            self.assertNotIn("safetensors", packed)
+        self.log.unlink()
+        code, out, calls = self.job(*ARGS, FAKE_FAIL="setup-train.sh")                # nothing to salvage yet
+        self.assertEqual([c for c in calls if "-xf -" in c["cmd"] and c["host"] == "apogee-gs"], [])
+
+    def test_the_checkpoints_are_deleted_after_ok_unless_kept(self):
+        _, out, calls = self.job(*ARGS)
+        cmds = [c["cmd"] for c in calls]
+        ok = next(i for i, c in enumerate(cmds) if "md5sum" in c)
+        self.assertTrue(any("rm -rf ~/train/frozen-s1" in c for c in cmds[ok + 1:]), cmds[ok:])
+        self.log.unlink()
+        _, out, calls = self.job(*ARGS, "--keep-weights")
+        cmds = [c["cmd"] for c in calls]
+        ok = max(i for i, c in enumerate(cmds) if "md5sum" in c)
+        self.assertFalse(any("rm -rf ~/train/frozen-s1" in c for c in cmds[ok + 1:]))
+
+    def test_setup_only_stops_before_any_audio_reaches_the_instance(self):
+        code, out, calls = self.job("--ip", "203.0.113.9", "--commit", "abc1234", "--setup-only")
+        self.assertEqual(code, 0, out)
+        cmds = [c["cmd"] for c in calls]
+        self.assertTrue(any("setup-train.sh" in c for c in cmds))
+        self.assertEqual([c for c in calls if c["host"] == "apogee-gs"], [])
+        self.assertIn("SETUP OK", out)
+        self.assertNotIn("JOB OK", out)
+
+    def test_a_missing_option_value_is_refused_at_once(self):
+        for args in (ARGS + ["--terminate"], ARGS[:-1]):
+            code, out, calls = self.job(*args)
+            self.assertEqual(code, 2, out)
+            self.assertEqual(calls, [])
+
+    def test_results_that_differ_on_the_pi_or_an_empty_listing_exit_1(self):
+        for env in ({"FAKE_SUM_PI": "mcfrs-asr-1/frozen-s1 54 abc"}, {"FAKE_SUM_PI": "", "FAKE_SUM_INSTANCE": ""}):
+            code, out, _ = self.job(*ARGS, **env)
+            self.assertEqual(code, 1, out)
+            self.assertNotIn("JOB OK", out)
+
+    def test_a_listing_that_fails_on_either_side_exits_1(self):
+        for host in ("apogee-gs", "ubuntu@203.0.113.9"):
+            if self.log.exists():
+                self.log.unlink()
+            code, out, _ = self.job(*ARGS, FAKE_FAIL="md5sum", FAKE_FAIL_HOST=host)
+            self.assertEqual(code, 1, (host, out))
+            self.assertNotIn("JOB OK", out)
+
+    def test_the_exact_pieces_a_wrong_folder_or_step_would_change(self):
+        _, _, calls = self.job(*ARGS)
+        transcribe = next(c["cmd"] for c in calls if "bakeoff.machine_run" in c["cmd"])
+        self.assertIn("rm -rf ~/job/score/frozen-s1 && mkdir -p ~/job/score/frozen-s1", transcribe)
+        self.assertIn("! curl -s -m 2 -o /dev/null http://127.0.0.1:18020/health", transcribe)
+        back = next(c["cmd"] for c in calls if "tar -C ~/job/out -cf -" in c["cmd"])
+        self.assertIn("cp ~/train/frozen-s1/checkpoint-300/trainer_state.json ", back)
+        listings = [c for c in calls if "md5sum" in c["cmd"]]
+        self.assertEqual([c["host"] for c in listings], ["ubuntu@203.0.113.9", "apogee-gs"])
+        self.assertTrue(listings[0]["cmd"].startswith("cd ~/job/out && for r in mcfrs-asr-1/frozen-s1;"))
+        self.assertTrue(listings[1]["cmd"].startswith(
+            "cd ~/mcfrs-dispatch-transcribe/corpus/label/train-runs && for r in mcfrs-asr-1/frozen-s1;"))
+        self.assertIn("LC_ALL=C sort", listings[0]["cmd"])
+
+    def test_the_port_in_the_script_is_the_templates(self):
+        template = json.loads((REPO / "infra/aws/engine-checkpoint.json").read_text())
+        self.assertEqual(template["engines"][0]["port"], 18020)
+
+    def test_every_arm_is_served_with_room_for_a_long_transcript(self):
+        server = json.loads((REPO / "infra/aws/engine-checkpoint.json").read_text())["engines"][0]["server"]
+        self.assertEqual(server[server.index("--max-new-tokens") + 1], "512")
+
+    def test_the_checkpoint_is_compared_with_the_starting_model_before_it_is_deleted(self):
+        _, _, calls = self.job(*ARGS)
+        move = next(c["cmd"] for c in calls if "weight_movement.py" in c["cmd"])
+        self.assertIn("weight_movement.py ~/asr/models/qwen3-asr-p25-0.6b ~/train/frozen-s1/checkpoint-300 "
+                      "--json ~/job/out/mcfrs-asr-1/frozen-s1/weights.json", move)
+        self.assertIn("~/asr/venv-train/bin/python", move)
+
+    def test_no_setup_skips_both_setup_scripts(self):
+        code, out, calls = self.job(*ARGS, "--no-setup")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c for c in calls if "setup-" in c["cmd"]], [])
+
+    def test_refused_before_any_call(self):
+        bad = [without(ARGS, "--freeze"), without(ARGS, "--steps"), without(ARGS, "--seed"), without(ARGS, "--lr"),
+               without(ARGS, "--weights"), with_value(ARGS, "--weights", "fp16"), with_value(ARGS, "--lr", "2e-5; x"),
+               with_value(ARGS, "--commit", "main"), with_value(ARGS, "--ip", "host name"),
+               without(ARGS, "--build"), with_value(ARGS, "--freeze", "some"),
+               with_value(ARGS, "--run", "label-9"),               # not a training run name
+               with_value(ARGS, "--arm", "Frozen S1"),             # becomes a folder and an engine name
+               with_value(ARGS, "--steps", "320"),                 # no checkpoint is saved at step 320
+               ARGS + ["--score", "train"]]
+        for args in bad:
+            code, out, calls = self.job(*args)
+            self.assertEqual(code, 2, (args, out))
+            self.assertEqual(calls, [], args)
+            if self.log.exists():
+                self.log.unlink()
+
+    def test_terminate_ends_the_instance_only_after_the_results_are_verified(self):
+        code, out, _ = self.job(*ARGS, "--terminate", "i-0abc", PYTHON=self.fake_python())
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.python_calls(), ["-m bakeoff.aws terminate i-0abc"])
+        self.assertLess(out.index("JOB OK"), out.index("terminate i-0abc"))
+
+    def test_a_failed_job_leaves_the_instance_up_for_its_logs(self):
+        for env in ({"FAKE_FAIL": "train_qwen.py"}, {"FAKE_SUM_PI": "other"}):
+            code, out, _ = self.job(*ARGS, "--terminate", "i-0abc", PYTHON=self.fake_python(), **env)
+            self.assertEqual(code, 1, out)
+            self.assertEqual(self.python_calls(), [])
+
+    def test_a_terminate_that_fails_exits_3_and_says_the_results_are_safe(self):
+        code, out, _ = self.job(*ARGS, "--terminate", "i-0abc", PYTHON=self.fake_python(1))
+        self.assertEqual(code, 3, out)
+        self.assertIn("JOB OK", out)
+        self.assertIn("STILL ALIVE", out)
+
+    def test_it_prints_the_command_that_scores_the_arm_on_its_own_held_out_days(self):
+        _, out, _ = self.job(*ARGS)
+        self.assertIn("mcfrs_transcribe.score", out)
+        self.assertIn("--days arms", out)
+        self.assertIn("--splits config/splits.json", out)
+        self.assertIn("--system frozen-s1=corpus/label/train-runs/mcfrs-asr-1/frozen-s1", out)
+        self.assertNotIn("frozen-s1/transcripts", out)             # the arm folder, so its own splits are read
+
+
+class TestRemoteFragments(unittest.TestCase):
+    """The remote command strings, run here against temporary folders: the fake ssh never runs them."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.home = pathlib.Path(self._tmp.name)
+        (self.home / "bin").mkdir()
+        fake = self.home / "bin/ssh"
+        fake.write_text(FAKE_SSH)
+        fake.chmod(0o755)
+        self.log = self.home / "log.jsonl"
+        env = dict(os.environ, PATH="%s:%s" % (self.home / "bin", os.environ["PATH"]), FAKE_LOG=str(self.log),
+                   FAKE_SUM_PI=SUMS, FAKE_SUM_INSTANCE=SUMS)
+        subprocess.run(["bash", str(JOB)] + ARGS, input="", capture_output=True, text=True, env=env, timeout=30)
+        self.cmds = [json.loads(line)["cmd"] for line in self.log.read_text().splitlines()]
+
+    def sh(self, script, cwd=None):
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30, cwd=cwd,
+                              env=dict(os.environ, HOME=str(self.home)))
+
+    def test_the_spec_written_on_the_instance_is_one_machine_run_can_load(self):
+        from bakeoff import machine_run
+        transcribe = next(c for c in self.cmds if "bakeoff.machine_run" in c)
+        sed = next(part for part in transcribe.split(" && ") if part.startswith("sed "))
+        spec_path = self.home / "job/score/frozen-s1/spec.json"
+        spec_path.parent.mkdir(parents=True)
+        r = self.sh("cd %s && %s" % (REPO, sed))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (spec,) = machine_run.load_spec(spec_path, self.home / "asr")
+        self.assertEqual(spec.name, "frozen-s1")
+        server = " ".join(spec.server)
+        self.assertIn("--model %s/train/frozen-s1/checkpoint-300" % self.home, server)
+        self.assertNotIn("{", server)
+        self.assertIn("runs/mcfrs-asr-1.frozen-s1 ", next(c for c in self.cmds if "cp -r" in c and "transcripts" in c))
+
+    def test_the_listing_tells_equal_folders_from_different_ones(self):
+        listing = next(c for c in self.cmds if "md5sum" in c).split(" && ", 1)[1]
+        for side in ("a", "b", "c"):
+            d = self.home / side / "mcfrs-asr-1/frozen-s1/transcripts"
+            d.mkdir(parents=True)
+            (d / "x.txt").write_text("one")
+        (self.home / "c/mcfrs-asr-1/frozen-s1/stale.txt").write_text("left over")
+        out = {side: self.sh(listing, cwd=self.home / side).stdout for side in ("a", "b", "c")}
+        self.assertEqual(out["a"], out["b"])
+        self.assertNotEqual(out["a"], out["c"])
+        self.assertRegex(out["a"], r"^mcfrs-asr-1/frozen-s1 1 [0-9a-f]{12}\n$")
+
+
+if __name__ == "__main__":
+    unittest.main()
