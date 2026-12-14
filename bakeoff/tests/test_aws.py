@@ -192,6 +192,23 @@ class TestLaunch(unittest.TestCase):
             self.assertIn("i-old", str(cm.exception))
             self.assertEqual(fake.called("ec2 run-instances"), [])
 
+    def test_a_second_instance_of_a_type_launches_only_when_asked_for(self):
+        # Frank, 2026-12-14: a labeling run beside the training rehearsal, both on g6.xlarge.
+        fake = FakeAws(dict(CLEAN, **{"ec2 describe-instances": describe_instances(instance("i-old", "running")),
+                                      "ec2 run-instances": self.launched}))
+        record = aws.launch("g6.xlarge", RUN, second=True, runner=fake)
+        self.assertEqual(record["instance_id"], "i-0new")
+        self.assertEqual(len(fake.called("ec2 run-instances")), 1)
+
+    def test_a_third_instance_of_a_type_is_refused_even_when_a_second_is_asked_for(self):
+        fake = FakeAws(dict(CLEAN, **{"ec2 describe-instances": describe_instances(instance("i-a", "running"),
+                                                                                  instance("i-b", "pending")),
+                                      "ec2 run-instances": self.launched}))
+        with self.assertRaises(aws.AwsError) as cm:
+            aws.launch("g6.xlarge", RUN, second=True, runner=fake)
+        self.assertIn("i-a", str(cm.exception)); self.assertIn("i-b", str(cm.exception))
+        self.assertEqual(fake.called("ec2 run-instances"), [])
+
     def test_launches_beside_an_instance_of_another_type(self):
         # ADR 0008: one instance of each type at a time, so the machines can run in parallel.
         fake = FakeAws(dict(CLEAN, **{"ec2 describe-instances": describe_instances(instance("i-old", "running")),

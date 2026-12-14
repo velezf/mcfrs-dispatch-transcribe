@@ -10,6 +10,7 @@ and to ADR 0007's machine table.
 
     python3 -m bakeoff.aws launch g6.xlarge --run dispatch-2026-12 [--dry-run]
     python3 -m bakeoff.aws launch g6.xlarge --run mcfrs-asr-label-1      # an ADR 0009 labeling batch
+    python3 -m bakeoff.aws launch g6.xlarge --run mcfrs-asr-label-5 --second   # beside one live g6.xlarge
     python3 -m bakeoff.aws address i-...     # public IP, once running
     python3 -m bakeoff.aws terminate i-...
     python3 -m bakeoff.aws sweep              # exit 1 if anything tagged Project=mcfrs is left
@@ -220,11 +221,14 @@ def delete_image(image_id, runner=aws_cli):
     return images(runner)
 
 
-def launch(machine_type, run, dry_run=False, own_image=False, cap_min=None, runner=aws_cli):
+def launch(machine_type, run, dry_run=False, own_image=False, cap_min=None, second=False, runner=aws_cli):
     """Launch one bake-off machine and return its record (ADR 0007, run protocol step 1).
 
     Refuses while an instance of the same type is alive: one of each type at a time (ADR 0008).
     `own_image` launches a GPU machine from the project's newest available image (ADR 0012).
+    `second` allows one more instance of a type beside one that is alive, never a third
+    (Frank, 2026-12-14: a labeling run beside the training rehearsal). It is asked for, never
+    a default.
     """
     if machine_type in MACHINES:
         cap_minutes(machine_type, cap_min)                 # refuse a bad cap before any call
@@ -237,9 +241,11 @@ def launch(machine_type, run, dry_run=False, own_image=False, cap_min=None, runn
             raise AwsError("no image tagged Project=mcfrs is available; make one with image-create (ADR 0012)")
         image_id = ready[0]["id"]
     alive = [i for i in sweep(runner)["instances"] if i["type"] == machine_type]
-    if alive:
-        raise AwsError("one instance of each type at a time (ADR 0008): still alive: %s"
-                       % ", ".join("%s (%s, %s)" % (i["id"], i["type"], i["state"]) for i in alive))
+    if len(alive) > (1 if second else 0):
+        raise AwsError("%s: still alive: %s"
+                       % ("two instances of a type at most, and only with --second" if second
+                          else "one instance of each type at a time (ADR 0008)",
+                          ", ".join("%s (%s, %s)" % (i["id"], i["type"], i["state"]) for i in alive)))
     sg = _security_group(runner)["GroupId"]
     args = run_instances_args(machine_type, run, sg, dry_run=dry_run, image_id=image_id, cap_min=cap_min)
     rc, out, err = runner(args)
@@ -309,6 +315,8 @@ def main(argv=None):
     lp.add_argument("--dry-run", action="store_true")
     lp.add_argument("--cap-min", type=int, help="minutes until this launch ends itself (default: the table's)")
     lp.add_argument("--own-image", action="store_true", help="the project's newest image (ADR 0012)")
+    lp.add_argument("--second", action="store_true",
+                    help="allow this launch beside one live instance of the same type (never a third)")
     ic = sub.add_parser("image-create")
     ic.add_argument("instance_id")
     ic.add_argument("--name", required=True)
@@ -322,7 +330,7 @@ def main(argv=None):
     try:
         if args.cmd == "launch":
             result = launch(args.machine_type, args.run, dry_run=args.dry_run, own_image=args.own_image,
-                            cap_min=args.cap_min)
+                            cap_min=args.cap_min, second=args.second)
         elif args.cmd == "image-create":
             result = create_image(args.instance_id, args.name)
         elif args.cmd in ("images", "image-delete"):
