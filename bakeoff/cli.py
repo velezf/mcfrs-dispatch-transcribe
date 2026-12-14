@@ -73,6 +73,11 @@ def parse_args(argv):
     d.add_argument("--out", required=True, help="a new folder for this build, e.g. corpus/datasets/v1")
     d.add_argument("--audio-prefix", default="", help="put before every audio path (default: paths "
                                                       "relative to the corpus)")
+    d.add_argument("--max-train-seconds", type=float, default=dataset.MAX_TRAIN_SECONDS,
+                   help="longer calls are left out of training (default: %(default)s)")
+    d.add_argument("--gold-repeat", type=int, default=1,
+                   help="write each gold training line this many times (default: %(default)s)")
+    d.add_argument("--no-silver", action="store_true", help="train on gold only")
     d.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
 
     p = sub.add_parser("report", help="score every run and write report.md into the corpus")
@@ -163,13 +168,18 @@ def cmd_archive(a):
 
 
 def cmd_dataset(a):
-    stats = dataset.build(a.corpus, dataset.load_splits(a.splits), a.out, a.audio_prefix)
+    stats = dataset.build(a.corpus, dataset.load_splits(a.splits), a.out, a.audio_prefix,
+                          max_train_seconds=a.max_train_seconds, gold_repeat=a.gold_repeat,
+                          silver=not a.no_silver)
     for split in dataset.SPLITS:
         s = stats["splits"][split]
-        print("%s %d clips, %.2f h" % (split, s["clips"], s["seconds"] / 3600))
+        print("%s %d clips, %d lines, %.2f h" % (split, s["clips"], s["lines"], s["seconds"] / 3600))
+    print("to score: dev %d, test %d" % (stats["splits"]["dev"]["calls_to_score"],
+                                         stats["splits"]["test"]["calls_to_score"]))
     left = ", ".join("%s %d" % kv for kv in sorted(stats["excluded"].items())) or "none"
     print("left out: %s" % left)
     print("training texts also in test: %d" % stats["train_texts_also_in_test"])
+    print("training texts also in dev: %d" % stats["train_texts_also_in_dev"])
     print("wrote %s" % a.out)
     return 0
 

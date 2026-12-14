@@ -333,3 +333,60 @@ Each needs Frank's acceptance with this ADR.
   07:00, a second dispatch, and repeat addresses cross them.
 - Package versions for training are recorded by `setup-train.sh`, not pinned,
   until a set is known to work.
+
+## As built (2026-12-13)
+
+Written the evening this was accepted. Nothing here has run on a GPU.
+
+- **The scorer** (`mcfrs_transcribe/score.py`, decisions 1, 3 and 4). Its
+  docstring is the authority for what it counts. Three choices it makes that
+  the decisions left open:
+  - **An extra unit on a call the gold could not fully hear is "unjudged",**
+    not wrong: a gold with the marker or marked unsure may be missing exactly
+    that unit. The gold's own units still count as right or missed, and the
+    call's words are not a reference for the word error rate. Unjudged units
+    are counted and printed.
+  - **Units, box areas and times are read in three spellings,** the guide's
+    ("Medic 708"), dispatch form ("PE708") and words ("medic seven oh
+    eight"), with a comma allowed between a unit's type and number. Reading
+    only the guide's spelling undercounted the raw engines: one engine's
+    right units went from 31 to 55 of 153 once "Engine, 708" was read.
+  - **The bootstrap resamples calls within each shift day.** It says how
+    sure a number is given these days, not how much another day would differ;
+    the per-day rows are printed for that.
+- **First run, 101 gold calls outside the test days, 153 gold units, before
+  matching:** qwen3-asr-p25-0.6B 90.0 % unit precision (82.8 to 95.8) at
+  52.9 % coverage on 90 reported units; Whisper large-v3-turbo with prompt
+  67.1 % (57.3 to 76.1) at 35.9 % on 82; Parakeet-TDT 0.6B v3 71.2 % (59.2
+  to 82.3) at 30.7 % on 66. Paired by call, Whisper is 22.9 points below
+  qwen3-asr-p25-0.6B on precision (13.0 to 32.4) and Parakeet 18.8 below (7.9
+  to 29.3). qwen3-asr-p25-0.6B alone: 85.0 % on 2026-12-03, 93.8 % on
+  2026-12-04. These are the numbers a trained model has to beat, read by the
+  same program.
+- **The dataset build** (`bakeoff/dataset.py`; its docstring is the
+  authority). `dev.calls.jsonl` and `test.calls.jsonl` list every gold call
+  on the held-out days for a model to transcribe, the ones a person could not
+  fully hear included; `dev.jsonl` and `test.jsonl` keep clean labels only,
+  because the fine-tuning script measures loss on them. Also built: the
+  60-second limit on training calls, each gold training line written N times,
+  a build with no silver, and leak counts that ignore the time at the end of
+  a dispatch and cover dev.
+  - **No seed was added.** Writing a line N times has no randomness; the
+    fine-tuning script does the shuffling and takes its own seed.
+  - **No-speech gold still does not train,** until the rehearsal answers the
+    first item under "Open".
+- **What the build gives today:** 699 training calls, 2.54 hours: 43 gold
+  and 656 checked silver. 1,163 silver labels sit on the four held-out days
+  and cannot train. With `--no-silver`, 43 calls. 49 calls to score on the
+  dev days and 48 on the test days. No call is over 60 seconds; both leak
+  counts are 0. More training days are what changes this, not more checks.
+- **Found, not changed:** `bakeoff/wer.py` joins numbers across a comma, so
+  "708, 7 Alpha 1" is read as 7087 and a box area and its time as one number.
+  The same for every system, so comparisons hold, but it hides some number
+  errors and the bake-off's published word error rates were computed with it.
+  The scorer's unit, box area and time reading cuts the text at punctuation
+  first and is not affected.
+- **Still to write before the rehearsal:** the scorer cannot yet be told
+  which days to score, and for a trained model it must score only the days
+  that run held out; the job script (decision 16); the three probes; the
+  corpus layout for the four audio variants.

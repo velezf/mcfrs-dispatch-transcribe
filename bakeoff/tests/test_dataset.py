@@ -181,8 +181,9 @@ class Build(BuildCase):
         other = self.dir / "datasets" / "again"
         stats = self.build(out=other)
         names = sorted(p.name for p in self.out.iterdir())
-        self.assertEqual(names, ["dev.jsonl", "dev.nemo.jsonl", "stats.json", "test.jsonl",
-                                 "test.nemo.jsonl", "train.jsonl", "train.nemo.jsonl"])
+        self.assertEqual(names, ["dev.calls.jsonl", "dev.jsonl", "dev.nemo.jsonl", "stats.json",
+                                 "test.calls.jsonl", "test.jsonl", "test.nemo.jsonl",
+                                 "train.jsonl", "train.nemo.jsonl"])
         for name in names:
             self.assertEqual((self.out / name).read_bytes(), (other / name).read_bytes(), name)
         self.assertEqual(sorted(stats["sha256"]), [n for n in names if n != "stats.json"])
@@ -192,6 +193,101 @@ class Build(BuildCase):
         self.build()
         for p in self.out.iterdir():
             self.assertEqual(stat.S_IMODE(p.stat().st_mode) & 0o037, 0, p.name)
+
+
+class HeldOutCalls(BuildCase):
+    """ADR 0013 decision 4: every gold call on a held-out day is transcribed and scored."""
+
+    def test_every_gold_call_on_a_held_out_day_is_listed_marked_or_not(self):
+        self.gold(self.a)
+        self.gold(self.test_clip, "Engine [?].")
+        self.gold(self.dev_clip, "", no_speech=True)
+        stats = self.build(audio_prefix="/d/")
+        self.assertEqual(self.lines("test.calls.jsonl"),
+                         [{"audio": "/d/clips/%s.wav" % self.test_clip, "clip": self.test_clip}])
+        self.assertEqual(self.lines("dev.calls.jsonl"),
+                         [{"audio": "/d/clips/%s.wav" % self.dev_clip, "clip": self.dev_clip}])
+        self.assertEqual(self.ids_in("test.jsonl"), [])          # the evaluation file: clean labels only
+        self.assertEqual(self.ids_in("dev.jsonl"), [])
+        self.assertEqual(stats["splits"]["test"]["calls_to_score"], 1)
+        self.assertEqual(stats["splits"]["dev"]["calls_to_score"], 1)
+        self.assertNotIn("calls_to_score", stats["splits"]["train"])
+
+    def test_a_clean_gold_call_is_in_both_files(self):
+        self.label_all()
+        self.build()
+        self.assertEqual([x["clip"] for x in self.lines("test.calls.jsonl")], [self.test_clip])
+        self.assertEqual(self.ids_in("test.jsonl"), [self.test_clip])
+
+    def test_silver_and_unlabeled_calls_are_not_listed_and_no_label_text_is(self):
+        self.silver(self.test_clip)
+        self.gold(self.dev_clip, "Engine 714, chest pain.")
+        self.build()
+        self.assertEqual(self.lines("test.calls.jsonl"), [])
+        self.assertNotIn("Engine", (self.out / "dev.calls.jsonl").read_text())
+
+    def test_a_listed_call_without_its_audio_is_refused(self):
+        self.gold(self.test_clip, "Engine [?].")
+        (self.dir / "clips" / (self.test_clip + ".wav")).unlink()
+        with self.assertRaisesRegex(dataset.DatasetError, "audio .* is missing"):
+            self.build()
+
+
+class TrainingOptions(BuildCase):
+    """ADR 0013 decision 11."""
+
+    def test_calls_over_the_limit_are_left_out_of_training_only(self):
+        self.label_all()
+        stats = self.build(max_train_seconds=5.5)
+        self.assertEqual(self.ids_in("train.jsonl"), [self.a, self.b, self.c])
+        other = self.dir / "datasets" / "short"
+        stats = self.build(out=other, max_train_seconds=3.5)
+        self.assertEqual([pathlib.Path(x["audio"]).stem for x in self.lines("train.jsonl", other)], [self.a])
+        self.assertEqual(len(self.lines("test.jsonl", other)), 1)       # 6 s, still evaluated
+        self.assertEqual(len(self.lines("dev.jsonl", other)), 1)
+        self.assertEqual(stats["excluded"]["too long to train"], 2)
+        self.assertEqual(stats["options"]["max_train_seconds"], 3.5)
+
+    def test_the_limit_is_sixty_seconds_unless_stated(self):
+        self.gold(self.a)
+        self.assertEqual(dataset.MAX_TRAIN_SECONDS, 60)
+        self.assertEqual(self.build()["options"],
+                         {"max_train_seconds": 60, "gold_repeat": 1, "silver": True})
+
+    def test_gold_can_be_written_more_often_than_silver_in_training_only(self):
+        self.gold(self.a)
+        self.silver(self.b)
+        self.gold(self.dev_clip)
+        stats = self.build(gold_repeat=3)
+        self.assertEqual(self.ids_in("train.jsonl"), [self.a, self.a, self.a, self.b])
+        self.assertEqual(len(self.lines("train.nemo.jsonl")), 4)
+        self.assertEqual(self.ids_in("dev.jsonl"), [self.dev_clip])
+        train = stats["splits"]["train"]
+        self.assertEqual((train["clips"], train["lines"], train["tiers"]), (2, 4, {"gold": 1, "silver": 1}))
+        self.assertAlmostEqual(train["seconds"], 7.0)                   # each clip's audio once
+
+    def test_a_build_can_leave_silver_out(self):
+        self.gold(self.a)
+        self.silver(self.b)
+        stats = self.build(silver=False)
+        self.assertEqual(self.ids_in("train.jsonl"), [self.a])
+        self.assertEqual(stats["excluded"]["silver, left out of this build"], 1)
+
+    def test_a_repeat_below_one_or_a_limit_of_nothing_is_refused(self):
+        self.gold(self.a)
+        for kw in ({"gold_repeat": 0}, {"gold_repeat": 1.5}, {"max_train_seconds": 0}):
+            with self.assertRaises(dataset.DatasetError, msg=kw):
+                self.build(**kw)
+
+    def test_the_leak_count_ignores_the_time_a_dispatch_ends_with_and_covers_dev(self):
+        self.gold(self.a, "Engine 714, box area 14, 1432.")
+        self.gold(self.b, "Engine 715, 0101")
+        self.gold(self.c, "Engine 716, 0102")
+        self.gold(self.test_clip, "Engine 714, box area 14, 0915")
+        self.gold(self.dev_clip, "engine 715, 2210.")
+        stats = self.build()
+        self.assertEqual(stats["train_texts_also_in_test"], 1)
+        self.assertEqual(stats["train_texts_also_in_dev"], 1)
 
 
 class Refused(BuildCase):
@@ -255,6 +351,22 @@ class Cli(BuildCase):
         self.assertIn("test 1", buf.getvalue())
         self.assertNotIn("Engine", buf.getvalue())
         self.assertEqual(self.ids_in("test.jsonl"), [self.test_clip])
+
+    def test_dataset_command_takes_the_training_options(self):
+        self.gold(self.a)
+        self.gold(self.c)
+        self.silver(self.b)
+        splits = self.root / "splits.json"
+        splits.write_text(json.dumps(self.splits))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.main(["dataset", "--corpus", str(self.dir), "--splits", str(splits), "--out", str(self.out),
+                           "--gold-repeat", "2", "--no-silver", "--max-train-seconds", "3.5"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(self.ids_in("train.jsonl"), [self.a, self.a])
+        self.assertIn("train 1 clips, 2 lines", buf.getvalue())
+        self.assertIn("training texts also in dev: 0", buf.getvalue())
+        self.assertIn("to score: dev 0, test 0", buf.getvalue())
 
     def test_bad_splits_file_exits_2(self):
         splits = self.root / "splits.json"

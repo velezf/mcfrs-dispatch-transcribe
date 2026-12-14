@@ -6,6 +6,8 @@ new folder:
     train.jsonl  dev.jsonl  test.jsonl                 Qwen's fine-tuning format: audio path
                                                        and "language English<asr_text>" + label
     train.nemo.jsonl  dev.nemo.jsonl  test.nemo.jsonl  NeMo manifests: path, duration, text
+    dev.calls.jsonl  test.calls.jsonl                  every gold call on the held-out days:
+                                                       audio path and clip ID, no text
     stats.json                                         counts, exclusions, sha256 of each file
 
 **Split unit: the shift day,** SHIFT_START_HOUR to the same hour next day in TIMEZONE,
@@ -16,6 +18,18 @@ The splits name the test and dev shift days; every other day trains.
 - Silver trains only if the matcher's checks passed, and never from a held-out day.
 - Left out and counted: clips with no label, labels with the guide's marker, no speech,
   unsure, and audio already in the set (the held-out copy is the one kept).
+- **Held-out calls a person could not fully hear are still scored** (ADR 0013 decision 4).
+  `dev.jsonl` and `test.jsonl` hold clean labels only, because the fine-tuning script reads
+  them as text to learn nothing from but measure loss on. `dev.calls.jsonl` and
+  `test.calls.jsonl` list every gold call on those days, marked, unsure and no speech
+  included: a model transcribes all of them and `mcfrs_transcribe/score.py` scores them
+  against the label records.
+- **Training options** (ADR 0013 decision 11), each recorded in `stats.json`: calls longer
+  than `max_train_seconds` are left out of training only; each gold training line is
+  written `gold_repeat` times, which is how gold is drawn more often than silver; `silver`
+  false leaves every silver out.
+- **The leak counts** compare training texts with the test and dev texts after dropping
+  the time a dispatch ends with and its capitals, which otherwise make every text unique.
 - Refused: a label in another style version (convert it first), a split day with no clips
   (a mistyped date would give an empty test set), a day in both splits, a labeled clip
   without its audio, an output folder that exists.
@@ -29,6 +43,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import zoneinfo
 
 from bakeoff import corpus, labels
@@ -38,6 +53,7 @@ DAY_BAND_HOURS = 12                   # day band: the first 12 hours of the shif
 TIMEZONE = "America/New_York"
 QWEN_PREFIX = "language English<asr_text>"     # QwenLM/Qwen3-ASR finetuning/README.md
 SPLITS = ("train", "dev", "test")
+MAX_TRAIN_SECONDS = 60                # ADR 0013 decision 11: longer calls do not train, for memory
 
 UNLABELED = "unlabeled"
 MARKER = "marker " + labels.MARKER
@@ -46,6 +62,10 @@ UNSURE = "unsure"
 CHECKS_FAILED = "silver, checks failed"
 SILVER_HELD_OUT = "silver on a held-out day"
 DUPLICATE = "duplicate audio"
+TOO_LONG = "too long to train"
+SILVER_OFF = "silver, left out of this build"
+
+_TIME_AT_END = re.compile(r"\W*\d{4}\W*$")
 
 
 class DatasetError(Exception):
@@ -115,9 +135,19 @@ def _dump(obj):
     return json.dumps(obj, ensure_ascii=False, sort_keys=True)
 
 
-def build(corpus_dir, splits, out_dir, audio_prefix=""):
+def _without_time(text):
+    """A label's text for the leak counts: no time at its end, no capitals."""
+    return _TIME_AT_END.sub("", text).casefold()
+
+
+def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TRAIN_SECONDS,
+          gold_repeat=1, silver=True):
     """Write the dataset into the new folder `out_dir`; returns the stats (also stats.json)."""
     corpus_dir, out_dir = pathlib.Path(corpus_dir), pathlib.Path(out_dir)
+    if not (isinstance(gold_repeat, int) and not isinstance(gold_repeat, bool) and gold_repeat >= 1):
+        raise DatasetError("gold repeat is a whole number, 1 or more, not %r" % (gold_repeat,))
+    if not (isinstance(max_train_seconds, (int, float)) and max_train_seconds > 0):
+        raise DatasetError("the training limit is a number of seconds above 0, not %r" % (max_train_seconds,))
     days = _check_splits(splits)
     corpus.check_private(out_dir)
     if out_dir.exists():
@@ -132,6 +162,7 @@ def build(corpus_dir, splits, out_dir, audio_prefix=""):
 
     excluded = collections.Counter()
     chosen = {s: [] for s in SPLITS}
+    to_score = {"dev": [], "test": []}
     for clip in clips:
         label = labels.current(corpus_dir, clip["id"])
         if label is None:
@@ -143,8 +174,15 @@ def build(corpus_dir, splits, out_dir, audio_prefix=""):
         day = shift_day(clip["start"])
         split = held_out.get(day, "train")
         fields = label.get("fields") or {}
+        wav = corpus_dir / clip["wav"]
+        if label["tier"] == "gold" and split != "train":
+            if not wav.is_file():
+                raise DatasetError("%s: labeled, but its audio %s is missing" % (clip["id"], clip["wav"]))
+            to_score[split].append(_dump({"audio": audio_prefix + clip["wav"], "clip": clip["id"]}))
         if label["tier"] == "silver" and split != "train":
             excluded[SILVER_HELD_OUT] += 1
+        elif label["tier"] == "silver" and not silver:
+            excluded[SILVER_OFF] += 1
         elif label["tier"] == "silver" and not label["checks"]:
             excluded[CHECKS_FAILED] += 1
         elif fields.get("no_speech"):
@@ -153,8 +191,9 @@ def build(corpus_dir, splits, out_dir, audio_prefix=""):
             excluded[MARKER] += 1
         elif fields.get("unsure"):
             excluded[UNSURE] += 1
+        elif split == "train" and clip["duration_s"] > max_train_seconds:
+            excluded[TOO_LONG] += 1
         else:
-            wav = corpus_dir / clip["wav"]
             if not wav.is_file():
                 raise DatasetError("%s: labeled, but its audio %s is missing" % (clip["id"], clip["wav"]))
             chosen[split].append({"clip": clip, "label": label, "day": day, "sha": _sha256(wav)})
@@ -178,18 +217,22 @@ def build(corpus_dir, splits, out_dir, audio_prefix=""):
         for item in chosen[split]:
             clip, text = item["clip"], item["label"]["text"]
             audio = audio_prefix + clip["wav"]
-            qwen.append(_dump({"audio": audio, "text": QWEN_PREFIX + text}))
-            nemo.append(_dump({"audio_filepath": audio, "duration": clip["duration_s"], "text": text}))
+            times = gold_repeat if split == "train" and item["label"]["tier"] == "gold" else 1
+            qwen += [_dump({"audio": audio, "text": QWEN_PREFIX + text})] * times
+            nemo += [_dump({"audio_filepath": audio, "duration": clip["duration_s"], "text": text})] * times
             tiers[item["label"]["tier"]] += 1
             shift_days[item["day"]] += 1
             bands[band(clip["start"])] += 1
             seconds += clip["duration_s"]
         files[split + ".jsonl"] = "".join(x + "\n" for x in qwen)
         files[split + ".nemo.jsonl"] = "".join(x + "\n" for x in nemo)
-        stats_splits[split] = {"clips": len(chosen[split]), "seconds": round(seconds, 3),
+        stats_splits[split] = {"clips": len(chosen[split]), "lines": len(qwen), "seconds": round(seconds, 3),
                                "tiers": dict(tiers), "shift_days": dict(shift_days), "bands": dict(bands)}
+        if split in to_score:
+            files[split + ".calls.jsonl"] = "".join(x + "\n" for x in to_score[split])
+            stats_splits[split]["calls_to_score"] = len(to_score[split])
 
-    test_texts = {i["label"]["text"] for i in chosen["test"]}
+    held_texts = {split: {_without_time(i["label"]["text"]) for i in chosen[split]} for split in ("test", "dev")}
     stats = {
         "style": labels.STYLE_VERSION,
         "shift_start_hour": SHIFT_START_HOUR,
@@ -197,7 +240,11 @@ def build(corpus_dir, splits, out_dir, audio_prefix=""):
         "days": days,
         "splits": stats_splits,
         "excluded": dict(excluded),
-        "train_texts_also_in_test": sum(1 for i in chosen["train"] if i["label"]["text"] in test_texts),
+        "options": {"max_train_seconds": max_train_seconds, "gold_repeat": gold_repeat, "silver": silver},
+        "train_texts_also_in_test": sum(1 for i in chosen["train"]
+                                        if _without_time(i["label"]["text"]) in held_texts["test"]),
+        "train_texts_also_in_dev": sum(1 for i in chosen["train"]
+                                       if _without_time(i["label"]["text"]) in held_texts["dev"]),
         "sha256": {name: hashlib.sha256(text.encode()).hexdigest() for name, text in files.items()},
     }
     out_dir.mkdir(mode=0o750, parents=True)

@@ -37,7 +37,9 @@
   and the plan: gold on more days first, a rehearsal that tests the path,
   then runs compared at equal steps with seeds. Built, never run on a GPU:
   `infra/aws/prep-audio.sh`, `train_qwen.py`, `setup-train.sh`. To write
-  before the rehearsal: its "Consequences", less the scorer.
+  before the rehearsal: its "Consequences", less the scorer and the dataset
+  build changes (both written; the build does not yet train on no-speech
+  gold, which waits on whether the script accepts an empty transcript).
 - **The scorer is written** (`mcfrs_transcribe/score.py`; its docstring is
   the authority for what it counts): unit precision at coverage against the
   gold label records, word errors, box area and time beside it, intervals by
