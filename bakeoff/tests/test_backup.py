@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
@@ -167,6 +168,22 @@ class Backup(unittest.TestCase):
             self.assertIn(key, remote)
         self.assertIn("backed up", r.stdout)
         self.assertIn("8 files", r.stdout.split("label files")[1])      # 4 as before, 3 transcripts, 1 manifest
+
+    def test_a_backup_that_held_leaves_a_stamp_dated_when_it_started_and_a_failed_one_does_not(self):
+        stamp = self.corpus / ".last-backup"
+        self.world({"lose": [LABELS + "/label/manifest.json"]})
+        r = self.run_backup()
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertFalse(stamp.exists())
+        shutil.rmtree(self.state / "buckets", ignore_errors=True)
+        self.world({})
+        before = time.time()
+        r = self.run_backup()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(stamp.is_file())
+        self.assertLessEqual(abs(stamp.stat().st_mtime - before), 5)      # when it started, not when it ended
+        self.assertFalse((self.corpus / ".backup-started").exists())
+        self.assertNotIn(".last-backup", " ".join(self.remote(LABELS)))   # the stamp itself is not uploaded
 
     def training(self):
         """A dataset build and one arm's results (ADR 0013): the Pi holds the only copy once the instance ends."""

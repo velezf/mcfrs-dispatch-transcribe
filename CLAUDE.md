@@ -26,9 +26,15 @@ Authorities for literal values:
 ## Commands
 
 ```
+infra/status.sh                                          # where everything stands, asked now
 uv sync && uv run pytest -q                              # matching
 python3 -m unittest discover -s bakeoff/tests -t .       # bake-off harness (stdlib)
 ```
+
+**Measure before stating.** Gold counts, the newest call, the last backup and what is
+alive on AWS change without this checkout knowing: Frank corrects calls on the Pi while a
+session runs. Run `infra/status.sh` at the start of a session and before stating any of
+them; do not quote a number from earlier in the conversation.
 
 ## What must never happen
 

@@ -39,6 +39,7 @@ done
 archive="$corpus/archive"
 label="$corpus/label"
 short="$corpus/label-short"
+started="$corpus/.backup-started"    # becomes .last-backup, with this moment's time, only if the comparison holds
 if [ ! -d "$archive" ] || [ ! -d "$label/labels" ]; then
   echo "nothing to back up: $archive and $label/labels must both exist" >&2
   exit 2
@@ -53,6 +54,7 @@ if ! who=$(aws sts get-caller-identity --query Arn --output text); then
   exit 3
 fi
 echo "Acting as: $who"
+: > "$started" || exit 3
 
 copy_failed=0
 step() {      # step WHAT aws-arguments...
@@ -113,9 +115,9 @@ if [ -f "$short/manifest.json" ] || [ -d "$short/runs" ]; then
 fi
 
 # The comparison: every file on the Pi must be in the listing with the same size.
-python3 - "$archive" "$label" "$config" "$listing/raw" "$listing/labels" "$short" <<'PY'
+python3 - "$archive" "$label" "$config" "$listing/raw" "$listing/labels" "$short" "$started" <<'PY'
 import os, sys
-archive, label, config, raw_listing, labels_listing, short = sys.argv[1:7]
+archive, label, config, raw_listing, labels_listing, short, started = sys.argv[1:8]
 
 def listed(path):
     """{key: bytes} from `aws s3 ls --recursive` (date, time, size, key)."""
@@ -169,6 +171,7 @@ n2, b2, bad2 = compare("label files", labels_here, listed(labels_listing), lambd
 if bad1 or bad2:
     print("NOT the same as the Pi: %d archive day folder(s) and %d label folder(s) differ." % (bad1, bad2))
     sys.exit(1)
+os.replace(started, os.path.join(os.path.dirname(started), ".last-backup"))    # read by `bakeoff status`
 print("backed up: archive %d files, %d bytes; label files %d files, %d bytes. Both buckets match the Pi."
       % (n1, b1, n2, b2))
 PY

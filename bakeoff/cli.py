@@ -4,7 +4,7 @@ import argparse
 import os
 import sys
 
-from bakeoff import archive, corpus, dataset, engines, fields, label_page, labels, refs_page, report
+from bakeoff import archive, corpus, dataset, engines, fields, label_page, labels, refs_page, report, status
 
 DEFAULT_CORPUS = "corpus"     # gitignored in this repo
 
@@ -81,6 +81,12 @@ def parse_args(argv):
     d.add_argument("--fold-day", help="one fold of leave-one-day-out: hold out this shift day as dev, in place of "
                                       "the splits file's dev days, which then train; its test days stay held out")
     d.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
+
+    st = sub.add_parser("status", help="where the label corpus stands, read from the files now: labels by "
+                                       "shift day, the archive, builds, runs, the last backup")
+    st.add_argument("--splits", required=True, help="the splits file, for each day's role")
+    st.add_argument("--archive", help="the archive folder of one talkgroup, e.g. corpus/archive/7A2")
+    st.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
 
     p = sub.add_parser("report", help="score every run and write report.md into the corpus")
     p.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
@@ -191,6 +197,11 @@ def cmd_dataset(a):
     return 0
 
 
+def cmd_status(a):
+    print(status.render(status.report(a.corpus, dataset.load_splits(a.splits), a.archive)), end="")
+    return 0
+
+
 def cmd_report(a):
     corpus.check_private(a.corpus)
     print("wrote %s" % report.write(a.corpus))
@@ -204,7 +215,7 @@ def main(argv=None):
     old_umask = os.umask(0o027)
     try:
         return {"select": cmd_select, "run": cmd_run, "refs": cmd_refs, "report": cmd_report,
-                "archive": cmd_archive, "dataset": cmd_dataset, "label": cmd_label}[a.cmd](a)
+                "archive": cmd_archive, "dataset": cmd_dataset, "status": cmd_status, "label": cmd_label}[a.cmd](a)
     except (corpus.SelectionError, corpus.PrivacyError, engines.ConfigError, fields.FieldsError,
             archive.ArchiveError, dataset.DatasetError, labels.LabelError) as e:
         return _err(str(e))
