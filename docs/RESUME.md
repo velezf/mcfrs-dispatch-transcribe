@@ -26,6 +26,20 @@
   **Roles fixed in advance for the days still to come:** 2026-12-14 train,
   2026-12-15 dev, 2026-12-16 test, 2026-12-17 train, 2026-12-18 dev. Each
   joins `config/splits.json` when its calls are in `corpus/label`.
+- **Which merged drafts may train:** `mcfrs_transcribe.silver_checks` (ADR
+  0009, "As built"). A draft that passes is at about 4.5 % word errors, an
+  unfiltered one 7.5 %. Every long call has a label; about 2,300 drafts fail
+  the checks and wait for correction or a better check.
+- **Training: ADR 0013, ACCEPTED 2026-12-13 (second draft),** after three independent
+  reviews of the first. It holds what was measured that day (the starting
+  model's card is wrong about its own training; one held-out day cannot rank
+  runs; our audio lacks the tones the card's filters remove), what was read,
+  and the plan: gold on more days first, a rehearsal that tests the path,
+  then runs compared at equal steps with seeds. Built, never run on a GPU:
+  `infra/aws/prep-audio.sh`, `train_qwen.py`, `setup-train.sh`. To write
+  before the rehearsal: its "Consequences".
+- **For Frank, when there is an hour:** 30 held-out calls transcribed from
+  the audio alone (ADR 0013 decision 2).
 
 **2026-12-11:**
 - **The apparatus roster is in the merge prompt** (ADR 0009, "As built").
@@ -202,7 +216,10 @@ ADR index:
 - `docs/adr/0008-bakeoff-machines-in-parallel.md` (ACCEPTED 2026-12-04): one
   instance of each type at a time; outcome of the round.
 - `docs/adr/0012-gpu-image.md` (ACCEPTED 2026-12-13): keep a set-up GPU machine
-  as an image so a launch skips the 40-minute setup; built, no image made yet.
+  as an image so a launch skips the 40-minute setup; image made that day ("As built").
+- `docs/adr/0013-training-recipe-and-label-practice.md` (ACCEPTED 2026-12-13):
+  how qwen3-asr-p25-0.6B-mcfrs is trained, measured and relabeled; lists the
+  earlier decisions it changes. Nothing in it has run on a GPU.
 - `docs/adr/0009-train-qwen3-asr-mcfrs.md` (ACCEPTED 2026-12-04): train
   qwen3-asr-p25-0.6B-mcfrs from qwen3-asr-p25-0.6B. Covers the 99 % bar, the archive,
   the style guide, gold and silver labels, the correction app and GPU

@@ -45,6 +45,7 @@ IMAGES = {
 ALIVE = "pending,running,stopping,stopped,shutting-down"
 _RUN = re.compile(r"(dispatch|fireground)-\d{4}-\d{2}")
 _LABEL_RUN = re.compile(r"mcfrs-asr-label-\d+")     # ADR 0009 decision 6
+_TRAIN_RUN = re.compile(r"mcfrs-asr-\d+")           # ADR 0009 decision 7
 _IMAGE_NAME = re.compile(r"mcfrs-gpu-[a-z0-9.-]{1,60}")
 
 
@@ -91,12 +92,16 @@ def _json(runner, args):
 
 
 def workload(run):
-    """The Workload tag a run value stands for: bakeoff (ADR 0007) or labeling (ADR 0009); ValueError otherwise."""
+    """The Workload tag a run value stands for: bakeoff (ADR 0007), labeling or training (ADR 0009);
+    ValueError otherwise."""
     if isinstance(run, str) and _RUN.fullmatch(run):
         return "bakeoff"
     if isinstance(run, str) and _LABEL_RUN.fullmatch(run):
         return "labeling"
-    raise ValueError("run must look like dispatch-2026-12, fireground-2026-12 or mcfrs-asr-label-1, got %r" % (run,))
+    if isinstance(run, str) and _TRAIN_RUN.fullmatch(run):
+        return "training"
+    raise ValueError("run must look like dispatch-2026-12, fireground-2026-12, mcfrs-asr-label-1 or mcfrs-asr-1, "
+                     "got %r" % (run,))
 
 
 def tags(machine_type, run):

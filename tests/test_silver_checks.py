@@ -94,3 +94,38 @@ def test_clips_named_in_skip_are_left_alone(tmp_path):
     s = silver_checks.check_corpus(d, write=True, skip={A})
     assert s.written == 1
     assert labels.current(d, A)["checks"] is False
+
+
+def test_a_transcript_that_names_no_unit_fails_the_unit_check():
+    # Nothing to check is not a pass: a garbled unit ("Medicaid 22") is no unit at all.
+    text = "12 Main Street, chest pain, ALS1, respond 7 Alpha 1, box area 0812, 1000"
+    assert silver_checks.failures(text, CLIP) == ["unit"]
+
+
+def test_recheck_takes_the_mark_off_a_checked_silver_that_no_longer_passes(tmp_path):
+    d = corpus(tmp_path)
+    no_unit = "12 Main Street, chest pain, respond 7 Alpha 1, box area 0812, 1000"
+    labels.add_label(d, A, no_unit, "silver", model="m", checks=True)
+    labels.add_label(d, D, GOOD.replace("1000", "1003"), "silver", model="m", checks=True)
+    s = silver_checks.check_corpus(d, write=True, recheck=True)
+    assert s.unmarked == 1
+    a = labels.current(d, A)
+    assert (a["checks"], a["text"]) == (False, no_unit)
+    assert labels.current(d, D)["checks"] is True
+    assert labels.current(d, C)["tier"] == "gold"
+
+
+def test_recheck_without_write_only_counts(tmp_path):
+    d = corpus(tmp_path)
+    labels.add_label(d, A, "Main Street, respond, box area 0812, 1000", "silver", model="m", checks=True)
+    s = silver_checks.check_corpus(d, recheck=True)
+    assert (s.would_unmark, s.unmarked) == (1, 0)
+    assert labels.current(d, A)["checks"] is True
+
+
+def test_recheck_leaves_skipped_clips_alone(tmp_path):
+    d = corpus(tmp_path)
+    labels.add_label(d, A, "Main Street, respond, box area 0812, 1000", "silver", model="m", checks=True)
+    s = silver_checks.check_corpus(d, write=True, recheck=True, skip={A})
+    assert s.unmarked == 0
+    assert labels.current(d, A)["checks"] is True

@@ -11,6 +11,7 @@ The protocol, the identity and the machines are `docs/adr/0007-aws-bakeoff-proto
 | `status.sh` | Lists what is alive and changes nothing. |
 | `versions.env` | Every pinned commit and model revision; both setup scripts read it. |
 | `setup-gpu.sh`, `setup-arm.sh` | Set up a GPU machine (the DLAMI) or the Graviton machine (Ubuntu arm64): runtimes, models and versions, in `~/asr`. |
+| `setup-train.sh`, `prep-audio.sh`, `train_qwen.py` | Training (ADR 0013): the training environment; the audio preparation the starting checkpoint was trained on; Qwen's fine-tuning script run as shipped, with the audio encoder frozen or not as stated on the command line. Not run on a GPU yet. |
 | `run-job.sh` | Steps 2 to 5 of the run checklist as one command: setup, audio over, engines, transcripts back to the Pi, then counts and checksums compared on both sides. |
 | `engines-gpu.json`, `engines-arm.json` | Each machine's engine list for `python3 -m bakeoff.machine_run`. |
 | `hf_fetch.py` | Downloads model files at a pinned revision (stdlib only). |

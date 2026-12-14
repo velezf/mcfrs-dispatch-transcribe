@@ -401,5 +401,18 @@ class TestImagePolicy(unittest.TestCase):
                 self.assertTrue('Tag/Project": "mcfrs"' in cond or '"ec2:CreateAction": "CreateImage"' in cond, cond)
 
 
+
+class TestTrainingRunName(unittest.TestCase):
+    def test_a_training_run_gets_the_training_workload(self):
+        # ADR 0009 decision 7: tags Workload=training, Run=mcfrs-asr-<n>.
+        self.assertEqual(aws.workload("mcfrs-asr-1"), "training")
+        self.assertEqual(aws.workload("mcfrs-asr-12"), "training")
+        self.assertEqual(aws.workload("mcfrs-asr-label-3"), "labeling")
+
+    def test_other_names_are_still_refused(self):
+        for run in ("mcfrs-asr-", "mcfrs-asr-train", "mcfrs-asr-1x", "train-1"):
+            with self.assertRaises(ValueError):
+                aws.workload(run)
+
 if __name__ == "__main__":
     unittest.main()

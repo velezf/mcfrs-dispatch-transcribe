@@ -6,8 +6,9 @@ no request to any service:
 
 - **marker:** the text has no `[?]`. The merge writes one where the engines left it
   unsure, and those drafts are the worst.
-- **unit:** every unit in the text is on the apparatus roster. A unit from another county
-  fails; that costs good calls, on purpose.
+- **unit:** the text names at least one unit, and every unit it names is on the apparatus
+  roster. A unit from another county fails; that costs good calls, on purpose. A text with
+  no unit fails too: nothing to check is not a pass, and a garbled unit is no unit at all.
 - **time:** the text ends with the four-digit time, and it is within `TIME_SLACK_MIN`
   minutes of the clock when the transmission ended. A dispatch that was heard to its end
   ends with the time, so this also drops clipped and partial dispatches, and everything
@@ -15,11 +16,13 @@ no request to any service:
 
 What the checks are worth, measured against gold, is in ADR 0009, "As built".
 
-    uv run python -m mcfrs_transcribe.silver_checks --corpus corpus/label [--write] [--skip-file FILE]
+    uv run python -m mcfrs_transcribe.silver_checks --corpus corpus/label [--write] [--recheck] [--skip-file FILE]
 
 Without `--write` it only counts. With it, each passing silver is appended again with
-`checks: true`; nothing else is touched. `--skip-file` names clips to leave alone, one ID
-per line. It prints counts only, never a transcript.
+`checks: true`; nothing else is touched. `--recheck` also looks at silvers already marked,
+and with `--write` appends one that no longer passes again with `checks: false`: for when a
+check has been tightened. `--skip-file` names clips to leave alone, one ID per line. It
+prints counts only, never a transcript.
 """
 
 from __future__ import annotations
@@ -100,7 +103,8 @@ def failures(text: str, clip: Mapping, on_roster: Collection[str] | None = None)
     failed = set()
     if labels.MARKER in text:
         failed.add("marker")
-    if any(u not in on_roster for u in units(text)):
+    named = units(text)
+    if not named or any(u not in on_roster for u in named):
         failed.add("unit")
     if not _time_ok(text, clip):
         failed.add("time")
@@ -113,21 +117,33 @@ class Summary:
     failed: int = 0
     written: int = 0
     skipped: int = 0
+    would_unmark: int = 0
+    unmarked: int = 0
     reasons: dict[str, int] = field(default_factory=dict)
 
 
-def check_corpus(corpus_dir: Path, write: bool = False, skip: Collection[str] = ()) -> Summary:
+def check_corpus(corpus_dir: Path, write: bool = False, skip: Collection[str] = (), recheck: bool = False) -> Summary:
     """Check every clip whose label in force is a silver not yet checked. With `write`, a
-    passing one is appended again, same text and fields, with checks true."""
+    passing one is appended again, same text and fields, with checks true. With `recheck`,
+    silvers already marked are checked as well, and with `write` one that fails is appended
+    again with checks false."""
     on_roster, summary, reasons = roster(), Summary(), Counter()
     for clip in bakeoff_corpus.load_manifest(corpus_dir):
         cur = labels.current(corpus_dir, clip["id"])
-        if not cur or cur.get("tier") != "silver" or cur.get("checks"):
+        if not cur or cur.get("tier") != "silver" or (cur.get("checks") and not recheck):
             continue
         if clip["id"] in skip:
             summary.skipped += 1
             continue
         failed = failures(cur["text"], clip, on_roster)
+        if cur.get("checks"):
+            if failed:
+                summary.would_unmark += 1
+                if write:
+                    labels.add_label(corpus_dir, clip["id"], cur["text"], "silver", fields=cur.get("fields"),
+                                     model=cur["model"], checks=False)
+                    summary.unmarked += 1
+            continue
         if failed:
             summary.failed += 1
             reasons.update(failed)
@@ -145,12 +161,16 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="python -m mcfrs_transcribe.silver_checks")
     p.add_argument("--corpus", type=Path, required=True)
     p.add_argument("--write", action="store_true", help="mark the passing silvers as checked")
+    p.add_argument("--recheck", action="store_true", help="also check silvers already marked; with --write, "
+                                                           "take the mark off those that fail")
     p.add_argument("--skip-file", type=Path, help="clip IDs to leave alone, one per line")
     a = p.parse_args(argv)
     skip = set(a.skip_file.read_text().split()) if a.skip_file else set()
-    s = check_corpus(a.corpus, write=a.write, skip=skip)
+    s = check_corpus(a.corpus, write=a.write, skip=skip, recheck=a.recheck)
     print("unchecked silvers: %d pass, %d fail %s, %d skipped; %d marked checked"
           % (s.passed, s.failed, s.reasons, s.skipped, s.written))
+    if a.recheck:
+        print("marked silvers that no longer pass: %d; %d unmarked" % (s.would_unmark, s.unmarked))
     return 0
 
 

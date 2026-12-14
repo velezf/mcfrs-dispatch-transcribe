@@ -1,0 +1,335 @@
+# ADR 0013 — How qwen3-asr-p25-0.6B-mcfrs is trained, measured and relabeled
+
+Status: ACCEPTED 2026-12-13 (Frank), as its second draft, with the changes to
+earlier decisions listed under "Departures". The first draft took its recipe from
+the starting model's card and was reviewed the same day by three independent
+reviews (sources, method, consistency with this repository). This draft is
+what survived. It fills in ADR 0009 decision 7 and amends the earlier
+decisions listed under "Departures". Nothing here has run on a GPU.
+
+## Context
+
+- **Frank, 2026-12-13:** "review the best practives for training a model like
+  this and getting the labels in tipm top shop (look at how envida does it)
+  and what ever is best for our model Qwen", "lets train those silvers to the
+  higest accuracy possible we have lots og data we can get for free here",
+  and, on the review: "lets verfiy what we can from this and make our plan".
+- **No rush** (Frank): calls and gold are collected until about 2026-12-19;
+  the work starts in earnest then.
+- **What exists:** the dataset build (`bakeoff/dataset.py`), the free checks
+  on silver labels (`mcfrs_transcribe/silver_checks.py`), and since this ADR
+  the audio preparation, the launcher and the training environment
+  (`infra/aws/prep-audio.sh`, `train_qwen.py`, `setup-train.sh`).
+
+## What was measured here, 2026-12-13
+
+One-off counts on the Pi and one comparison of published weights; none is the
+repository's scorer. Gold was corrected from merged drafts, which favours
+anything built from those drafts.
+
+1. **The starting model's audio encoder was trained, whatever its card says.**
+   The card of `trunk-reporter/qwen3-asr-p25-0.6B` says the audio encoder was
+   frozen (317M parameters) and about 310M trained. Compared with
+   `Qwen/Qwen3-ASR-0.6B` at the revisions pinned in `infra/aws/versions.env`,
+   tensor by tensor over byte ranges:
+   - the model holds 186,376,192 parameters under `thinker.audio_tower` and
+     596,049,920 under `thinker.model`; nothing is 317M or 310M;
+   - in six audio-encoder tensors picked at random, the three weight matrices
+     differ from the base in 26 %, 33 % and 75 % of their values, the same
+     order as the text side (21 % and 25 %). A frozen tensor would be
+     identical.
+   - A reviewer found the same on five other tensors, and that a model that
+     says it froze nothing differs from the base by as much. The card's batch
+     (64) and steps (2,205 for 23,519 calls over 3 epochs, which is 32 a step)
+     also disagree, and its one citation points at an unrelated paper.
+   - **So the card is a lead, not a recipe.** Its sox chain is the one fact
+     taken from it, and that is tested below, not assumed.
+2. **Held-out gold is too thin to rank training runs.** Usable gold: 41 calls
+   on 2026-12-03, 40 on 2026-12-04 (dev), 41 on 2026-12-11 (test), 2 on
+   2026-12-01. By paired bootstrap over calls, with two real systems (two
+   merges of the same engines, so an optimistic case):
+   - dev day, 896 words: a difference under about 0.9 points of word errors is
+     noise; unit precision 96 %, with a 95 % range of 91 to 100 %;
+   - test day, 1,056 words: under about 1.6 points is noise;
+   - the same system scores 4.8 % on the dev day and 9.3 % on the test day.
+     Days differ more than runs would.
+   - Gold that may train: about 43 usable calls, from one day.
+3. **Units, precision against coverage,** on the 83 usable gold calls outside
+   the test day (126 units):
+
+   | who writes the unit | reported | right | precision | of gold units found |
+   |---|---|---|---|---|
+   | Whisper `large-v3-turbo` | 75 | 51 | 68.0 % | 40 % |
+   | Parakeet-TDT 0.6B v3 | 60 | 41 | 68.3 % | 33 % |
+   | qwen3-asr-p25-0.6B | 82 | 72 | 87.8 % | 57 % |
+   | the merge | 121 | 114 | 94.2 % | 90 % |
+   | the merge, and an engine wrote the same unit | 84 | 82 | 97.6 % | 65 % |
+   | the merge, and two engines wrote it | 51 | 50 | 98.0 % | 40 % |
+
+   This is the curve a trained model has to beat, and it shows the shape of
+   ADR 0009's bar: precision is bought with coverage, by reporting only what
+   independent readings agree on.
+4. **What qwen3-asr-p25-0.6B gets wrong about units:** 54 gold units it did
+   not write as a unit at all, 10 with the right number and the wrong type,
+   none one digit off. Omission and form, by this count, not a misheard digit.
+   (The count cannot see a number garbled into another length.)
+5. **Our recordings do not carry the tones the card's notch filters remove.**
+   400 raw clips, 8 kHz mono: the average spectrum at 1000, 1200 and 1800 Hz
+   stands +0.1, +0.3 and +0.1 dB over its neighbourhood. A tone held for part
+   of a call shows at 1000 Hz in 17 clips (alert tones), at 1200 Hz in 8, at
+   1800 Hz in none; a control frequency with no filter, 700 Hz, shows in 78.
+   The three notches together take about 725 Hz out of a 3,100 Hz band.
+6. **The card's silence threshold does not fit our levels.** RMS under 0.01,
+   the card's line for blank audio, is 31 of 400 of our calls of 8 seconds or
+   more (median RMS 0.024, peak 0.46). It would drop real dispatches.
+7. **The checks on silver labels:** ADR 0009, "As built". A draft that passes
+   is at about 4.5 % word errors on 39 calls, a lower bound: the second merge
+   shares the engines and the prompt of the first. The box area is wrong in
+   about 1 in 5 passing drafts. A draft naming no unit passed the unit check
+   (9 of 807 marked); fixed with this ADR.
+
+## What was read
+
+**Read at the source, by a reviewer fetching the raw documents, with quotes:**
+
+- **Qwen's fine-tuning script and README** (`QwenLM/Qwen3-ASR`, `finetuning/`,
+  the commit pinned in `infra/aws/versions.env`, Apache-2.0):
+  - data is JSONL, `audio` and `text`, the text as `language
+    English<asr_text>...`; an optional `prompt` becomes the system message;
+  - every parameter trains; no freezing, no LoRA;
+  - the loss covers the whole `text` field (the language prefix too) and the
+    end token; the chat prefix and the audio are masked;
+  - defaults: batch 32, accumulation 4, learning rate 2e-5, linear schedule,
+    warmup 2 %, 1 epoch;
+  - it saves and evaluates only every `--save_steps` (default 200), keeps the
+    newest 5 checkpoints, does not save at the end and does not keep the best.
+    A run shorter than `--save_steps` saves nothing.
+- **A Qwen3-ASR-0.6B fine-tune for air traffic control**
+  (`thomaseibner/qwen3-asr-0.6b-us-atc-v1`), the only recipe for this model
+  found with measured word error rates and two seeds: the same script at the
+  same commit, nothing frozen, linear schedule.
+  - Machine labels were worth 2.5 to 5 points of word error rate and did not
+    measurably help identifier recall.
+  - An instruction in the prompt changed the output "by not one character";
+    context words did change it. The model sometimes transcribed its prompt
+    in place of the audio (2 of 285 clips in one run, 23 in another).
+  - Halving the learning rate to 1e-5 cost 5 to 14 points.
+  - The model "silently tidied away" a spoken self-correction. Our style
+    writes self-corrections as said.
+- **Chaparala et al., arXiv 2609.30469** (police radio; Whisper and Qwen3-ASR):
+  - the model's own confidence did not tell good machine labels from bad;
+  - 5.6 hours of well-filtered labels beat 23.7 hours unfiltered;
+  - **repeating the label-train loop barely helped:** each round more labels
+    passed the filter while the training set's error rate rose, "transcripts
+    that look more plausible for the domain without necessarily increasing
+    accuracy";
+  - labels from a different model helped more than a model's own, unless the
+    other model's labels were much noisier.
+- **Gao et al., arXiv 2309.14372** (read speech, 10 hours): 3 % against 6 %
+  label errors is 0.5 to 1.4 points of word error rate. Clean beats noisy at
+  the same size. It does not say a small clean set beats a much larger noisy
+  one: 80 hours at 5 % errors did about as well as 5 hours clean.
+- **Rangappa et al., arXiv 2506.03681:** keeping segments where three engines
+  nearly agree (character error under 5 % between them) matched training on
+  everything, 100 hours against 7,500. One seed, a thin margin.
+- **NVIDIA's Granary, arXiv 2505.13404:** machine labels, then rule filters
+  (repeated n-grams, over-long words, phrases the labeler is known to invent,
+  characters per second, character set). A language model's rewrite is
+  dropped when it differs from the labeler's text by more than 5 % of
+  characters; that rule is for punctuation only. About 58 % of the audio
+  kept; the result is compared with another filtered set, not with unfiltered
+  data.
+- **Ma et al., arXiv 2409.09554:** a strong language model merging several
+  engines beat voting; a weaker one did not.
+- **Huber and Waibel, arXiv 2608.05759:** context words help, far less among
+  250 distractors, and earlier words more.
+
+**Not found:** a controlled study of freezing the encoder for this model or
+for radio audio; evidence for any gold-to-silver ratio; evidence that the
+card's sox chain helps.
+
+## Decision
+
+### Measure before training
+
+1. **Gold comes first, on more days.** `config/splits.json` holds two test
+   days and two dev days from 2026-12-13, and the roles of the next days are
+   fixed in advance (`docs/RESUME.md`). The aim per held-out day is 20 to 30
+   corrected calls over both bands.
+   - **No comparison under this ADR is read on one day.** Runs are compared by
+     paired bootstrap over calls on every non-test gold day, leaving out of
+     training the day being scored, and reported with their interval.
+   - **The test days are scored once per round,** not once per run.
+   - **Nothing under this ADR speaks to 99 %.** Showing 99 % precision takes
+     about 300 reported decisions with no error, 470 with one. Each result
+     says how many decisions it rests on.
+2. **A blind check of the gold.** Frank transcribes 30 held-out calls from
+   the audio alone, and the result is compared with his corrected labels. If
+   they differ by more than about 1.5 % of words, or on any unit, held-out
+   gold is done blind from then on.
+3. **One primary measure, named now:** unit precision at the coverage the run
+   reaches, on non-test gold, after the same unit parsing for every system.
+   Word error rate, box area right and time right are reported beside it.
+   Units, call type, talkgroup and time after matching (ADR 0009 decision 2)
+   are scored when the matcher runs on the model's output; until then the
+   report says "before matching".
+4. **Calls a person could not fully hear stay in the held-out sets.** A label
+   with `[?]`, unsure or no speech is still scored: units outside the marked
+   stretch count, and any text written for a no-speech call is a false
+   report. (Today the build drops them from every split.)
+
+### The rehearsal
+
+5. **One short run that tests the path, not the model.** `g6.xlarge`, run
+   `mcfrs-asr-1` (tags `Workload=training`, `Run=mcfrs-asr-1`), a time cap
+   set at launch, its model thrown away; only logs and numbers come back. It
+   must show, each with a check that can fail:
+   - the environment installs and runs cuDNN (`setup-train.sh`);
+   - **zero steps:** the checkpoint saved before any update gives the starting
+     model's transcripts on 20 calls, word for word;
+   - **overfit:** 10 calls trained to near-zero loss are then transcribed as
+     their labels;
+   - the longest calls fit in one batch;
+   - a checkpoint loads in `bakeoff.serve`;
+   - with `--freeze audio`, the audio encoder's weights have the same checksum
+     before and after;
+   - how long 100 steps take.
+6. **The audio preparation is measured, not adopted.** The untrained model
+   transcribes every non-test gold call four ways: raw, resampled only, the
+   band-pass only, and the card's full chain (`infra/aws/prep-audio.sh`).
+   The chain is used only if it wins by more than the interval. By
+   measurement 5 above, the notches have nothing to remove here.
+7. **The two baselines ADR 0009 decision 1 requires** run in the same
+   session: stock `Qwen/Qwen3-ASR-0.6B`, and qwen3-asr-p25-0.6B given the
+   roster's units as context words (words only, never an instruction).
+
+### Training
+
+8. **Runs are compared at the same number of updates, with seeds.** A run is
+   a fixed count of optimizer steps, 300 to start, at batch 8 with no
+   accumulation, evaluating every 50. Three seeds each. The first sweep is
+   the learning rate (1e-5, 2e-5) and the count (150, 300, 600). Three epochs
+   at batch 64 on our data would be about 40 updates, against the thousands
+   the published fine-tunes ran.
+9. **Freezing is an arm, not a default.** `train_qwen.py --freeze audio` and
+   `--freeze none` are compared at the same steps. Measurement 4 leans toward
+   the text side being the problem; measurement 1 says nobody has trained
+   this model frozen. If neither wins by more than the interval, frozen is
+   kept: fewer parameters to overfit on five hours of audio.
+10. **The checkpoint is chosen by the step count the pilot picks,** the same
+    for every run of a comparison, not by each run's lowest loss. Loss is
+    dominated by addresses and style, and the best-of-run on a small set is
+    biased upward.
+11. **Labels in training.**
+    - Silver trains only when a check has passed (ADR 0009), and never from a
+      held-out day.
+    - The first comparison is gold only, against gold and checked silvers,
+      at the same steps. What was read does not predict the winner.
+    - Gold is drawn more often than silver. The ratio is one more arm (1 to
+      1, 3 to 1), not a setting.
+    - Silvers with a box area are known to be wrong there about 1 time in 5.
+      Until a check covers the box area, a result that depends on it says so.
+    - No-speech gold calls train with an empty transcript, if the script
+      accepts one, so the model is shown that silence gives nothing.
+    - The card's filters are not adopted as written: fewer than 3 words and
+      more than 8 words a second remove almost nothing here, and RMS under
+      0.01 removes real calls (measurement 6). Calls over 60 seconds are left
+      out of training, for memory.
+12. **Three probes on every model, starting with the untrained one:**
+    - audio cut at half and at three quarters: does the text run past the cut?
+    - no-speech and noise clips: is anything written?
+    - of the units it gets wrong, how many are on the roster? A wrong unit
+      that exists passes every later check.
+
+### The loop
+
+13. **A trained model relabels only days it did not train on.** It joins the
+    merge as a fourth reading for those days. On a day it trained on it would
+    repeat its own labels, and the merge and the checks would count that as
+    agreement.
+14. **Each round is judged on gold from days no model in it saw,** and
+    reports, beside accuracy, the share of errors on which every engine
+    agrees. If more labels pass the checks while accuracy does not rise, the
+    loop stops: that is the failure Chaparala et al. describe.
+
+### How it is run
+
+15. **Qwen's script as shipped, at a pinned commit, through
+    `infra/aws/train_qwen.py`.** The launcher replaces the one function the
+    script calls after loading the model, freezes there when asked, and
+    refuses to start without a local model folder, an evaluation file,
+    existing audio and a stated freeze. It fails when no checkpoint was
+    saved.
+16. **The dataset is built on the Pi** (it reads the labels) with the audio
+    prefix of the instance; the JSONL, the audio and the labels' text go to
+    the instance; the model's transcripts, the logs and `trainer_state.json`
+    come back. A job script does this end to end and compares both sides, as
+    `run-job.sh` does for the engines. Not written yet.
+
+## Departures from earlier decisions
+
+Each needs Frank's acceptance with this ADR.
+
+- **ADR 0009 decision 7, "Frank's fork ... our changes go on a branch":**
+  replaced by decision 15. No fork exists; the script already masks the
+  prompt; the freeze is a few lines in our launcher.
+- **ADR 0009 decision 7, "text decoder only ... 2 to 3 epochs, stopping early
+  on the dev split ... the same sox preprocessing at training time and
+  live":** replaced by decisions 6, 8, 9 and 10. Each of those lines came
+  from the card.
+- **ADR 0009 decision 3, "Anything sent to a GPU is the audio and a clip ID
+  only", and ADR 0007 decision 6, "References and drafts stay on the Pi":**
+  training sends label text to an instance in our own account, as `CLAUDE.md`
+  allows. (`run-job.sh` already sends the engines' earlier transcripts, for
+  `--resume`.)
+- **ADR 0009 decision 4, three engines:** a trained model becomes a fourth
+  reading, under decision 13.
+- **ADR 0009, "frozen before the first training run":** the test days changed
+  on 2026-12-13, before any run. They are frozen from the first run of
+  decision 8.
+- **ADR 0009, the checkpoint "If the dev score is flat between 5,000 and
+  10,000, collecting stops then":** at today's gold, flat is what noise looks
+  like. That decision waits for the gold of decision 1.
+- **ADR 0011 decision 6, model weights not backed up:** unchanged for the
+  rehearsal. Where a kept model lives is open.
+
+## Alternatives considered
+
+- **The card's recipe as written** (the first draft): see measurement 1.
+- **Train on every merged draft:** kept as a later arm. Label errors of 7 %
+  and more cost accuracy at equal size, and the errors here are not random:
+  70 % are words no engine wrote, the starting model included.
+- **Adapters on the encoder's top layers,** between frozen and not: a
+  reasonable third arm if decision 9 shows the encoder matters. The script
+  has none, so it is a larger change.
+- **Weighting the loss on units:** needs a change inside the script. After
+  the probes and the context-word baseline, if units still lag.
+- **Wait for more gold before any GPU time:** the rehearsal and decisions 6
+  and 7 need no training gold, and cost a few dollars.
+
+## Consequences
+
+- **To write, test-first, before the rehearsal:** the job script (decision
+  16); a scorer against gold label records with the bootstrap (decisions 1
+  and 3; `bakeoff/report.py` scores only the bake-off references); the three
+  probes; a corpus layout for the four audio variants.
+- **To change in the dataset build:** keep marked and no-speech labels in the
+  held-out splits (decision 4); the 60-second limit; drawing gold more often;
+  a seed.
+- **`infra/aws/setup-train.sh`** is not in the kept image (ADR 0012); the
+  next image should include it.
+- **The leak count in `stats.json`** compares whole texts, and every dispatch
+  ends in a different time, so it reads 0 whatever happens. It should compare
+  without the time, for dev as well as test.
+
+## Open
+
+- Whether an empty transcript can be a training target in the script.
+- Whether the processor pads on the right, which the script's masking
+  assumes, and whether the pinned script runs with `qwen-asr` 0.0.6.
+- The real name of the audio part under `thinker` (the weights say
+  `audio_tower`); the launcher stops if it finds none or two.
+- Whether shift-day splits keep one incident on one side: an incident across
+  07:00, a second dispatch, and repeat addresses cross them.
+- Package versions for training are recorded by `setup-train.sh`, not pinned,
+  until a set is known to work.
