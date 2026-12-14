@@ -134,3 +134,26 @@ needed no change, since it already allows adding any object to the two buckets.
 
 First run with them, 2026-12-13: `backed up: archive 26296 files, 1153357253 bytes;
 label files 63035 files, 15429071 bytes. Both buckets match the Pi.`
+
+## Amended 2026-12-14: training results, and checkpoints kept for a while
+
+- **The backup also copies `label/datasets/` and `label/train-runs/`** (dataset
+  builds, and each training arm's transcripts, logs and numbers), and the
+  comparison covers them. After an instance ends, the Pi's card held the only
+  copy.
+- **Decision 6 changes for model weights** (Frank, 2026-12-14: keep each
+  precision arm's final checkpoint for a while, for later numerical analysis).
+  `infra/aws/train-job.sh --keep-in-s3` copies an arm's last checkpoint to the
+  labels bucket under `checkpoints/<run>/<arm>/`, from the instance. This is
+  not the backup command: `infra/pi/backup.sh` neither copies nor checks that
+  prefix, and weights never pass through the Pi.
+  - **The instance gets a one-hour credential,** made on the Mac from the
+    project's profile and sent on standard input, as the Pi does for a backup.
+    Nothing long-lived is on the instance and no policy changed: the project's
+    user may add objects to the bucket and may not delete them.
+  - **The size is compared on both sides** before the instance's copy is
+    deleted. If the copy is not whole the job says so, exits 4, and leaves the
+    instance up.
+  - **Removing them is Frank's to do,** in the console: this identity cannot
+    delete, and the bucket keeps versions. One checkpoint is about 3 GB in
+    float32 by estimate, a few cents a month.

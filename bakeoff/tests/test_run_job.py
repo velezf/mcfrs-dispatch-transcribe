@@ -34,6 +34,8 @@ fail = os.environ.get("FAKE_FAIL", "")
 if fail and fail in cmd and os.environ.get("FAKE_FAIL_HOST", host) == host:
     sys.stderr.write("fake ssh: failing %s\n" % fail)
     sys.exit(1)
+if "wc -c" in cmd:
+    print(os.environ.get("FAKE_BYTES", "0"))
 if "md5sum" in cmd:
     print(os.environ["FAKE_SUM_PI" if host == "apogee-gs" else "FAKE_SUM_INSTANCE"])
 '''.replace("PYTHON", sys.executable)

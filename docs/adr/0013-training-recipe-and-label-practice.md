@@ -481,8 +481,10 @@ were lost when a late step failed, and that one arm's checkpoints nearly filled
 the disk; each has a check or a fix, and a test that fails without it.
 
 **Backup** (amends ADR 0011): `infra/pi/backup.sh` copies `label/datasets/` and
-`label/train-runs/`. Weights are still not backed up; they are deleted from the
-instance after each arm.
+`label/train-runs/`. Weights are deleted from the instance after each arm; with
+`--keep-in-s3` an arm's last checkpoint is first copied to the labels bucket
+(ADR 0011, "Amended 2026-12-14"). One file serves both uses: it is the training
+result, and serving loads it in bfloat16.
 
 **The rehearsal's gates are written** (`infra/aws/rehearsal_gates.py`, run by
 `train-job.sh --gates-only` before the first arm of each precision): the same

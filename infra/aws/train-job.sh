@@ -7,6 +7,7 @@
 #   infra/aws/train-job.sh --ip IP --run mcfrs-asr-N --commit COMMIT --build NAME \
 #       --arm NAME --freeze audio|none --weights bf16|fp32 --steps N --seed N --lr RATE \
 #       [--batch 8] [--save-steps 50] [--score dev|test] [--no-setup] [--keep-weights] \
+#       [--keep-in-s3] \
 #       [--terminate INSTANCE_ID]
 #   infra/aws/train-job.sh ... --arm gates-NAME --gates-only
 #   infra/aws/train-job.sh --ip IP --commit COMMIT --setup-only
@@ -22,6 +23,11 @@
 #               once a round)
 #   --no-setup  the instance already has both environments at COMMIT (a second arm)
 #   --keep-weights leave the arm's checkpoints on the instance after JOB OK
+#   --keep-in-s3 after JOB OK, copy the last checkpoint to the labels bucket under
+#               checkpoints/RUN/ARM/, from the instance, with a one-hour credential made
+#               on the Mac from the project's profile and sent on standard input (never
+#               written on the instance, never in a command line). Its size is compared
+#               on both sides before the instance's copy is deleted
 #   --terminate end this instance once the Pi provably holds the results
 #   --gates-only steps 1 to 3, then the three gates of rehearsal_gates.py on the real model
 #               with this arm's freeze, weights and batch (padding invariance, the longest
@@ -51,7 +57,9 @@
 # exist to corpus/label/train-runs/RUN/ARM.failed on the Pi.
 # Exit 0 and "JOB OK" only when every check held; 1 when a step failed; 2 for a bad command
 # line. With --terminate the instance is ended after JOB OK and only then. Exit 3 when the
-# results are safe but the instance could not be ended.
+# results are safe but the instance could not be ended. Exit 4 when the results are safe
+# but --keep-in-s3 could not keep the checkpoint whole: the weights stay on the instance,
+# which is left up until its time cap.
 set -uo pipefail
 
 PI=apogee-gs
@@ -62,16 +70,19 @@ JOB_LABEL=/home/ubuntu/job/label                   # the build's --audio-prefix,
 FREE_GB=15                                         # least free disk before training
 PORT=18020                                         # engine-checkpoint.json
 MAX_TOKENS=512                                     # engine-checkpoint.json, --max-new-tokens
+BUCKET=mcfrs-transcribe-labels                     # as LABELS_BUCKET in infra/pi/backup.sh
+PROFILE=${MCFRS_AWS_PROFILE:-mcfrs-transcribe}     # the project's profile on the Mac
 HERE=$(cd "$(dirname "$0")" && pwd)
 IP= RUN= COMMIT= BUILD= ARM= FREEZE= WEIGHTS= STEPS= SEED= LR= BATCH=8 SAVE=50 SCORE=dev
-SETUP=1 SETUP_ONLY=0 GATES_ONLY=0 KEEP=0 TERMINATE=
-usage() { sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+SETUP=1 SETUP_ONLY=0 GATES_ONLY=0 KEEP=0 KEEP_S3=0 TERMINATE=
+usage() { sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-setup) SETUP=0; shift; continue ;;
     --setup-only) SETUP_ONLY=1; shift; continue ;;
     --gates-only) GATES_ONLY=1; shift; continue ;;
     --keep-weights) KEEP=1; shift; continue ;;
+    --keep-in-s3) KEEP_S3=1; shift; continue ;;
   esac
   [ $# -ge 2 ] || usage
   case "$1" in
@@ -211,6 +222,26 @@ step "JOB OK"
 echo "Score it on the Pi, the baseline arm first; more folders under one name are seeds or folds:"
 echo "  uv run python -m mcfrs_transcribe.score --corpus corpus/label --splits config/splits.json --days arms --system BASELINE=corpus/label/train-runs/$RUN/BASELINE_ARM --system $ARM=corpus/label/train-runs/$RUN/$ARM"
 
+if [ "$KEEP_S3" = 1 ]; then
+  DEST="s3://$BUCKET/checkpoints/$RUN/$ARM/checkpoint-$STEPS/"
+  step "keep checkpoint-$STEPS in $DEST"
+  kept=0 here=
+  if creds=$(aws sts get-session-token --profile "$PROFILE" --duration-seconds 3600 --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text); then
+    if printf '%s\n' "$creds" | tr '\t' '\n' \
+        | bk "read -r A; read -r S; read -r T; export AWS_ACCESS_KEY_ID=\$A AWS_SECRET_ACCESS_KEY=\$S AWS_SESSION_TOKEN=\$T AWS_DEFAULT_REGION=us-east-1; aws s3 cp --recursive --only-show-errors ~/train/$ARM/checkpoint-$STEPS $DEST"; then
+      there=$(bk "find ~/train/$ARM/checkpoint-$STEPS -type f -exec cat {} + | wc -c" </dev/null | tr -dc 0-9)
+      here=$(aws s3 ls "$DEST" --recursive --summarize --profile "$PROFILE" --region us-east-1 | awk '/Total Size/ {print $3}')
+      [ -n "$there" ] && [ "$there" -gt 0 ] && [ "$there" = "$here" ] && kept=1
+    fi
+  fi
+  unset creds
+  if [ "$kept" = 1 ]; then
+    echo "checkpoint kept: $here bytes in $DEST"
+  else
+    echo "CHECKPOINT NOT KEPT in $DEST: the results are safe on the Pi; the weights are still on the instance, which is left up until its time cap."
+    exit 4
+  fi
+fi
 if [ "$KEEP" = 0 ]; then
   bk "rm -rf ~/train/$ARM" </dev/null || echo "the arm's checkpoints could not be deleted from the instance"
 fi

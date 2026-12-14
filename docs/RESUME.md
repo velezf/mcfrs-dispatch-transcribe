@@ -52,7 +52,9 @@
   `train-job.sh --gates-only` for each precision, the baseline arm (`--steps 1
   --save-steps 1`), and the three arms (bfloat16 at 2e-5, float32 at 2e-5,
   float32 at 5e-6), each further one with `--no-setup`; then `score.py --days
-  arms` on the Pi. Open with Frank: keeping each arm's checkpoint in S3.
+  arms` on the Pi. `--keep-in-s3` keeps each arm's last checkpoint in the
+  labels bucket (ADR 0011, "Amended 2026-12-14"); whether the instance image
+  has the `aws` command is not known until it is tried.
 - **The scorer is written** (`mcfrs_transcribe/score.py`; its docstring is
   the authority for what it counts): unit precision at coverage against the
   gold label records, word errors, box area and time beside it, intervals by

@@ -229,6 +229,67 @@ class TestTrainJob(unittest.TestCase):
         self.assertIn("~/asr/venv-qwen/bin/python infra/aws/token_ceiling.py ~/train/frozen-s1/checkpoint-300 "
                       "~/job/score/frozen-s1/runs/mcfrs-asr-1.frozen-s1 --limit 512 > ~/job/out/mcfrs-asr-1/frozen-s1/ceiling.txt", cmd)
 
+    def fake_aws(self):
+        """An `aws` that hands out a temporary credential and reports a bucket folder's size."""
+        fake = pathlib.Path(self._tmp.name) / "bin/aws"
+        fake.write_text('#!/bin/bash\necho "$@" >> "$FAKE_LOG.aws"\n'
+                        'case "$1 $2" in\n'
+                        '  "sts get-session-token") [ "${FAKE_STS_RC:-0}" = 0 ] || exit 1; printf "AKIAFAKEKEY\\tFAKESECRET\\tFAKETOKEN\\n" ;;\n'
+                        '  "s3 ls") echo "Total Objects: 12"; echo "   Total Size: ${FAKE_S3_BYTES:-0}" ;;\n'
+                        'esac\n')
+        fake.chmod(0o755)
+
+    def aws_calls(self):
+        log = pathlib.Path(str(self.log) + ".aws")
+        return log.read_text().splitlines() if log.exists() else []
+
+    def test_keep_in_s3_uploads_the_last_checkpoint_with_a_short_lived_credential(self):
+        self.fake_aws()
+        code, out, calls = self.job(*ARGS, "--keep-in-s3", FAKE_BYTES="3100", FAKE_S3_BYTES="3100")
+        self.assertEqual(code, 0, out)
+        sts = [c for c in self.aws_calls() if c.startswith("sts get-session-token")]
+        self.assertEqual(len(sts), 1, self.aws_calls())
+        self.assertIn("--profile mcfrs-transcribe", sts[0])
+        self.assertIn("--duration-seconds 3600", sts[0])
+        cmds = [c["cmd"] for c in calls]
+        up = next(c for c in cmds if "aws s3 cp" in c)
+        self.assertIn("aws s3 cp --recursive --only-show-errors ~/train/frozen-s1/checkpoint-300 "
+                      "s3://mcfrs-transcribe-labels/checkpoints/mcfrs-asr-1/frozen-s1/checkpoint-300/", up)
+        self.assertIn("read -r", up)                                   # the credential arrives on standard input
+        for c in cmds:                                                 # and is in no command line
+            for secret in ("AKIAFAKEKEY", "FAKESECRET", "FAKETOKEN"):
+                self.assertNotIn(secret, c)
+        for secret in ("AKIAFAKEKEY", "FAKESECRET", "FAKETOKEN"):
+            self.assertNotIn(secret, out)
+        ok, upload = out.index("JOB OK"), cmds.index(up)
+        delete = max(i for i, c in enumerate(cmds) if "rm -rf ~/train/frozen-s1" in c)
+        self.assertGreater(delete, upload)                             # deleted only after it is kept
+        self.assertIn("checkpoint kept: 3100 bytes in s3://mcfrs-transcribe-labels/checkpoints/mcfrs-asr-1/frozen-s1/", out)
+        self.assertLess(ok, out.index("checkpoint kept"))
+
+    def test_a_checkpoint_that_did_not_arrive_whole_is_left_on_the_instance_which_stays_up(self):
+        self.fake_aws()
+        for env in ({"FAKE_BYTES": "3100", "FAKE_S3_BYTES": "2000"}, {"FAKE_BYTES": "0", "FAKE_S3_BYTES": "0"},
+                    {"FAKE_BYTES": "3100", "FAKE_S3_BYTES": "3100", "FAKE_STS_RC": "1"},
+                    {"FAKE_BYTES": "3100", "FAKE_S3_BYTES": "3100", "FAKE_FAIL": "aws s3 cp"}):
+            for log in (self.log, pathlib.Path(str(self.log) + ".python")):
+                if log.exists():
+                    log.unlink()
+            code, out, calls = self.job(*ARGS, "--keep-in-s3", "--terminate", "i-0abc", PYTHON=self.fake_python(), **env)
+            self.assertEqual(code, 4, (env, out))
+            self.assertIn("JOB OK", out)                               # the transcripts are safe on the Pi
+            self.assertIn("CHECKPOINT NOT KEPT", out)
+            cmds = [c["cmd"] for c in calls]
+            last_verify = max(i for i, c in enumerate(cmds) if "md5sum" in c)
+            self.assertFalse(any("rm -rf ~/train/frozen-s1" in c for c in cmds[last_verify + 1:]), env)
+            self.assertEqual(self.python_calls(), [], env)             # not terminated
+
+    def test_without_keep_in_s3_aws_is_never_called(self):
+        self.fake_aws()
+        code, out, _ = self.job(*ARGS)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.aws_calls(), [])
+
     def test_gates_only_runs_the_three_gates_on_the_real_model_and_trains_nothing(self):
         code, out, calls = self.job(*with_value(ARGS, "--arm", "gates-fp32"), "--gates-only")
         self.assertEqual(code, 0, out)
