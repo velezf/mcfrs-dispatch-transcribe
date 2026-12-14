@@ -37,7 +37,13 @@
   and the plan: gold on more days first, a rehearsal that tests the path,
   then runs compared at equal steps with seeds. Built, never run on a GPU:
   `infra/aws/prep-audio.sh`, `train_qwen.py`, `setup-train.sh`. To write
-  before the rehearsal: its "Consequences".
+  before the rehearsal: its "Consequences", less the scorer.
+- **The scorer is written** (`mcfrs_transcribe/score.py`; its docstring is
+  the authority for what it counts): unit precision at coverage against the
+  gold label records, word errors, box area and time beside it, intervals by
+  bootstrap over calls, and each further system compared with the first call
+  by call. Run on the Pi on 2026-12-13 over the three engines' transcripts:
+  101 gold calls outside the test days.
 - **For Frank, when there is an hour:** 30 held-out calls transcribed from
   the audio alone (ADR 0013 decision 2).
 
