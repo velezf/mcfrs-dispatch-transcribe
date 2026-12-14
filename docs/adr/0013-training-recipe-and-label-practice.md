@@ -499,3 +499,105 @@ which needs an option in `bakeoff/serve.py`; the audio variants (decision 6).
 None of them blocks the three precision arms. Also open:
 whether the starting model's folder overrides the padding side or has dropout,
 and its exact file names, all of which the first minutes on the instance show.
+
+## As run 2026-12-14: the rehearsal, and what it taught
+
+Run `mcfrs-asr-1`, one `g6.xlarge` from the kept image (ADR 0012), at commit
+`f83fb13`, build `rehearsal-2026-12-14` (default options; its counts are in its
+`stats.json`). Frank's settings for the three precision arms, which the sections
+above left open: 300 steps, evaluation every 50, batch 8, seed 1, `--freeze audio`,
+`--keep-in-s3` when the instance has the `aws` command (it does). Results are in
+`corpus/label/train-runs/mcfrs-asr-1/` on the Pi. This section is written as the
+run goes; "Pending" at its end lists what is not in yet.
+
+**What passed, for the first time on a GPU.**
+
+- `setup-gpu.sh` from the image in about 8.5 minutes, and `setup-train.sh` in
+  about 1 minute.
+- The bfloat16 gates (`gates-bf16/gates.json`): a call's loss alone and inside a
+  padded batch agrees to 0.01 with exactly the label tokens supervised; the
+  longest batch (8 calls of 23 to 27 s) peaks at 14.6 GB after its first
+  optimizer step; ten calls are learned by heart in 10 steps (loss 0.583 to
+  0.043). The padding fix of "Changed 2026-12-14" therefore holds on the real
+  model, which answers the padding item under "Open".
+- The float32 gates (`gates-fp32/gates.json`): the same three, with the peak
+  at 18.2 GB. The ten calls took 20 steps to learn by heart, against 10 in
+  bfloat16, at the same rate.
+
+**What stopped the run, and what each stop asks for.**
+
+- **The boot-time package lock.** `setup-gpu.sh` failed at its first package
+  step in the first two minutes after launch: Ubuntu's automatic update held
+  `/var/lib/dpkg/lock-frontend`. Waiting 25 seconds and starting again was
+  enough. *Owed:* the setup scripts wait for the lock themselves.
+- **`--gates-only` still demands a full arm's command line.** The job refused
+  the gates with exit 2 because `--save-steps` (default 50) did not divide
+  `--steps 1`. Nothing ran. *Owed:* `--gates-only` asks only for what the gates
+  use (freeze, weights, batch).
+
+**Time and memory.**
+
+- **The audio copy is the largest fixed cost: 6 minutes for 670 MB,** Pi to Mac
+  to instance at about 2 MB/s, and `train-job.sh` repeats it for every arm on
+  the same instance. *Owed, in this order:* (1) copy once per instance, and
+  skip the copy when the instance already holds the same build and audio;
+  (2) once the corpus is a few times this size, pull the audio from our own
+  bucket in the same region with the one-hour credential `--keep-in-s3`
+  already uses.
+- **A persistent EBS volume for the dataset was considered and not chosen**
+  (Frank asked). It pins every launch to one availability zone, and launches
+  move zones for capacity (two zones on this day); it still has to be refreshed
+  from the Pi; and `status.sh` counts a leftover volume as alive. Putting the
+  audio in the image is ruled out: ADR 0012's image holds no call audio, and a
+  restored snapshot reads slowly the first time.
+- **The longest batch peaks at 14.6 GB in bfloat16 and 18.2 GB in float32**
+  (batch 8, audio frozen), against 21 GB allowed on this 23 GB card. Both
+  precisions fit here; neither fits a 16 GB card at batch 8 with room to
+  spare. See "Pending" for use over a whole arm.
+
+**How a run is kept safe from the session that started it.**
+
+- The sequence ran as one detached process on the Mac (`nohup caffeinate -i`),
+  each step one `train-job.sh` call, so a finished step is on the Pi and
+  verified before the next starts. Before each step it compares the time left
+  before the cap with what the previous arm took, and skips rather than start
+  an arm the cap would cut. It writes one line per event and a last line
+  whatever happens. It still needs the Mac awake and online: the data passes
+  through it.
+- GPU use, memory and power were sampled on the instance every 5 seconds
+  (`nvidia-smi`) and CPU every 15 (`vmstat`), and copied to the Mac every
+  minute so they outlive the instance.
+- *Owed:* that driver and the sampling as a tracked, tested script. On this day
+  they were written by hand, untracked, and the driver's first start failed on
+  a mistyped command line.
+
+**Two machines of one type.** Frank had a labeling run (`mcfrs-asr-label-5`)
+start beside the rehearsal instead of after it.
+
+- `bakeoff.aws launch --second` allows one more instance of a type beside a live
+  one, never a third, and only when asked for. ADR 0008 decision 1 stays the
+  default.
+- **Another machine type would not have done:** transcript folders carry the
+  type (`runs/g6.xlarge.<engine>`), so `--resume` on another type finds nothing
+  finished and transcribes every call again, and the merge reads the old names.
+- `bakeoff.aws terminate` exits non-zero while any other project instance is
+  alive (known since 2026-12-04, `docs/RESUME.md`), so with two machines up a
+  job's "STILL ALIVE" line is not evidence. `infra/status.sh` is.
+- The engines and the rehearsal never shared a GPU: the rehearsal measures step
+  time and peak memory.
+
+**The labeling update beside it.**
+
+- **The archive is as old as its timer's last run** (daily, just after
+  midnight Eastern). An update that should include today's calls runs the
+  archive unit first, then `select`. Nothing was lost: every 7A2 recording in
+  the scanner's spool since 2026-12-13 was in the archive after that run.
+- **`select` was run while the rehearsal was inside a gate, not during a
+  step's audio copy:** `tar` reading `clips/` while files are added to it can
+  exit non-zero and fail that step.
+
+**Pending** (filled in when the run ends): the baseline arm
+against the stored engine transcripts; the three arms' scores, weight movement
+and transcripts at the token limit; how long 100 steps take; GPU and CPU use
+per arm, and with it whether a cheaper machine would do; whether the
+checkpoints reached S3.
