@@ -1,15 +1,20 @@
 """Score transcripts against the gold label records (ADR 0013 decisions 1, 3 and 4).
 
     uv run python -m mcfrs_transcribe.score --corpus corpus/label --splits config/splits.json \\
-        --system NAME[=FOLDER] [--system ...] [--test] [--json FILE] [--boot N] [--seed N]
+        --system NAME[=FOLDER] [--system ...] [--days not-test|dev|test] [--json FILE] [--boot N] [--seed N]
 
 A system is an engine named in the label records (`NAME`), or a folder of `<clip>.txt`
 files (`NAME=FOLDER`), which is how a trained model's output arrives. Every system needs a
 transcript for every scored call: a missing one is refused, an empty one is scored as
 nothing reported.
 
-**Which calls.** Every call whose label in force is gold, on every shift day that is not a
-test day. `--test` scores the test days instead, which ADR 0013 allows once per round.
+**Which calls.** Every call whose label in force is gold, on the days `--days` names:
+
+- `not-test` (the default): every shift day that is not a test day. Right for a system
+  that trained on none of them, such as an untrained engine.
+- `dev`: the splits file's dev days. Right for a trained model, with the splits file of
+  the build it trained on: gold it trained on says nothing about it.
+- `test`: the test days, which ADR 0013 allows once per round.
 
 **The primary measure** is unit precision at the coverage reached: of the units a system
 names, how many the gold names (precision), and of the units the gold names, how many the
@@ -54,6 +59,7 @@ from mcfrs_transcribe import silver_checks
 BOOT = 2000
 SEED = 13
 STAGE = "before matching"
+DAYS = {"not-test": "outside the test days", "dev": "on the dev days", "test": "on the test days"}
 RATES = ("precision", "coverage", "wer")
 
 _PAUSE = re.compile(r"[,.;:!?]+")
@@ -214,28 +220,31 @@ def _load(corpus_dir: Path, spec: str, clip_ids: Sequence[str]) -> tuple[str, di
     return name, texts
 
 
-def score(corpus_dir, splits: Mapping, systems: Sequence[str], test: bool = False,
+def score(corpus_dir, splits: Mapping, systems: Sequence[str], days: str = "not-test",
           boot: int = BOOT, seed: int = SEED) -> dict:
     """The report for `systems` on the gold calls of the chosen days."""
     corpus_dir = Path(corpus_dir)
     if not systems:
         raise ScoreError("name at least one system to score")
-    test_days = set(splits["test"])
+    if days not in DAYS:
+        raise ScoreError("days is one of %s, not %r" % (", ".join(DAYS), days))
+    which = days
+    named = set(splits["dev" if which == "dev" else "test"])
     calls = []
     for clip in sorted(bakeoff_corpus.load_manifest(corpus_dir), key=lambda c: c["id"]):
         day = dataset.shift_day(clip["start"])
-        if (day in test_days) != test:
+        if (day in named) == (which == "not-test"):
             continue
         label = labels.current(corpus_dir, clip["id"])
         if label is not None and label["tier"] == "gold":
             calls.append((clip["id"], day, label))
     if not calls:
-        raise ScoreError("no gold calls on %s" % ("the test days" if test else "any day outside the test days"))
+        raise ScoreError("no gold calls %s" % DAYS[which])
     ids, days = [c[0] for c in calls], [c[1] for c in calls]
     draws = resamples(days, boot, seed)
 
     report = {"stage": STAGE, "days": sorted(set(days)), "calls": len(calls), "boot": boot, "seed": seed,
-              "held_out": "test" if test else "not test", "systems": {}, "against": {}}
+              "scored": which, "systems": {}, "against": {}}
     sampled: dict[str, list[dict]] = {}
     for spec in systems:
         name, texts = _load(corpus_dir, spec, ids)
@@ -272,8 +281,8 @@ def _span(ci: list[float] | None, signed: bool = False) -> str:
 
 def render(report: Mapping) -> str:
     """The report as text: rates in percent, intervals at 95 %."""
-    lines = ["%s; gold calls %s the test days: %d calls on %d shift days (%s); %d resamples, seed %d"
-             % (report["stage"], "on" if report["held_out"] == "test" else "outside", report["calls"],
+    lines = ["%s; gold calls %s: %d calls on %d shift days (%s); %d resamples, seed %d"
+             % (report["stage"], DAYS[report["scored"]], report["calls"],
                 len(report["days"]), ", ".join(report["days"]), report["boot"], report["seed"]), ""]
     for name, system in report["systems"].items():
         p = system["pooled"]
@@ -308,14 +317,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--splits", required=True, type=Path)
     parser.add_argument("--system", action="append", default=[], metavar="NAME[=FOLDER]",
                         help="an engine in the label records, or a folder of <clip>.txt; the first is the baseline")
-    parser.add_argument("--test", action="store_true", help="score the test days (once per round)")
+    parser.add_argument("--days", choices=sorted(DAYS), default="not-test",
+                        help="which gold to score (default: %(default)s); dev for a trained model")
     parser.add_argument("--json", type=Path, help="also write the report here as JSON")
     parser.add_argument("--boot", type=int, default=BOOT)
     parser.add_argument("--seed", type=int, default=SEED)
     args = parser.parse_args(argv)
     try:
         report = score(args.corpus, dataset.load_splits(args.splits), args.system,
-                       test=args.test, boot=args.boot, seed=args.seed)
+                       days=args.days, boot=args.boot, seed=args.seed)
     except (ScoreError, dataset.DatasetError, labels.LabelError, bakeoff_corpus.SelectionError) as e:
         print("score: %s" % e, file=sys.stderr)
         return 1

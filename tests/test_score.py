@@ -142,8 +142,26 @@ def test_gold_off_the_test_days_is_scored_by_default_and_silver_never(tmp_path):
 
 def test_the_test_days_are_scored_only_when_asked(tmp_path):
     d, ids = corpus(tmp_path)
-    rep = score.score(d, SPLITS, [system(tmp_path, "a", {c: GOOD for c in ids})], test=True, boot=50)
+    rep = score.score(d, SPLITS, [system(tmp_path, "a", {c: GOOD for c in ids})], days="test", boot=50)
     assert rep["days"] == ["2026-12-11"] and rep["calls"] == 3
+    assert rep["scored"] == "test"
+
+
+def test_a_trained_model_is_scored_on_the_dev_days_alone(tmp_path):
+    d, ids = corpus(tmp_path)
+    dev_only = {c: GOOD for c in ids if c.startswith("20261204")}
+    rep = score.score(d, SPLITS, [system(tmp_path, "a", dev_only)], days="dev", boot=50)
+    assert rep["days"] == ["2026-12-04"] and rep["calls"] == 3
+    assert rep["scored"] == "dev"
+    assert score.score(d, SPLITS, ["a=%s" % (tmp_path / "a")], days="dev", boot=50)["calls"] == 3
+    with pytest.raises(score.ScoreError, match="3 of 6"):          # the default needs the training days too
+        score.score(d, SPLITS, ["a=%s" % (tmp_path / "a")], boot=50)
+
+
+def test_a_choice_of_days_that_is_not_one_of_the_three_is_refused(tmp_path):
+    d, ids = corpus(tmp_path)
+    with pytest.raises(score.ScoreError, match="days"):
+        score.score(d, SPLITS, [system(tmp_path, "a", {c: GOOD for c in ids})], days="train", boot=50)
 
 
 def test_a_missing_transcript_is_refused_and_an_empty_one_is_scored(tmp_path):
@@ -252,6 +270,17 @@ def test_the_command_prints_numbers_and_never_a_transcript(tmp_path, capsys):
     saved = out_file.read_text()
     assert "Main Street" not in saved
     assert json.loads(saved)["calls"] == 6
+
+
+def test_the_command_says_which_days_it_scored(tmp_path, capsys):
+    d, ids = corpus(tmp_path)
+    a = system(tmp_path, "a", {c: GOOD for c in ids})
+    assert run(tmp_path, d, a, extra=["--days", "dev"]) == 0
+    assert "gold calls on the dev days: 3 calls on 1 shift days (2026-12-04)" in capsys.readouterr().out
+    assert run(tmp_path, d, a, extra=["--days", "test"]) == 0
+    assert "gold calls on the test days: 3 calls" in capsys.readouterr().out
+    assert run(tmp_path, d, a) == 0
+    assert "gold calls outside the test days: 6 calls" in capsys.readouterr().out
 
 
 def test_the_command_fails_when_a_transcript_is_missing(tmp_path, capsys):
