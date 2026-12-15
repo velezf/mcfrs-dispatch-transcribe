@@ -38,6 +38,8 @@ if "wc -c" in cmd:
     print(os.environ.get("FAKE_BYTES", "0"))
 if "md5sum" in cmd:
     print(os.environ["FAKE_SUM_PI" if host == "apogee-gs" else "FAKE_SUM_INSTANCE"])
+if "cksum" in cmd:
+    print(os.environ.get("FAKE_INPUTS_PI" if host == "apogee-gs" else "FAKE_INPUTS_INSTANCE", ""))
 '''.replace("PYTHON", sys.executable)
 
 SUMS = "g6.xlarge.a 12 abc\ng6.xlarge.b 12 def"

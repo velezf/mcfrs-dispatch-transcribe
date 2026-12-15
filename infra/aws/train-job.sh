@@ -17,6 +17,7 @@
 #               --audio-prefix /home/ubuntu/job/label/ (bakeoff/README.md, "Dataset")
 #   --arm       names this run's folder and its transcripts: small letters, digits, dashes
 #   --freeze, --weights, --steps, --seed, --lr   stated for every arm; none has a default
+#               (--gates-only needs only --freeze and --weights of these)
 #   --accum     batches added up before one optimizer step (default 1): the effective
 #               batch is --batch times this, and --steps counts optimizer steps
 #   --save-steps an evaluation and a checkpoint every so many steps; must divide --steps,
@@ -46,7 +47,8 @@
 #   1. on the Pi: the build is whole and has the instance's audio prefix; no results for
 #      this run and arm are there yet
 #   2. setup at COMMIT (setup-gpu.sh, setup-train.sh); the checkout is at COMMIT
-#   3. the build and the audio from the Pi; the build checked again on the instance; disk
+#   3. the build and the audio from the Pi, unless this instance already holds the same
+#      (an earlier arm copied them); the build checked again on the instance; disk
 #   4. training through train_qwen.py from qwen3-asr-p25-0.6b, into an empty folder; its
 #      log says this arm and a whole checkpoint of the last step; how far the weights
 #      moved from the starting model (weight_movement.py)
@@ -77,7 +79,7 @@ PROFILE=${MCFRS_AWS_PROFILE:-mcfrs-transcribe}     # the project's profile on th
 HERE=$(cd "$(dirname "$0")" && pwd)
 IP= RUN= COMMIT= BUILD= ARM= FREEZE= WEIGHTS= STEPS= SEED= LR= BATCH=8 ACCUM=1 SAVE=50 SCORE=dev
 SETUP=1 SETUP_ONLY=0 GATES_ONLY=0 KEEP=0 KEEP_S3=0 TERMINATE=
-usage() { sed -n '2,64p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,66p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-setup) SETUP=0; shift; continue ;;
@@ -114,12 +116,15 @@ if [ "$SETUP_ONLY" = 0 ]; then
   [[ "$RUN" =~ ^mcfrs-asr-[0-9]+$ ]] || usage
   [[ "$BUILD" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || usage
   [[ "$ARM" =~ ^[a-z0-9][a-z0-9-]*$ ]] || usage
-  [[ "$LR" =~ ^[0-9]+(\.[0-9]+)?(e-?[0-9]+)?$ ]] || usage
   [ "$FREEZE" = audio ] || [ "$FREEZE" = none ] || usage
   [ "$WEIGHTS" = bf16 ] || [ "$WEIGHTS" = fp32 ] || usage
   [ "$SCORE" = dev ] || [ "$SCORE" = test ] || usage
-  whole "$STEPS" && whole "$SEED" && whole "$BATCH" && whole "$ACCUM" && whole "$SAVE" || usage
-  [ "$STEPS" -ge 1 ] && [ "$SAVE" -ge 1 ] && [ "$BATCH" -ge 1 ] && [ "$ACCUM" -ge 1 ] && [ $((STEPS % SAVE)) -eq 0 ] || usage
+  whole "$BATCH" && [ "$BATCH" -ge 1 ] || usage
+  if [ "$GATES_ONLY" = 0 ]; then                     # the gates use the freeze, the weights and the batch only
+    [[ "$LR" =~ ^[0-9]+(\.[0-9]+)?(e-?[0-9]+)?$ ]] || usage
+    whole "$STEPS" && whole "$SEED" && whole "$ACCUM" && whole "$SAVE" || usage
+    [ "$STEPS" -ge 1 ] && [ "$SAVE" -ge 1 ] && [ "$ACCUM" -ge 1 ] && [ $((STEPS % SAVE)) -eq 0 ] || usage
+  fi
 fi
 
 B="$JOB_LABEL/datasets/$BUILD"
@@ -163,9 +168,18 @@ if [ "$SETUP_ONLY" = 1 ]; then
   exit 0
 fi
 
-step "build $BUILD and audio from the Pi"
-pi "cd $PI_LABEL && tar -cf - datasets/$BUILD clips" </dev/null \
-  | bk "mkdir -p $JOB_LABEL && tar -C $JOB_LABEL -xf -" || die "copy to the instance"
+# The build by content and the audio by name and size, as two checksums. Equal and not empty
+# on both sides: an earlier step on this instance already copied them.
+INPUTS="{ find datasets/$BUILD -type f | LC_ALL=C sort | xargs cat | cksum; find clips -type f -printf '%f %s\\n' | LC_ALL=C sort | cksum; }"
+have=$(bk "cd $JOB_LABEL 2>/dev/null && $INPUTS" </dev/null 2>/dev/null)
+want=$(pi "cd $PI_LABEL && $INPUTS" </dev/null 2>/dev/null)
+if [ -n "$want" ] && [ "$have" = "$want" ]; then
+  step "build $BUILD and audio are already on the instance: not copied again"
+else
+  step "build $BUILD and audio from the Pi"
+  pi "cd $PI_LABEL && tar -cf - datasets/$BUILD clips" </dev/null \
+    | bk "mkdir -p $JOB_LABEL && tar -C $JOB_LABEL -xf -" || die "copy to the instance"
+fi
 bk "cd ~/mcfrs-dispatch-transcribe && $CHECKS build $B --prefix $JOB_LABEL/ --score $SCORE && [ \$(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) -ge $FREE_GB ]" </dev/null \
   || die "the build on the instance is not the one on the Pi, or under $FREE_GB GB of disk is free"
 

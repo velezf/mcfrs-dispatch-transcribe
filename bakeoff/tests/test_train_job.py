@@ -302,6 +302,38 @@ class TestTrainJob(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.aws_calls(), [])
 
+    def test_gates_only_asks_only_for_what_the_gates_use(self):
+        # 2026-12-14: the gates were refused (exit 2) because --save-steps did not divide --steps 1.
+        args = without(without(without(with_value(ARGS, "--arm", "gates-fp32"), "--steps"), "--seed"), "--lr")
+        code, out, calls = self.job(*args, "--gates-only")
+        self.assertEqual(code, 0, out)
+        self.assertIn("GATES OK", out)
+        self.assertEqual([c for c in calls if "train_qwen.py" in c["cmd"]], [])
+        for missing in ("--freeze", "--weights"):                                # what the gates do use
+            if self.log.exists():
+                self.log.unlink()
+            code, out, calls = self.job(*without(args, missing), "--gates-only")
+            self.assertEqual((code, calls), (2, []), missing)
+
+    def test_inputs_already_on_the_instance_are_not_copied_again(self):
+        # 2026-12-14: 6 to 8 minutes of every arm were the same 670 MB copied again.
+        same = "111 22\n333 44"
+        code, out, calls = self.job(*ARGS, "--no-setup", FAKE_INPUTS_PI=same, FAKE_INPUTS_INSTANCE=same)
+        self.assertEqual(code, 0, out)
+        cmds = [c["cmd"] for c in calls]
+        self.assertEqual([c for c in cmds if "tar -cf - datasets/v3" in c], [])
+        self.assertIn("already on the instance", out)
+        self.assertTrue(any("job_checks.py build" in c for c in cmds))            # still checked there
+        self.assertIn("JOB OK", out)
+
+    def test_inputs_that_differ_or_cannot_be_listed_are_copied(self):
+        for pi, there in (("111 22\n333 44", "111 22\n999 44"), ("111 22\n333 44", ""), ("", "")):
+            if self.log.exists():
+                self.log.unlink()
+            code, out, calls = self.job(*ARGS, "--no-setup", FAKE_INPUTS_PI=pi, FAKE_INPUTS_INSTANCE=there)
+            self.assertEqual(code, 0, out)
+            self.assertEqual(len([c for c in calls if "tar -cf - datasets/v3" in c["cmd"]]), 1, (pi, there))
+
     def test_gates_only_runs_the_three_gates_on_the_real_model_and_trains_nothing(self):
         code, out, calls = self.job(*with_value(ARGS, "--arm", "gates-fp32"), "--gates-only")
         self.assertEqual(code, 0, out)
