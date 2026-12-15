@@ -8,30 +8,48 @@ this checkout, AWS and the Pi now: labels by shift day, gold saved in the last
 Frank corrects calls while a session runs; a count from an hour ago is not a
 fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
 
-**As measured 2026-12-14, late morning** (re-measure, do not quote):
-- **Gold:** train 52, dev 77 (2026-12-04: 49, 2026-12-09: 28), test 87
-  (2026-12-06: 30, 2026-12-11: 57). Both dev days and both test days now have
-  gold, so nothing has to be read on one day.
-- **The label corpus ends 2026-12-13 09:24 Eastern.** Later calls are in the
-  archive and need a GPU labeling run (`run-job.sh`) before they have drafts.
-- **Backed up** that morning, matching the Pi, including that day's 67
-  corrections. `bakeoff status` shows the last backup from the next one on.
-- **AWS:** nothing alive; one kept image.
+**As measured 2026-12-14, 14:15 Eastern** (re-measure, do not quote):
+- **Gold:** train 52, dev 85 (2026-12-04: 49, 2026-12-09: 36), test 95
+  (2026-12-06: 36, 2026-12-11: 59).
+- **The label corpus ends 2026-12-14 12:00 Eastern** (labeling update 4,
+  `mcfrs-asr-label-5`: 3,865 long calls and 3,500 short, three engines'
+  transcripts each). **351 long calls have no merged guess** (266 on
+  2026-12-13, 85 on 2026-12-14); the merge batch for them waits for Frank's
+  word on its cost.
+- **Not backed up since that morning:** that day's corrections, the new
+  transcripts, the dataset build and the training results are only on the Pi.
+- **AWS:** nothing alive; one kept image. Four checkpoints are in the labels
+  bucket under `checkpoints/mcfrs-asr-1/`.
+
+**The rehearsal ran on 2026-12-14** (run `mcfrs-asr-1`; ADR 0013, "As run
+2026-12-14", holds the numbers and every lesson). In short: the path works end
+to end; every trained arm halves the starting model's word errors on the dev
+days (18.6 % to about 9 %) and lifts unit coverage from 67 % to 94 % or more;
+the precision arms cannot be told apart on 85 calls; float32 does not fit this
+card at batch 8.
 
 **Next, in order:**
-1. **The rehearsal** (needs Frank's approval of a launch, with a time cap and
-   a cost estimate): the steps are in the 2026-12-14 bullets below. Build the
-   dataset on the Pi first; it costs nothing.
-2. **More gold on training days,** where there are 52. The held-out days have
-   reached their 20 to 30 each.
-3. **A labeling run** for the calls since 2026-12-13 09:24, then
-   2026-12-15 (dev), 2026-12-16 (test) and 2026-12-18 (dev) join
+1. **A backup** (`infra/aws/README.md`, "Backup").
+2. **The merge batch** for the 351 calls, once Frank approves it.
+3. **The fixes the rehearsal owes,** each test first on its own branch (ADR
+   0013, "As run 2026-12-14", the items marked *Owed*): the setup scripts wait
+   for the package lock; `--gates-only` asks only for what the gates use; the
+   audio is copied once per instance; the memory gate covers the worst case;
+   the run driver and the usage sampling become a tracked script that tells
+   someone when it stops.
+4. **The next comparison** (ADR 0013 decisions 8 to 11): seeds, the step count
+   at half of what was run beside the present one, gold only against gold and
+   silver, and the folds. Needs Frank's approval of a launch.
+5. **More gold on training days,** where there are 52.
+6. 2026-12-15 (dev), 2026-12-16 (test) and 2026-12-18 (dev) join
    `config/splits.json` as their calls arrive.
 
 **Small things owed:** the correction page lists every call, done or not, in
 one list; a "hide done" filter and a day picker were offered to Frank and not
 yet asked for. The three probes, the context-word baseline and the audio
 variants (ADR 0013) are not written and block nothing yet.
+`bakeoff.aws launch --second` (2026-12-14) allows a second instance of a type
+when asked for.
 
 **2026-12-13 and 2026-12-14:**
 - **Labeling update 3 done** (ADR 0009, "As built"): `corpus/label` 3,514

@@ -507,8 +507,7 @@ Run `mcfrs-asr-1`, one `g6.xlarge` from the kept image (ADR 0012), at commit
 `stats.json`). Frank's settings for the three precision arms, which the sections
 above left open: 300 steps, evaluation every 50, batch 8, seed 1, `--freeze audio`,
 `--keep-in-s3` when the instance has the `aws` command (it does). Results are in
-`corpus/label/train-runs/mcfrs-asr-1/` on the Pi. This section is written as the
-run goes; "Pending" at its end lists what is not in yet.
+`corpus/label/train-runs/mcfrs-asr-1/` on the Pi.
 
 **What passed, for the first time on a GPU.**
 
@@ -553,7 +552,7 @@ run goes; "Pending" at its end lists what is not in yet.
 - **The longest batch peaks at 14.6 GB in bfloat16 and 18.2 GB in float32**
   (batch 8, audio frozen), against 21 GB allowed on this 23 GB card. Both
   precisions fit here; neither fits a 16 GB card at batch 8 with room to
-  spare. See "Pending" for use over a whole arm.
+  spare. Use over a whole arm is under "Time, use and cost".
 
 **How a run is kept safe from the session that started it.**
 
@@ -592,12 +591,88 @@ start beside the rehearsal instead of after it.
   midnight Eastern). An update that should include today's calls runs the
   archive unit first, then `select`. Nothing was lost: every 7A2 recording in
   the scanner's spool since 2026-12-13 was in the archive after that run.
+- **What it produced:** the corpus ends 2026-12-14 12:00 with 3,865 long and
+  3,500 short clips, and every engine has a transcript for each of them on the
+  Pi. The instance took 68 minutes, setup included. The merge for the 351 long
+  calls that were new was not submitted that day.
 - **`select` was run while the rehearsal was inside a gate, not during a
   step's audio copy:** `tar` reading `clips/` while files are added to it can
   exit non-zero and fail that step.
 
-**Pending** (filled in when the run ends): the baseline arm
-against the stored engine transcripts; the three arms' scores, weight movement
-and transcripts at the token limit; how long 100 steps take; GPU and CPU use
-per arm, and with it whether a cheaper machine would do; whether the
-checkpoints reached S3.
+**Float32 does not fit at batch 8 on this card.** `fp32-2e5` stopped at step 3
+of 300 with `CUDA out of memory` (18.9 GB allocated, 1.7 GB more asked for, 22 GB
+on the card), though its gate had passed at 18.2 GB. *Owed:* the memory gate is
+not the worst case in training; it should run more than one optimizer step, or
+leave more headroom than 21 of 23 GB. The precision comparison was therefore run
+at batch 4 and 600 steps (the same number of calls seen), with a bfloat16 arm
+repeated at batch 4 as its pair. The instance sat idle about 35 minutes after
+that failure because nothing was watching the driver's end. *Owed:* the driver
+tells someone when it stops.
+
+**The arms**, each one seed, audio frozen, scored by `score.py --days arms` on the
+85 gold calls of the two dev days (125 gold units, 72 fully heard calls), before
+matching. Intervals and per-day rows are in the score's output; the paired
+differences from the baseline are below the table.
+
+| arm | unit precision | unit coverage | word errors | box area | time | weights changed (as served) |
+|---|---|---|---|---|---|---|
+| baseline (starting model, one step at rate 0) | 93.3 %, 84 of 90 | 67.2 % | 18.6 % | 31 of 66 | 16 of 50 | none |
+| `bf16-2e5` (batch 8, 300 steps) | 98.3 %, 118 of 120 | 94.4 % | 9.2 % | 48 of 66 | 46 of 50 | 14.0 % |
+| `bf16-2e5-b4` (batch 4, 600 steps) | 97.5 %, 118 of 121 | 94.4 % | 9.4 % | 49 of 66 | 45 of 50 | 12.7 % |
+| `fp32-2e5-b4` | 96.7 %, 119 of 123 | 95.2 % | 9.0 % | 51 of 66 | 43 of 50 | 100 % (76.7 %) |
+| `fp32-5e6-b4` | 100 %, 122 of 122 | 97.6 % | 8.9 % | 47 of 66 | 43 of 50 | 99.7 % (48.7 %) |
+
+- **Every trained arm beats the starting model by far more than the interval:**
+  word errors fall by 9.2 to 9.7 points (the narrowest interval is 6.6 to 11.8)
+  and unit coverage rises by 27 to 30 points. Both dev days move the same way.
+- **The arms cannot be told apart from each other.** Their word error rates lie
+  within 0.5 points and their intervals overlap almost entirely; the precision
+  differences rest on 0 to 4 wrong units. "Changed 2026-12-14" predicted this
+  for unit precision. `fp32-5e6-b4` has no wrong unit in 122, which is one seed
+  and far short of what decision 1 asks before anything is said about 99 %.
+- **Rounding is real and, at this size, not shown to matter.** In bfloat16 only
+  weights under 0.01 moved at all (13 to 14 % of values); in float32 every
+  weight moved, and half to three quarters stay changed once rounded for
+  serving. The scores do not separate the two.
+- **Batch 4 against batch 8 in bfloat16:** no difference seen.
+- **Dev loss is lowest halfway through every arm** (step 150 of 300, step 300 of
+  600: 0.224 to 0.252) and rises after, most in float32 at 2e-5 (to 0.280).
+  Decision 10's step count for the next comparison is therefore nearer half of
+  what was run, about 1.7 passes over these 699 calls; it should be tried
+  beside the present count, not assumed.
+- **No transcript came near the token limit** (longest 76 of 512).
+- **Caution on all of it:** most training labels are checked silver from the
+  same merge the dev gold was corrected from, so part of the gain is the
+  model learning the house style, which the scorer rewards. The test days were
+  not scored.
+
+**Time, use and cost.**
+
+- 300 steps at batch 8 in bfloat16 took 249 s with six evaluations, so 100
+  steps take about 83 s. 600 steps at batch 4 took 252 s in bfloat16 and 416 s
+  in float32.
+- **An arm is 14 to 18 minutes, of which training is 4 to 7** and the audio copy
+  6 to 8. The rehearsal instance ran 2 h 36 min (about $2.10 at roughly $0.80 an
+  hour, a rate not rechecked that day) and the labeling instance 68 minutes
+  (about $0.90).
+- **GPU while training:** median 59 to 87 % busy, 53 to 58 W; CPU about 22 % of
+  the 4 vCPUs. `nvidia-smi` showed 20 to 21 GB in use in every arm, batch 4
+  included, because PyTorch keeps memory it has freed; it does not measure
+  need. The gates' own peaks do: 14.6 GB (bfloat16) and 18.2 GB (float32) at
+  batch 8.
+- **A cheaper machine (Frank asked):** not for training at batch 8, which does
+  not fit a 16 GB card. Batch 4 in bfloat16 might; its real peak was not
+  measured. The saving would be small either way, since most of an arm's time
+  is copying and serving, not training, and the older card is slower. Serving
+  and labeling need 2.4 GB and about a quarter of the GPU, so they are the
+  work a cheaper card could take.
+- **Checkpoints:** the last checkpoint of all four trained arms is in the labels
+  bucket under `checkpoints/mcfrs-asr-1/`, sizes equal on both sides (1.58 GB
+  each in bfloat16, 3.15 GB in float32).
+
+**Not done in this run:** decision 5's word-for-word comparison of the zero-step
+checkpoint with the starting model's stored transcripts (the baseline arm was
+scored, not compared); the audio-encoder checksum under `--freeze audio`
+(`weight_movement.py` reports 0.0 % of its values changed, which is the same
+fact by another route); seeds; folds; the probes, the context-word baseline
+and the audio variants.
