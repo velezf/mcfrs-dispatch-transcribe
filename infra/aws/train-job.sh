@@ -62,6 +62,8 @@
 #   6. transcripts, logs, trainer_state.json, the build's stats.json and splits.json back
 #      to corpus/label/train-runs/RUN/ARM on the Pi; one transcript per call there too
 #   7. a count and checksum of that folder on both sides
+# Whatever takes minutes on the instance runs detached there and is asked about, so a dropped
+# connection or a sleeping Mac delays the job and does not fail it (remote-step.sh).
 # Weights never leave the instance. From step 4 on, a failure first sends whatever logs
 # exist to corpus/label/train-runs/RUN/ARM.failed on the Pi.
 # Exit 0 and "JOB OK" only when every check held; 1 when a step failed; 2 for a bad command
@@ -85,7 +87,7 @@ PROFILE=${MCFRS_AWS_PROFILE:-mcfrs-transcribe}     # the project's profile on th
 HERE=$(cd "$(dirname "$0")" && pwd)
 IP= RUN= COMMIT= BUILD= ARM= FREEZE= WEIGHTS= STEPS= SEED= LR= BATCH=8 ACCUM=1 SAVE=50 SCORE=dev
 SETUP=1 SETUP_ONLY=0 GATES_ONLY=0 KEEP=0 KEEP_S3=0 AUDIO_S3=0 TERMINATE=
-usage() { sed -n '2,71p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,73p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-setup) SETUP=0; shift; continue ;;
@@ -143,6 +145,7 @@ bk() { ssh -i ~/.ssh/mcfrs-bakeoff -o UserKnownHostsFile="$HOME/.ssh/known_hosts
 pi() { ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 "$PI" "$@"; }
 step() { echo "=== $(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
 die() { echo "JOB FAILED: $*"; exit 1; }
+. "$HERE/remote-step.sh"
 salvage() {   # best effort: whatever logs exist, to the Pi, under a name that blocks no retry
   bk "mkdir -p $OUT && cd ~/job/out/$RUN && { cp ~/train/$ARM/checkpoint-*/trainer_state.json $ARM/ ; cp -r $SC/logs $ARM/server-logs ; cp $SC/runs/$RUN.$ARM/results.json $ARM/ ; } 2>/dev/null; rm -rf $ARM.failed && cp -r $ARM $ARM.failed && tar -C ~/job/out -cf - $RUN/$ARM.failed" </dev/null \
     | pi "mkdir -p $PI_LABEL/train-runs && tar -C $PI_LABEL/train-runs -xf - # the logs of a failed arm"
@@ -161,14 +164,14 @@ fi
 
 if [ "$SETUP" = 1 ]; then
   step "setup at $COMMIT"
-  bk "[ -d ~/mcfrs-dispatch-transcribe ] || git clone -q $CLONE ~/mcfrs-dispatch-transcribe; cd ~/mcfrs-dispatch-transcribe && git fetch -q && git checkout -q $COMMIT && bash infra/aws/setup-gpu.sh > ~/setup.out 2>&1" </dev/null \
+  long "[ -d ~/mcfrs-dispatch-transcribe ] || git clone -q $CLONE ~/mcfrs-dispatch-transcribe; cd ~/mcfrs-dispatch-transcribe && git fetch -q && git checkout -q $COMMIT && bash infra/aws/setup-gpu.sh > ~/setup.out 2>&1" \
     || die "setup (see ~/setup.out and ~/asr/setup.log on the instance)"
   step "training environment"
-  bk "cd ~/mcfrs-dispatch-transcribe && bash infra/aws/setup-train.sh > ~/setup-train.out 2>&1" </dev/null \
+  long "cd ~/mcfrs-dispatch-transcribe && bash infra/aws/setup-train.sh > ~/setup-train.out 2>&1" \
     || die "training environment (see ~/setup-train.out on the instance)"
 fi
 step "the checkout is at $COMMIT"
-bk "cd ~/mcfrs-dispatch-transcribe && case \$(git rev-parse HEAD) in $COMMIT*) ;; *) exit 1 ;; esac" </dev/null \
+ask "cd ~/mcfrs-dispatch-transcribe && case \$(git rev-parse HEAD) in $COMMIT*) ;; *) exit 1 ;; esac" \
   || die "the instance's checkout is not at $COMMIT"
 if [ "$SETUP_ONLY" = 1 ]; then
   step "SETUP OK: no audio and no labels are on this instance"
@@ -203,16 +206,18 @@ else
   else
     step "build $BUILD and audio from the Pi$tried"
   fi
-  pi "cd $PI_LABEL && tar -cf - $WHAT" </dev/null \
-    | bk "mkdir -p $JOB_LABEL && tar -C $JOB_LABEL -xf -" || die "copy to the instance"
+  copy_there() {
+    pi "cd $PI_LABEL && tar -cf - $WHAT" </dev/null | bk "mkdir -p $JOB_LABEL && tar -C $JOB_LABEL -xf -"
+  }
+  again copy_there || die "copy to the instance"
 fi
-bk "cd ~/mcfrs-dispatch-transcribe && $CHECKS build $B --prefix $JOB_LABEL/ --score $SCORE && [ \$(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) -ge $FREE_GB ]" </dev/null \
+ask "cd ~/mcfrs-dispatch-transcribe && $CHECKS build $B --prefix $JOB_LABEL/ --score $SCORE && [ \$(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) -ge $FREE_GB ]" \
   || die "the build on the instance is not the one on the Pi, or under $FREE_GB GB of disk is free"
 
 verify() {
   step "verify"
   LIST="for r in $RUN/$ARM; do echo \"\$r \$(find \$r -type f | wc -l | tr -d ' ') \$(find \$r -type f | LC_ALL=C sort | xargs cat | md5sum | cut -c1-12)\"; done"
-  there=$(bk "cd ~/job/out && $LIST" </dev/null) || die "listing on the instance"
+  there=$(ask "cd ~/job/out && $LIST") || die "listing on the instance"
   here=$(pi "cd $PI_LABEL/train-runs && $LIST" </dev/null) || die "listing on the Pi"
   echo "instance:"; echo "$there"; echo "Pi:"; echo "$here"
   [ -n "$there" ] && [ "$there" = "$here" ] || die "the results on the instance and the Pi differ"
@@ -228,35 +233,41 @@ finish() {
 
 if [ "$GATES_ONLY" = 1 ]; then
   step "gates on the real model: freeze $FREEZE, weights $WEIGHTS, batch $BATCH"
-  bk "rm -rf $OUT && mkdir -p $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN gates $ARM commit $COMMIT build $BUILD freeze $FREEZE weights $WEIGHTS batch $BATCH' > $OUT/arm.txt && env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/rehearsal_gates.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --model $START_MODEL --train $B/train.jsonl --freeze $FREEZE --weights $WEIGHTS --batch $BATCH --json $OUT/gates.json > $OUT/gates.log 2>&1" </dev/null \
+  long "rm -rf $OUT && mkdir -p $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN gates $ARM commit $COMMIT build $BUILD freeze $FREEZE weights $WEIGHTS batch $BATCH' > $OUT/arm.txt && env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/rehearsal_gates.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --model $START_MODEL --train $B/train.jsonl --freeze $FREEZE --weights $WEIGHTS --batch $BATCH --json $OUT/gates.json > $OUT/gates.log 2>&1" \
     || die_late "a gate failed, or could not run (gates.log)"
   step "the gates' numbers back"
-  bk "tar -C ~/job/out -cf - $RUN/$ARM" </dev/null \
-    | pi "mkdir -p $PI_LABEL/train-runs && tar -C $PI_LABEL/train-runs -xf -" || die "copy back"
+  copy_back() {
+    bk "tar -C ~/job/out -cf - $RUN/$ARM" </dev/null \
+      | pi "mkdir -p $PI_LABEL/train-runs && tar -C $PI_LABEL/train-runs -xf -"
+  }
+  again copy_back || die "copy back"
   verify
   step "GATES OK"
   finish
 fi
 
 step "train $ARM: freeze $FREEZE, weights $WEIGHTS, $STEPS steps, seed $SEED, lr $LR, batch $BATCH, accumulation $ACCUM"
-bk "rm -rf ~/train/$ARM $OUT && mkdir -p ~/train $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN arm $ARM commit $COMMIT build $BUILD freeze $FREEZE weights $WEIGHTS steps $STEPS seed $SEED lr $LR batch $BATCH accum $ACCUM save_steps $SAVE scored $SCORE' > $OUT/arm.txt && { df -h ~; nvidia-smi; } > $OUT/machine.txt 2>&1; env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/train_qwen.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --freeze $FREEZE --weights $WEIGHTS --max_steps $STEPS --seed $SEED --model_path $START_MODEL --train_file $B/train.jsonl --eval_file $B/dev.jsonl --output_dir ~/train/$ARM --batch_size $BATCH --grad_acc $ACCUM --lr $LR --save_steps $SAVE --save_total_limit 2 > $OUT/train.log 2>&1" </dev/null \
+long "rm -rf ~/train/$ARM $OUT && mkdir -p ~/train $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN arm $ARM commit $COMMIT build $BUILD freeze $FREEZE weights $WEIGHTS steps $STEPS seed $SEED lr $LR batch $BATCH accum $ACCUM save_steps $SAVE scored $SCORE' > $OUT/arm.txt && { df -h ~; nvidia-smi; } > $OUT/machine.txt 2>&1; env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/train_qwen.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --freeze $FREEZE --weights $WEIGHTS --max_steps $STEPS --seed $SEED --model_path $START_MODEL --train_file $B/train.jsonl --eval_file $B/dev.jsonl --output_dir ~/train/$ARM --batch_size $BATCH --grad_acc $ACCUM --lr $LR --save_steps $SAVE --save_total_limit 2 > $OUT/train.log 2>&1" \
   || die_late "training (train.log)"
-bk "cd ~/mcfrs-dispatch-transcribe && $CHECKS trainlog $OUT/train.log --freeze $FREEZE --steps $STEPS --seed $SEED --weights $WEIGHTS" </dev/null \
+ask "cd ~/mcfrs-dispatch-transcribe && $CHECKS trainlog $OUT/train.log --freeze $FREEZE --steps $STEPS --seed $SEED --weights $WEIGHTS" \
   || die_late "the training log does not show this arm finished as stated"
-bk "cd ~/mcfrs-dispatch-transcribe && env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/weight_movement.py $START_MODEL ~/train/$ARM/checkpoint-$STEPS --json $OUT/weights.json > $OUT/weights.txt 2>&1" </dev/null \
+long "cd ~/mcfrs-dispatch-transcribe && env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/weight_movement.py $START_MODEL ~/train/$ARM/checkpoint-$STEPS --json $OUT/weights.json > $OUT/weights.txt 2>&1" \
   || die_late "comparing the checkpoint with the starting model (weights.txt)"
 
 step "transcribe the $SCORE calls with checkpoint-$STEPS"
-bk "! curl -s -m 2 -o /dev/null http://127.0.0.1:$PORT/health && rm -rf $SC && mkdir -p $SC && cp $B/$SCORE.manifest.json $SC/manifest.json && ln -s $JOB_LABEL/clips $SC/clips && cd ~/mcfrs-dispatch-transcribe && sed -e 's|ARM_NAME|$ARM|' -e \"s|CHECKPOINT_DIR|\$HOME/train/$ARM/checkpoint-$STEPS|\" infra/aws/engine-checkpoint.json > $SC/spec.json && python3 -m bakeoff.machine_run --spec $SC/spec.json --asr ~/asr --corpus $SC --prefix $RUN > $OUT/transcribe.log 2>&1" </dev/null \
+long "! curl -s -m 2 -o /dev/null http://127.0.0.1:$PORT/health && rm -rf $SC && mkdir -p $SC && cp $B/$SCORE.manifest.json $SC/manifest.json && ln -s $JOB_LABEL/clips $SC/clips && cd ~/mcfrs-dispatch-transcribe && sed -e 's|ARM_NAME|$ARM|' -e \"s|CHECKPOINT_DIR|\$HOME/train/$ARM/checkpoint-$STEPS|\" infra/aws/engine-checkpoint.json > $SC/spec.json && python3 -m bakeoff.machine_run --spec $SC/spec.json --asr ~/asr --corpus $SC --prefix $RUN > $OUT/transcribe.log 2>&1" \
   || die_late "transcribing (transcribe.log), or a server was already answering on port $PORT"
-bk "cd ~/mcfrs-dispatch-transcribe && $CHECKS transcripts $SC/manifest.json $SC/runs/$RUN.$ARM" </dev/null \
+ask "cd ~/mcfrs-dispatch-transcribe && $CHECKS transcripts $SC/manifest.json $SC/runs/$RUN.$ARM" \
   || die_late "not every held-out call has a transcript"
-bk "cd ~/mcfrs-dispatch-transcribe && env -u LD_LIBRARY_PATH ~/asr/venv-qwen/bin/python infra/aws/token_ceiling.py ~/train/$ARM/checkpoint-$STEPS $SC/runs/$RUN.$ARM --limit $MAX_TOKENS > $OUT/ceiling.txt 2>&1" </dev/null \
+long "cd ~/mcfrs-dispatch-transcribe && env -u LD_LIBRARY_PATH ~/asr/venv-qwen/bin/python infra/aws/token_ceiling.py ~/train/$ARM/checkpoint-$STEPS $SC/runs/$RUN.$ARM --limit $MAX_TOKENS > $OUT/ceiling.txt 2>&1" \
   || die_late "counting transcripts at the token limit (ceiling.txt)"
 
 step "results back"
-bk "rm -rf $OUT/transcripts $OUT/versions $OUT/server-logs && cp -r $SC/runs/$RUN.$ARM $OUT/transcripts && cp -r $SC/logs $OUT/server-logs && cp -r ~/asr/versions $OUT/versions && cp ~/train/$ARM/checkpoint-$STEPS/trainer_state.json $SC/machine-run.$RUN.json $B/stats.json $B/splits.json $OUT/ && tar -C ~/job/out -cf - $RUN/$ARM" </dev/null \
-  | pi "mkdir -p $PI_LABEL/train-runs && tar -C $PI_LABEL/train-runs -xf -" || die "copy back"
+copy_back() {
+  bk "rm -rf $OUT/transcripts $OUT/versions $OUT/server-logs && cp -r $SC/runs/$RUN.$ARM $OUT/transcripts && cp -r $SC/logs $OUT/server-logs && cp -r ~/asr/versions $OUT/versions && cp ~/train/$ARM/checkpoint-$STEPS/trainer_state.json $SC/machine-run.$RUN.json $B/stats.json $B/splits.json $OUT/ && tar -C ~/job/out -cf - $RUN/$ARM" </dev/null \
+    | pi "mkdir -p $PI_LABEL/train-runs && tar -C $PI_LABEL/train-runs -xf -"
+}
+again copy_back || die "copy back"
 pi "cd $PI_LABEL && python3 - transcripts datasets/$BUILD/$SCORE.manifest.json train-runs/$RUN/$ARM/transcripts" < "$HERE/job_checks.py" \
   || die "the Pi does not hold a transcript for every held-out call"
 

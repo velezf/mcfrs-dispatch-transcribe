@@ -42,7 +42,7 @@ class TestTrainJob(unittest.TestCase):
         fake.chmod(0o755)
         self.log = root / "log.jsonl"
         self.env = dict(os.environ, PATH="%s:%s" % (root / "bin", os.environ["PATH"]), FAKE_LOG=str(self.log),
-                        FAKE_SUM_PI=SUMS, FAKE_SUM_INSTANCE=SUMS)
+                        FAKE_SUM_PI=SUMS, FAKE_SUM_INSTANCE=SUMS, STEP_POLL="0")
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -481,7 +481,7 @@ class TestRemoteFragments(unittest.TestCase):
         fake.chmod(0o755)
         self.log = self.home / "log.jsonl"
         env = dict(os.environ, PATH="%s:%s" % (self.home / "bin", os.environ["PATH"]), FAKE_LOG=str(self.log),
-                   FAKE_SUM_PI=SUMS, FAKE_SUM_INSTANCE=SUMS)
+                   FAKE_SUM_PI=SUMS, FAKE_SUM_INSTANCE=SUMS, STEP_POLL="0")
         subprocess.run(["bash", str(JOB)] + ARGS, input="", capture_output=True, text=True, env=env, timeout=30)
         self.cmds = [json.loads(line)["cmd"] for line in self.log.read_text().splitlines()]
 
