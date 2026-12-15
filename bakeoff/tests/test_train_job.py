@@ -296,6 +296,54 @@ class TestTrainJob(unittest.TestCase):
             self.assertFalse(any("rm -rf ~/train/frozen-s1" in c for c in cmds[last_verify + 1:]), env)
             self.assertEqual(self.python_calls(), [], env)             # not terminated
 
+    PI_IN = "111 22\n333 44"            # the build's checksum, then the audio's
+
+    def test_audio_from_s3_pulls_the_clips_on_the_instance_and_copies_only_the_build(self):
+        self.fake_aws()
+        code, out, calls = self.job(*ARGS, "--no-setup", "--audio-from-s3", FAKE_INPUTS_PI=self.PI_IN,
+                                    FAKE_INPUTS_INSTANCE="", FAKE_INPUTS_AFTER_SYNC="999 0\n333 44")
+        self.assertEqual(code, 0, out)
+        self.assertIn("JOB OK", out)
+        cmds = [c["cmd"] for c in calls]
+        sync = [c for c in cmds if "aws s3 sync" in c]
+        self.assertEqual(len(sync), 1, cmds)
+        self.assertIn("aws s3 sync --only-show-errors s3://mcfrs-transcribe-raw-data/clips/label/ /home/ubuntu/job/label/clips/", sync[0])
+        self.assertIn("read -r", sync[0])                              # the credential arrives on standard input
+        self.assertNotIn("--delete", sync[0])
+        for c in cmds:
+            for secret in ("AKIAFAKEKEY", "FAKESECRET", "FAKETOKEN"):
+                self.assertNotIn(secret, c)
+        self.assertNotIn("FAKESECRET", out)
+        copies = [c for c in cmds if "tar -cf - datasets/v3" in c]
+        self.assertEqual(len(copies), 1)
+        self.assertNotIn("clips", copies[0])                           # the 670 MB did not pass through the Mac
+        self.assertLess(cmds.index(sync[0]), cmds.index(copies[0]))
+        self.assertEqual(len([c for c in self.aws_calls() if c.startswith("sts get-session-token")]), 1)
+
+    def test_a_bucket_that_is_behind_or_cannot_be_read_falls_back_to_the_pi(self):
+        self.fake_aws()
+        for env in ({"FAKE_INPUTS_AFTER_SYNC": "999 0\n888 40"},              # the bucket lacks today's clips
+                    {"FAKE_INPUTS_AFTER_SYNC": "999 0\n333 44", "FAKE_STS_RC": "1"},
+                    {"FAKE_INPUTS_AFTER_SYNC": "999 0\n333 44", "FAKE_FAIL": "aws s3 sync"}):
+            for log in (self.log, pathlib.Path(str(self.log) + ".aws")):
+                if log.exists():
+                    log.unlink()
+            code, out, calls = self.job(*ARGS, "--no-setup", "--audio-from-s3", FAKE_INPUTS_PI=self.PI_IN,
+                                        FAKE_INPUTS_INSTANCE="", **env)
+            self.assertEqual(code, 0, (env, out))
+            copies = [c["cmd"] for c in calls if "tar -cf - datasets/v3" in c["cmd"]]
+            self.assertEqual(len(copies), 1, env)
+            self.assertIn("clips", copies[0], env)
+            self.assertIn("from the Pi", out)
+
+    def test_audio_already_on_the_instance_is_not_pulled_again(self):
+        self.fake_aws()
+        code, out, calls = self.job(*ARGS, "--no-setup", "--audio-from-s3", FAKE_INPUTS_PI=self.PI_IN,
+                                    FAKE_INPUTS_INSTANCE="999 0\n333 44")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c for c in calls if "aws s3 sync" in c["cmd"]], [])
+        self.assertEqual(self.aws_calls(), [])
+
     def test_without_keep_in_s3_aws_is_never_called(self):
         self.fake_aws()
         code, out, _ = self.job(*ARGS)

@@ -7,7 +7,7 @@
 #   infra/aws/train-job.sh --ip IP --run mcfrs-asr-N --commit COMMIT --build NAME \
 #       --arm NAME --freeze audio|none --weights bf16|fp32 --steps N --seed N --lr RATE \
 #       [--batch 8] [--accum 1] [--save-steps 50] [--score dev|test] [--no-setup] [--keep-weights] \
-#       [--keep-in-s3] \
+#       [--keep-in-s3] [--audio-from-s3] \
 #       [--terminate INSTANCE_ID]
 #   infra/aws/train-job.sh ... --arm gates-NAME --gates-only
 #   infra/aws/train-job.sh --ip IP --commit COMMIT --setup-only
@@ -31,6 +31,11 @@
 #               on the Mac from the project's profile and sent on standard input (never
 #               written on the instance, never in a command line). Its size is compared
 #               on both sides before the instance's copy is deleted
+#   --audio-from-s3 when the instance lacks the audio, pull it there from the raw bucket
+#               (clips/label/, put there by infra/pi/backup.sh) with a one-hour credential
+#               sent the same way, so it does not pass through the Mac. If the bucket
+#               cannot be read, or its audio is not the Pi's (no backup since the last
+#               select), the audio is copied from the Pi as before
 #   --terminate end this instance once the Pi provably holds the results
 #   --gates-only steps 1 to 3, then the three gates of rehearsal_gates.py on the real model
 #               with this arm's freeze, weights and batch (padding invariance, the longest
@@ -75,11 +80,12 @@ FREE_GB=15                                         # least free disk before trai
 PORT=18020                                         # engine-checkpoint.json
 MAX_TOKENS=512                                     # engine-checkpoint.json, --max-new-tokens
 BUCKET=mcfrs-transcribe-labels                     # as LABELS_BUCKET in infra/pi/backup.sh
+RAW_BUCKET=mcfrs-transcribe-raw-data               # as RAW_BUCKET in infra/pi/backup.sh
 PROFILE=${MCFRS_AWS_PROFILE:-mcfrs-transcribe}     # the project's profile on the Mac
 HERE=$(cd "$(dirname "$0")" && pwd)
 IP= RUN= COMMIT= BUILD= ARM= FREEZE= WEIGHTS= STEPS= SEED= LR= BATCH=8 ACCUM=1 SAVE=50 SCORE=dev
-SETUP=1 SETUP_ONLY=0 GATES_ONLY=0 KEEP=0 KEEP_S3=0 TERMINATE=
-usage() { sed -n '2,66p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+SETUP=1 SETUP_ONLY=0 GATES_ONLY=0 KEEP=0 KEEP_S3=0 AUDIO_S3=0 TERMINATE=
+usage() { sed -n '2,71p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-setup) SETUP=0; shift; continue ;;
@@ -87,6 +93,7 @@ while [ $# -gt 0 ]; do
     --gates-only) GATES_ONLY=1; shift; continue ;;
     --keep-weights) KEEP=1; shift; continue ;;
     --keep-in-s3) KEEP_S3=1; shift; continue ;;
+    --audio-from-s3) AUDIO_S3=1; shift; continue ;;
   esac
   [ $# -ge 2 ] || usage
   case "$1" in
@@ -176,12 +183,25 @@ want=$(pi "cd $PI_LABEL && $INPUTS" </dev/null 2>/dev/null)
 if [ -n "$want" ] && [ "$have" = "$want" ]; then
   step "build $BUILD and audio are already on the instance: not copied again"
 else
-  WHAT="datasets/$BUILD clips"                       # the second line of each listing is the audio's
-  if [ -n "$want" ] && [ "$(echo "$have" | sed -n 2p)" = "$(echo "$want" | sed -n 2p)" ] && [ "$(echo "$want" | wc -l)" -eq 2 ]; then
+  audio() { echo "$1" | sed -n 2p; }                 # the second line of each listing is the audio's
+  same_audio() { [ -n "$want" ] && [ "$(echo "$want" | wc -l)" -eq 2 ] && [ "$(audio "$have")" = "$(audio "$want")" ]; }
+  tried=
+  if [ "$AUDIO_S3" = 1 ] && [ -n "$want" ] && ! same_audio; then
+    step "audio from s3://$RAW_BUCKET/clips/label/"
+    tried=" (the bucket could not be read, or its audio is not the Pi's: run the backup after a select)"
+    if creds=$(aws sts get-session-token --profile "$PROFILE" --duration-seconds 3600 --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text) \
+        && printf '%s\n' "$creds" | tr '\t' '\n' \
+        | bk "read -r A; read -r S; read -r T; export AWS_ACCESS_KEY_ID=\$A AWS_SECRET_ACCESS_KEY=\$S AWS_SESSION_TOKEN=\$T AWS_DEFAULT_REGION=us-east-1; mkdir -p $JOB_LABEL/clips && aws s3 sync --only-show-errors s3://$RAW_BUCKET/clips/label/ $JOB_LABEL/clips/"; then
+      have=$(bk "cd $JOB_LABEL 2>/dev/null && $INPUTS" </dev/null 2>/dev/null)
+    fi
+    unset creds
+  fi
+  WHAT="datasets/$BUILD clips"
+  if same_audio; then
     WHAT="datasets/$BUILD"
     step "build $BUILD from the Pi; the audio is already on the instance"
   else
-    step "build $BUILD and audio from the Pi"
+    step "build $BUILD and audio from the Pi$tried"
   fi
   pi "cd $PI_LABEL && tar -cf - $WHAT" </dev/null \
     | bk "mkdir -p $JOB_LABEL && tar -C $JOB_LABEL -xf -" || die "copy to the instance"

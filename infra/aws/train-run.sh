@@ -17,9 +17,9 @@
 #               the instance up and the others get --no-setup
 #   --out       a folder on the Mac for state.log (one line per event), each step's log,
 #               the GPU and CPU samples, and DONE (the last line, whatever happened)
-#   --no-keep   do not keep checkpoints in S3. Without it every trained arm is run with
-#               --keep-in-s3 (Frank, 2026-12-14: everything is kept), and the run stops
-#               before its first step if the instance has no `aws` command
+#   --no-keep   use no bucket at all. Without it every step gets --audio-from-s3 and every
+#               trained arm --keep-in-s3 (Frank, 2026-12-14: everything is kept), and the
+#               run stops before its first step if the instance has no `aws` command
 #
 # What it does:
 #   - waits for SSH; starts sampling GPU use every 5 s and CPU every 15 s on the instance,
@@ -48,10 +48,10 @@ SSH_TRIES=${TRAIN_RUN_SSH_TRIES:-40}
 SSH_PAUSE=${TRAIN_RUN_SSH_PAUSE:-10}
 PULL_PAUSE=${TRAIN_RUN_PULL_PAUSE:-60}
 FIRST_MIN=${TRAIN_RUN_FIRST_MIN:-20}              # what the first step is assumed to need
-ID= IP= CAP= RUN= COMMIT= BUILD= PLAN= OUT= KEEP=--keep-in-s3
+ID= IP= CAP= RUN= COMMIT= BUILD= PLAN= OUT= KEEP=--keep-in-s3 AUDIO=--audio-from-s3
 usage() { sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
-  case "$1" in --no-keep) KEEP=; shift; continue ;; esac
+  case "$1" in --no-keep) KEEP= AUDIO=; shift; continue ;; esac
   [ $# -ge 2 ] || usage
   case "$1" in
     --id) ID=$2 ;; --ip) IP=$2 ;; --cap-epoch) CAP=$2 ;; --run) RUN=$2 ;; --commit) COMMIT=$2 ;;
@@ -138,7 +138,7 @@ for i in "${!NAMES[@]}"; do
   case " ${opts[*]} " in *" --gates-only "*) keep= ;; esac
   t0=$(date +%s)
   # shellcheck disable=SC2086
-  "$JOB" --ip "$IP" --run "$RUN" --commit "$COMMIT" --build "$BUILD" --arm "$name" $SETUP $keep "${opts[@]}" \
+  "$JOB" --ip "$IP" --run "$RUN" --commit "$COMMIT" --build "$BUILD" --arm "$name" $SETUP $AUDIO $keep "${opts[@]}" \
       > "$OUT/$name.log" 2>&1 </dev/null
   rc=$?
   SETUP=--no-setup

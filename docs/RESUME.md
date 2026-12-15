@@ -37,8 +37,12 @@ card at batch 8.
    weights; `train-job.sh` skips the copy when the instance already holds the
    same build and audio; `infra/aws/train-run.sh` runs a plan of steps and
    tells someone when it stops. None has run on an instance yet: the bake-off
-   session's first hour is their first real run. Still owed: pulling the audio
-   from our own bucket in the region, once the corpus is a few times larger.
+   session's first hour is their first real run. Since 2026-12-15 the backup
+   also copies the clips to the raw bucket and `--audio-from-s3` pulls them on
+   the instance (ADR 0011, "Amended 2026-12-15"); `train-run.sh` asks for it.
+   Still owed: `run-job.sh` runs its engines step attached to the Mac's SSH
+   connection, and a dropped connection strands the instance (papercuts,
+   2026-12-15); it should run detached and be polled.
 4. **The first bake-off of training recipes** (ADR 0013, "Decided 2026-12-14,
    after the rehearsal"): the reference recipe (Qwen's, nothing frozen, float32
    weights) against each departure, three seeds, every fold, everything kept,

@@ -78,6 +78,10 @@ class TestTrainRun(unittest.TestCase):
         self.assertIn("--no-setup", jobs[1])
         self.assertIn("--no-setup", jobs[2])
         self.assertIn("--gates-only --freeze none --weights fp32", jobs[0])
+        for j in jobs:                                                         # the audio comes from the bucket
+            self.assertIn("--audio-from-s3", j)
+        self.assertNotIn("--keep-in-s3", jobs[0])                              # gates keep nothing
+        self.assertIn("--keep-in-s3", jobs[1])
         self.assertIn("--steps 300 --seed 2 --lr 2e-5", jobs[2])
         self.assertEqual(python, ["-m bakeoff.aws terminate i-0abc"])
         self.assertEqual(len(notes), 1)
@@ -141,6 +145,13 @@ class TestTrainRun(unittest.TestCase):
                      a[:a.index("--plan") + 1] + [str(self.root / "missing.txt")] + a[a.index("--plan") + 2:]):
             code, out, jobs, python, notes = self.run_it(args)
             self.assertEqual((code, jobs, python, notes), (2, [], [], []), (args, out))
+
+    def test_no_keep_uses_no_bucket_at_all(self):
+        code, out, jobs, python, notes = self.run_it(self.args() + ["--no-keep"])
+        self.assertEqual(code, 0, out)
+        for j in jobs:
+            self.assertNotIn("--keep-in-s3", j)
+            self.assertNotIn("--audio-from-s3", j)
 
     def test_a_notifier_that_fails_does_not_change_the_result(self):
         (self.root / "bin/notify").write_text("#!/bin/bash\nexit 7\n")
