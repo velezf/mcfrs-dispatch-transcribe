@@ -137,3 +137,40 @@ never built. Nothing here is built.
 - **The number 0010** was taken on a branch while other work was open in
   the main checkout; renumber at merge if that work claims it first (Frank,
   2026-12-11: ok).
+
+## Measured 2026-12-15: a pilot of decisions 3 and 4
+
+Frank, 2026-12-15: could the merge use "context clues from the map", the building's name or
+the cross streets found from the address; and a final check that the street names "are
+actually in the county". A pilot outside the repository, on the Pi; no label was changed.
+
+- **Start from the address.** On 176 corrected calls off the test days, drafts lose 1.3 % of
+  the words of an address, 3.7 % of the cross street, 5.2 % of the box area, 10.1 % of the
+  place name. So code finds the address in the engines' text and looks the rest up from it.
+- **What the lists hold,** when the address was found (86 of the 111 that are on the map):
+  the cross street read is among the six nearest in 79 of 82; the place name in 13 of 47,
+  and in 22 of 47 with the names past calls gave that address (decision 5).
+- **The box area is often read without its zero:** box 2202 as 222. Nine of the ten
+  mismatches with the map were this; the engines turn it into "22 dash 2".
+- **102 calls merged three ways** (no clues; the map; the map and past calls), against gold:
+
+  | | no clues | map | map and past calls |
+  |---|---|---|---|
+  | streets named that the county lacks | 9 % | 0 % | 1 % |
+  | word errors | 5.6 % | 6.4 % | 5.9 % |
+  | the same, sound-alike spellings counted as equal | 5.0 % | 4.9 % | 4.4 % |
+  | drafts with a marker | 25 | 19 | 15 |
+  | drafts passing the silver checks | 47 | 49 | 54 |
+
+  Neither difference in word errors clears its interval (map and past calls against none,
+  spelling set aside: -0.6 points, -1.3 to 0.0).
+- **The gold needs a spelling pass first.** 11 % of the streets it names are not on the
+  county's list, so a draft that spells one as the county does is scored wrong.
+- **The street check belongs in the silver checks as a flag with a suggestion,** not a
+  rejection: about 195 of 1,160 passing training drafts name a street the county likely
+  spells otherwise, but some real streets are missing from the list.
+- **The risk named under Consequences is real:** a few drafts took a listed street or place
+  that only sounds like the one said.
+
+Proposed order, not yet accepted: Frank reviews about 70 street names in gold; the clues and
+the check are built; failing and misspelled training drafts are merged again.

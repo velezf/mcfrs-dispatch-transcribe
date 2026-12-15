@@ -73,6 +73,13 @@ ticks "tactical" for calls that send units to a tactical talkgroup and can list 
 55 of 4,125 calls that day, found by rule, nearly all unchecked by ear. Next for it: joining
 each with its 7A3 or 7A4 recordings. A dispatch read in pieces under 8 s is not in this corpus.
 
+**Waiting for Frank, 2026-12-15:**
+1. **ADR 0010 and its pilot** ("Measured 2026-12-15"): accept it, and start with the review
+   of street spellings in gold, then the build. Best done before the bake-off: it improves
+   the drafts that train.
+2. **Data-loader workers in training,** as a setting that is off by default, tried in the
+   first ten minutes of the first bake-off machine.
+
 **Small things owed:** the correction page lists every call, done or not, in
 one list; a "hide done" filter and a day picker were offered to Frank and not
 yet asked for. The three probes, the context-word baseline and the audio
