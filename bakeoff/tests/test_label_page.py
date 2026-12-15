@@ -191,6 +191,19 @@ class Saving(PageCase):
         self.assertEqual(status, 200)
         self.assertEqual(labels.current(self.corpus, self.d2a)["fields"], {"incomplete": True})
 
+    def test_a_tactical_dispatch_is_flagged_until_the_labeler_says_otherwise(self):
+        fire = "Units operate on 7 Alpha 4, 100 Sample Road, house fire."
+        self.guess(self.d2a, fire)
+        self.guess(self.d2b, "Engine 714.")
+        self.assertEqual((self.clip(self.d2a)["tactical"], self.clip(self.d2b)["tactical"]), (True, False))
+        self.assertFalse(self.clip(self.d3)["tactical"])                       # no label yet
+        self.assertEqual(self.save(self.d2a, fire)[0], 200)                    # gold from before the field
+        self.assertTrue(self.clip(self.d2a)["tactical"])
+        status, _, body = self.save(self.d2a, fire, {"tactical": False})
+        self.assertEqual((status, json.loads(body)["tactical"]), (200, False))
+        self.assertFalse(self.clip(self.d2a)["tactical"])
+        self.assertEqual(labels.current(self.corpus, self.d2a)["fields"], {"tactical": False})
+
     def test_no_speech_is_saved_with_empty_text(self):
         status, _, _ = self.save(self.d2a, "", {"no_speech": True})
         self.assertEqual(status, 200)
@@ -223,7 +236,7 @@ class Serving(PageCase):
         status, ctype, body = self.request("GET", "/")
         self.assertEqual(status, 200)
         self.assertTrue(ctype.startswith("text/html"))
-        for word in ("clear", "rough", "poor", "clipped", "overlap", "no_speech", "unsure", "incomplete", "[?]"):
+        for word in ("clear", "rough", "poor", "clipped", "overlap", "no_speech", "unsure", "incomplete", "tactical", "[?]"):
             self.assertIn(word.encode(), body)
 
     def test_audio_is_served_for_manifest_clips_only(self):

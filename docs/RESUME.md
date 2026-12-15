@@ -65,6 +65,11 @@ build and audio copied once per instance; the clips in the raw bucket and
 `--audio-from-s3` (ADR 0011, "Amended 2026-12-15"); `infra/aws/train-run.sh`;
 the memory gate over three steps.
 
+**Built 2026-12-15: the tactical flag** (Frank; `bakeoff/tactical.py`). The correction page
+ticks "tactical" for calls that send units to a tactical talkgroup and can list only those:
+55 of 4,125 calls that day, found by rule, nearly all unchecked by ear. Next for it: joining
+each with its 7A3 or 7A4 recordings. A dispatch read in pieces under 8 s is not in this corpus.
+
 **Small things owed:** the correction page lists every call, done or not, in
 one list; a "hide done" filter and a day picker were offered to Frank and not
 yet asked for. The three probes, the context-word baseline and the audio
