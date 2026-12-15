@@ -59,6 +59,7 @@ class Machine:
 
 MACHINES = {
     "g6.xlarge": Machine("gpu", 125, 3),
+    "g6e.xlarge": Machine("gpu", 125, 3),    # training (ADR 0013, "Decided 2026-12-14")
     "g6f.2xlarge": Machine("gpu", 125, 2),
     "g6f.xlarge": Machine("gpu", 125, 2),
     "g4dn.xlarge": Machine("gpu", 125, 2),

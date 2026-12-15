@@ -69,6 +69,7 @@ ADR 0008 (2026-12-04): one instance of each type at a time.
    | Machine | Hardware | $/h | Image | Question it answers | Time cap |
    |---|---|---|---|---|---|
    | `g6.xlarge` | 1 × L4 (22,888 MiB), 4 vCPU, 16 GiB | 0.805 | DLAMI GPU | the main GPU run; the GPU setup is worked out here | 3 h |
+   | `g6e.xlarge` | 1 × L40S (45,776 MiB), 4 vCPU, 32 GiB | 1.861 | DLAMI GPU | added 2026-12-14 for training, so that memory picks neither the batch nor the precision (ADR 0013); price read from the price feed that day | 3 h |
    | `g6f.2xlarge` | ¼ L4 (5,722 MiB), 8 vCPU, 32 GiB | 0.475 | DLAMI GPU | is a quarter GPU enough? | 2 h |
    | `g6f.xlarge` | ⅛ L4 (2,861 MiB), 4 vCPU, 16 GiB | 0.2375 | DLAMI GPU | is an eighth enough? (the cheapest GPU; added by Frank 2026-12-03 for a GPU started per incident) | 2 h |
    | `g4dn.xlarge` | 1 × T4 (16,384 MiB), 4 vCPU, 16 GiB | 0.526 | DLAMI GPU | the cheapest whole GPU (older generation) | 2 h |

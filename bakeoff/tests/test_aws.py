@@ -115,6 +115,13 @@ class TestRunInstancesArgs(unittest.TestCase):
 
 
 class TestMachineTableMatchesItsAuthorities(unittest.TestCase):
+    def test_the_training_machine_is_the_48_gb_card(self):
+        # Frank, 2026-12-14: memory must not pick the batch or the precision (ADR 0013).
+        args = aws.run_instances_args("g6e.xlarge", "mcfrs-asr-2", SG)
+        self.assertEqual(arg(args, "--instance-type"), "g6e.xlarge")
+        self.assertEqual(arg(args, "--image-id"), "resolve:ssm:" + aws.IMAGES["gpu"])
+        self.assertEqual(aws.MACHINES["g6e.xlarge"].cap_h, 3)
+
     def test_matches_adr_0007_table_types_and_caps(self):
         adr = (REPO / "docs/adr/0007-aws-bakeoff-protocol.md").read_text()
         rows = dict(re.findall(r"^\s*\| `([a-z0-9.]+)` \|.*\| (\d+) h \|\s*$", adr, re.M))
