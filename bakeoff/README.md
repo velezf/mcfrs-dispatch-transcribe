@@ -351,7 +351,8 @@ python3 -m bakeoff dataset --splits splits.json --out corpus/datasets/v1
 - **Shift day:** where it starts is `SHIFT_START_HOUR` in `bakeoff/dataset.py`.
 - **Audio paths** are relative to the corpus; `--audio-prefix` puts a folder in front for
   the machine that trains.
-- **Training options** (ADR 0013): `--max-train-seconds`, `--gold-repeat`, `--no-silver`.
+- **Training options** (ADR 0013): `--max-train-seconds`, `--gold-repeat`, `--no-silver`,
+  `--train-share` with `--share-draw`.
   What each does is in the same docstring; `stats.json` records the ones used.
 - **`dev.manifest.json` and `test.manifest.json`** list every gold call on the held-out days
   for a model to transcribe; `mcfrs_transcribe/score.py` scores the result.

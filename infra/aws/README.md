@@ -20,6 +20,7 @@ The protocol, the identity and the machines are `docs/adr/0007-aws-bakeoff-proto
 | `token_ceiling.py` | How many of an arm's transcripts came within a few tokens of the limit on new tokens. Run by the job on every arm. |
 | `weight_movement.py` | How far a checkpoint's weights moved from the starting model, by the size of the starting weight, and how much of that survives rounding to bfloat16. Run by the job on every arm. Needs torch. |
 | `run-job.sh` | Steps 2 to 5 of the run checklist as one command: setup, audio over, engines, transcripts back to the Pi, then counts and checksums compared on both sides. |
+| `recipe_plan.py` | The bake-off of training recipes as commands: the dataset builds to make on the Pi and one plan per fold for `train-run.sh`. Its `ARMS` is the statement of the arms. |
 | `remote-step.sh` | Sourced by `run-job.sh` and `train-job.sh`: long steps run detached on the instance, so a dropped connection delays a job and does not fail it. |
 | `engines-gpu.json`, `engines-arm.json` | Each machine's engine list for `python3 -m bakeoff.machine_run`. |
 | `hf_fetch.py` | Downloads model files at a pinned revision (stdlib only). |
@@ -142,5 +143,15 @@ aws sts get-session-token --profile mcfrs-transcribe --duration-seconds 3600 \
   puts the label corpora's audio where a training instance pulls it from
   (`train-job.sh --audio-from-s3`; ADR 0011, "Amended 2026-12-15").
 - **It adds and never deletes.** Removing anything from a bucket is Frank's, in the console.
+- **Old training checkpoints go cold, then expire, by a rule on the bucket** (ADR 0013, "Added 2026-12-15",
+  item 8). Set by Frank and read back on 2026-12-15. To set it again: S3 console, `mcfrs-transcribe-labels`, Management, Create
+  lifecycle rule.
+  - Name `age-out-training-checkpoints`; limit the scope to the prefix `checkpoints/`, with
+    its slash. Never the whole bucket: the labels are in it.
+  - Transition current versions to Glacier Deep Archive 45 days after creation; expire
+    current versions after 365 days; permanently delete noncurrent versions after 7 days.
+    Nothing else ticked.
+  - To check it: `aws s3api get-bucket-lifecycle-configuration --bucket
+    mcfrs-transcribe-labels --profile mcfrs-transcribe`.
 - **Restoring** is the same hand-over with the sync turned round, one folder at a time:
   `aws s3 sync s3://mcfrs-transcribe-raw-data/archive/<talkgroup>/<UTC day> <folder>`.

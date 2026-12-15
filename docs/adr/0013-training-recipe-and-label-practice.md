@@ -796,3 +796,55 @@ what bears on the decisions:
 - **Training is limited by one CPU core,** not the GPU (a third busy). Loader workers
   are worth a trial before more GPU.
 - **The kept image serves `g6e.xlarge`** (ADR 0012, "Tested 2026-12-15").
+
+## Added 2026-12-15: does more data help?
+
+Frank, 2026-12-15: whether to hold out for about 10,000 calls by 2027-01-01; then "lets
+add the test weather more data helps step into the bake off plan"; then "i suppose are
+numbers are to small still to see where the data size asymptotes".
+
+1. **Two arms join the bake-off: the reference recipe on half of the training calls, and on
+   a quarter.** Same steps, same everything else, so each arm sees as many examples and only
+   their variety differs. Gold and silver are cut alike, and each seed draws other calls.
+   The reference arm is the whole.
+2. **What it can show is the slope, not the level where it ends.** On 2026-12-15 about 1,160
+   checked silvers and 87 usable gold calls could train. A quarter is there because half
+   against whole may well differ by less than the dev days can see (about 1 point of word
+   errors); over a fourfold range the difference is likelier to show.
+3. **How it is read,** stated before the run, whole against quarter, paired by call over the
+   folds, with its interval:
+   - the whole is better by more than the interval: more calls help at this size. Collecting
+     goes on, and the final model waits for January's calls;
+   - no such difference: either the curve is flat or the dev days are too few to tell. Then
+     harder calls and better labels are worth more than waiting, until the next point says
+     otherwise.
+4. **It understates what January adds.** The smaller sets come from the same shift days and
+   crews as the whole; new calls bring new days and new voices.
+5. **January adds the fourth point:** the same arms on the set of that day, which is ADR
+   0009's checkpoint at four weeks. At about 316 long calls a day the corpus reaches about
+   9,500 then, of which some 3,000 to 3,500 would train at today's rate of passing drafts.
+6. **The plan is made by `infra/aws/recipe_plan.py`,** one plan and one instance per fold;
+   the earlier draft was never tracked and was lost. It also holds what "As run 2026-12-15"
+   asked for: 600 steps, and the starting model transcribed twice.
+   - **Size:** 28 steps a fold, about 3.2 hours by that day's timings; three folds are about
+     9.6 hours and $18 at $1.861 an hour. The two new arms are about 2 hours and $4 of it.
+   - **Checkpoints:** 78 of up to 3.13 GB, about 235 GB in the labels bucket, some $5 a
+     month for as long as they stay. Item 8 says how long.
+7. **The bake-off picks a recipe, not a model.** Every arm leaves a day out. The model to use
+   is one more run after it: the chosen recipe on every training and dev day, then scored
+   once on the test days.
+8. **Which weights are kept** (Frank, 2026-12-15: "cant we just have a rule in place"). This
+   narrows "everything is kept" for weights only:
+   - **`models/` in the labels bucket is kept for good:** each finished model of item 7, and
+     any other checkpoint put to use. Nothing else goes there.
+   - **`checkpoints/` goes cold, then empties itself:** every bake-off and rehearsal
+     checkpoint moves to S3 Glacier Deep Archive 45 days after its upload, long enough to
+     choose the recipe and train January's model, and is deleted after a year. One that
+     should stay is copied to `models/`. Deletion at 45 days was proposed first; Frank
+     found it aggressive, and cold storage costs a small fraction of the $5 (list price not
+     looked up). A checkpoint takes up to 48 hours to come back from there.
+   - **Transcripts, logs, scores, settings and the builds stay for good.** They are small,
+     and with them a recipe's model can be trained again, close to the first though not the
+     same to the bit.
+   - The bucket does the moving and the deleting, by a lifecycle rule Frank sets once
+     (`infra/aws/README.md`, "Backup"). The project's identity still cannot delete.
