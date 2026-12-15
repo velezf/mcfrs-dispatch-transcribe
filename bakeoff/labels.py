@@ -31,6 +31,9 @@ LABELS = "labels"
 TIERS = ("gold", "silver")
 QUALITY = ("clear", "rough", "poor")
 FLAGS = ("clipped", "overlap", "no_speech", "unsure", "incomplete")
+# Beside the guide's fields: the dispatch sends units to a tactical talkgroup. Not in the
+# guide, which the merge prompt includes: it is about joining calls, not writing them.
+TACTICAL = "tactical"
 MARKER = "[?]"      # the only marker the guide allows in the text
 
 _CLIP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -118,11 +121,11 @@ def _check_fields(fields, text):
         if key == "quality":
             if value not in QUALITY:
                 raise LabelError("quality is one of %s, not %r" % (", ".join(QUALITY), value))
-        elif key in FLAGS:
+        elif key in FLAGS or key == TACTICAL:
             if not isinstance(value, bool):
                 raise LabelError("%s is true or false, not %r" % (key, value))
         else:
-            raise LabelError("unknown field %r (the guide's fields: quality, %s)" % (key, ", ".join(FLAGS)))
+            raise LabelError("unknown field %r (the fields: quality, %s)" % (key, ", ".join((*FLAGS, TACTICAL))))
     if fields.get("no_speech") and text:
         raise LabelError("a no-speech label has empty text")
     if not text and not fields.get("no_speech"):

@@ -22,6 +22,10 @@ another host or comes from another origin, like the reference page it grew from
     ssh -N -L 8096:127.0.0.1:8096 <the box>      # then open http://127.0.0.1:8096/
 
 (8096 is refs_page.DEFAULT_PORT, listed in ~/code/CLAUDE.md "Shared hardware: the Pis".)
+A call that sends units to a tactical talkgroup opens with "tactical" ticked, by the rule in
+`bakeoff/tactical.py` until someone answers; every save records the answer, yes or no. The
+"tactical only" box lists just those calls.
+
 The manifest is read on every listing, so clips selected while the page is up appear on
 the next reload.
 """
@@ -31,7 +35,7 @@ import pathlib
 import sys
 import threading
 
-from bakeoff import corpus, dataset, labels, refs_page
+from bakeoff import corpus, dataset, labels, refs_page, tactical
 
 DEFAULT_PORT = refs_page.DEFAULT_PORT
 _BANDS = {"day": 0, "night": 1}
@@ -104,6 +108,7 @@ class Store:
                 "gold": gold is not None, "text": gold["text"] if gold else "",
                 "fields": gold["fields"] if gold else {},
                 "draft": None if gold or not silver else silver["text"],
+                "tactical": tactical.flag(gold or silver),
                 "engines": engines}
 
     def ahead(self):
@@ -222,6 +227,7 @@ PAGE = r"""<!doctype html>
   nav { border-right: 1px solid var(--line); overflow-y: auto; }
   nav h1 { font-size: 15px; margin: 0; padding: .8rem 1rem; position: sticky; top: 0;
            background: Canvas; border-bottom: 1px solid var(--line); }
+  nav button[hidden] { display: none; }
   nav button { display: flex; gap: .5rem; width: 100%; padding: .35rem 1rem; border: 0;
                background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   nav button:hover { background: #8881; }
@@ -229,6 +235,8 @@ PAGE = r"""<!doctype html>
   nav .mark { width: 1rem; color: var(--dim); }
   nav .gold .mark { color: var(--ok); }
   nav .has .mark { color: var(--draft); }
+  nav .tac { color: var(--accent); font-weight: 600; }
+  nav h1 label { display: block; font-weight: 400; margin-top: .3rem; }
   nav .dur { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
   main { padding: 1.5rem 2rem; max-width: 56rem; overflow-y: auto; }
   h2 { font-size: 18px; margin: 0 0 .2rem; font-variant-numeric: tabular-nums; }
@@ -255,7 +263,7 @@ PAGE = r"""<!doctype html>
 </style>
 </head>
 <body>
-<nav><h1 id="progress">Loading…</h1><div id="list"></div></nav>
+<nav><h1><span id="progress">Loading…</span><label><input type="checkbox" id="only"> tactical only <span id="ntac"></span></label></h1><div id="list"></div></nav>
 <main>
   <h2 id="title"></h2>
   <div class="meta" id="meta"></div>
@@ -274,6 +282,7 @@ PAGE = r"""<!doctype html>
     <label><input type="checkbox" value="overlap"> overlap <kbd>⌃5</kbd></label>
     <label><input type="checkbox" value="unsure"> unsure <kbd>⌃6</kbd></label>
     <label title="The dispatcher left out part of the dispatch, most often the time"><input type="checkbox" value="incomplete"> incomplete <kbd>⌃7</kbd></label>
+    <label title="Units are sent to operate on a tactical talkgroup, such as 7 Alpha 4"><input type="checkbox" value="tactical"> tactical <kbd>⌃8</kbd></label>
     <label><input type="checkbox" value="no_speech"> no speech <kbd>⌃0</kbd></label>
   </div>
   <div class="row">
@@ -285,12 +294,14 @@ PAGE = r"""<!doctype html>
   <div id="engines"></div>
   <div class="help">
     <kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>Enter</kbd> save &amp; next (accepts the guess as it stands) ·
-    <kbd>Esc</kbd> replay from the start · <kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>7</kbd>, <kbd>0</kbd> set the fields ·
+    <kbd>Esc</kbd> replay from the start · <kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>8</kbd>, <kbd>0</kbd> set the fields ·
     Previous or the list saves only what you edited.<br>
     The box opens with the machine's best guess: correct it to what you hear, in the style guide's form
     (digits, "7 Alpha 1", "ALS 1", four-digit times). Write <b>[?]</b> for a stretch you cannot make out;
     never guess. No speech: tick it and leave the box empty. Incomplete: tick it when the dispatcher
     left out part of a dispatch, most often the time at the end; never type what was not said.
+    Tactical: ticked for you when units are sent to operate on a talkgroup such as 7 Alpha 4; correct it
+    if it is wrong.
   </div>
 </main>
 <script>
@@ -308,6 +319,7 @@ function readFields() {
   const f = {};
   for (const i of inputs()) {
     if (i.type === "radio") { if (i.checked) f.quality = i.value; }
+    else if (i.value === "tactical") f.tactical = i.checked;    // a no is an answer too
     else if (i.checked) f[i.value] = true;
   }
   return f;
@@ -316,7 +328,11 @@ function showFields(f) {
   for (const i of inputs()) i.checked = i.type === "radio" ? f.quality === i.value : !!f[i.value];
 }
 
+// With "tactical only" ticked, the list and every move keep to the tactical calls.
+const listed = c => !$("only").checked || c.tactical;
+
 function render() {
+  $("ntac").textContent = "(" + clips.filter(c => c.tactical).length + ")";
   const n = clips.filter(c => c.gold).length, d = clips.filter(c => !c.gold && c.draft != null).length;
   const held = ["test", "dev"].map(s => [s, clips.filter(c => c.split === s)]).filter(x => x[1].length)
     .map(x => x[0] + " " + x[1].filter(c => c.gold).length + " of " + x[1].length).join(" · ");
@@ -326,10 +342,11 @@ function render() {
     const b = document.createElement("button");
     b.className = (c.gold ? "gold " : c.draft != null ? "has " : "") + (i === cur ? "cur" : "");
     const mark = c.gold ? "✓" : c.draft != null ? "◦" : "·";
-    for (const [cls, txt] of [["mark", mark], ["when", when(c)], ["dur", secs(c)]]) {
+    for (const [cls, txt] of [["mark", mark], ["when", when(c)], ["tac", c.tactical ? "T" : ""], ["dur", secs(c)]]) {
       const s = document.createElement("span"); s.className = cls; s.textContent = txt; b.append(s);
     }
     b.onclick = () => go(i);
+    b.hidden = !listed(c);
     return b;
   }));
   list.children[cur]?.scrollIntoView({block: "nearest"});
@@ -354,7 +371,7 @@ function show(c) {
   const draft = !c.gold && c.draft != null;
   box.value = c.gold ? c.text : (c.draft || "");
   box.classList.toggle("draft", draft);
-  showFields(c.gold ? c.fields : (draft && c.draft === "" ? {no_speech: true} : {}));
+  showFields({...(c.gold ? c.fields : draft && c.draft === "" ? {no_speech: true} : {}), tactical: c.tactical});
   if (draft) status("The machine's best guess: correct it to what you hear", "draft");
   else status(c.gold ? "Saved" : "No guess yet for this call");
   $("engines").replaceChildren(...Object.entries(c.engines || {}).map(([name, text]) => {
@@ -384,7 +401,7 @@ async function go(i, commit) {
 
 // The next call to work on: after this one, not done, one with a guess before one without.
 function following() {
-  const rest = clips.map((c, i) => i).filter(i => i > cur && !clips[i].gold);
+  const rest = clips.map((c, i) => i).filter(i => i > cur && !clips[i].gold && listed(clips[i]));
   const withGuess = rest.find(i => clips[i].draft != null);
   return withGuess ?? rest[0] ?? -1;
 }
@@ -400,7 +417,7 @@ async function next() {
   if (i >= 0) return go(i, true);
   if (await save(true)) status("Saved · nothing left after this one");
 }
-const KEYS = {"1": "clear", "2": "rough", "3": "poor", "4": "clipped", "5": "overlap", "6": "unsure", "7": "incomplete", "0": "no_speech"};
+const KEYS = {"1": "clear", "2": "rough", "3": "poor", "4": "clipped", "5": "overlap", "6": "unsure", "7": "incomplete", "8": "tactical", "0": "no_speech"};
 document.addEventListener("keydown", e => {
   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); next(); }
   else if (e.key === "Escape") { e.preventDefault(); replay(); }
@@ -412,7 +429,13 @@ document.addEventListener("keydown", e => {
   }
 });
 $("next").onclick = next;
-$("prev").onclick = () => go(cur - 1);
+$("prev").onclick = () => go(clips.findLastIndex((c, i) => i < cur && listed(c)));
+$("only").onchange = () => {              // a tactical call is open already, or go to the first one
+  render();
+  if (cur >= 0 && listed(clips[cur])) return;
+  const todo = clips.findIndex(c => listed(c) && !c.gold), any = clips.findIndex(listed);
+  go(todo >= 0 ? todo : any);
+};
 $("skip").onclick = () => { const i = following(); if (i >= 0) go(i); };
 $("back").onclick = () => { audio.currentTime = Math.max(0, audio.currentTime - 3); audio.play(); box.focus(); };
 $("rate").onchange = () => { audio.playbackRate = audio.defaultPlaybackRate = +$("rate").value; box.focus(); };
