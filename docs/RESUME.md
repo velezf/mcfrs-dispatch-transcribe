@@ -43,27 +43,27 @@ three folds is drafted on the Mac, untracked.
 2. **Frank corrects from the top of the page's list.** 2026-12-15 (dev),
    2026-12-16 (test) and 2026-12-18 (dev) join `config/splits.json` as their
    calls arrive.
-3. **The fixes the rehearsal owed are built** (2026-12-15, branch
-   `feat/rehearsal-fixes` until merged): `apt-wait.sh` before every setup
-   script's first package step; `--gates-only` asks only for the freeze and the
-   weights; `train-job.sh` skips the copy when the instance already holds the
-   same build and audio; `infra/aws/train-run.sh` runs a plan of steps and
-   tells someone when it stops. None has run on an instance yet: the bake-off
-   session's first hour is their first real run. Since 2026-12-15 the backup
-   also copies the clips to the raw bucket and `--audio-from-s3` pulls them on
-   the instance (ADR 0011, "Amended 2026-12-15"); `train-run.sh` asks for it.
-   Still owed: `run-job.sh` runs its engines step attached to the Mac's SSH
-   connection, and a dropped connection strands the instance (papercuts,
-   2026-12-15); it should run detached and be polled.
-4. **The first bake-off of training recipes** (ADR 0013, "Decided 2026-12-14,
-   after the rehearsal"): the reference recipe (Qwen's, nothing frozen, float32
-   weights) against each departure, three seeds, every fold, everything kept,
-   on a `g6e.xlarge` (48 GB), whose launch IAM allows since that evening (dry
-   run). Its first hour is a rehearsal of the reference recipe. A launch
-   needs Frank's approval.
+3. **Owed before the bake-off,** each test first on its own branch:
+   - `run-job.sh` runs its engines step attached to the Mac's SSH connection,
+     and a dropped connection strands the instance (2026-12-15, papercuts). It
+     should run detached and be polled, as `train-run.sh` does for training.
+   - A trial of data-loader workers in training: one CPU core limits the GPU.
+   - In the bake-off's plan: one checkpoint transcribed twice per session, and
+     a step count longer than 300 beside the 150 (ADR 0013, "As run
+     2026-12-15").
+4. **The bake-off of training recipes, run `mcfrs-asr-3`,** about 2026-12-19
+   (ADR 0013, "Decided 2026-12-14, after the rehearsal"): the reference recipe
+   against each departure, three seeds, three folds (2026-12-03, 2026-12-04,
+   2026-12-09, more if new dev days have gold), everything kept, on
+   `g6e.xlarge` in the morning, driven by `infra/aws/train-run.sh`. Fresh fold
+   builds first. Each launch needs Frank's approval.
 5. **More gold on training days,** where there are 52.
-6. 2026-12-15 (dev), 2026-12-16 (test) and 2026-12-18 (dev) join
-   `config/splits.json` as their calls arrive.
+
+**Built 2026-12-14 and 2026-12-15, all run for real on 2026-12-15:**
+`apt-wait.sh`; `--gates-only` asking only for the freeze and the weights; the
+build and audio copied once per instance; the clips in the raw bucket and
+`--audio-from-s3` (ADR 0011, "Amended 2026-12-15"); `infra/aws/train-run.sh`;
+the memory gate over three steps.
 
 **Small things owed:** the correction page lists every call, done or not, in
 one list; a "hide done" filter and a day picker were offered to Frank and not
