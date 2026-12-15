@@ -773,3 +773,26 @@ limit for G instances is 64 vCPUs; the type has 4.
   $1.861 an hour, over more than one 3-hour launch or two machines side by
   side. Unmeasured on this card and with nothing frozen; the audio copy fixed
   first would cut it by a third or more.
+
+## As run 2026-12-15: the rehearsal hour on the 48 GB card
+
+Run `mcfrs-asr-2`, item 8 above. The whole account is `docs/rehearsal-2026-12-15.md`;
+what bears on the decisions:
+
+- **It passed with no step repeated by hand,** so the bake-off's arms may start. Frank
+  the same morning: the bake-off itself waits for the week's collecting, about
+  2026-12-19, since the training set grows daily (699 calls to 1,059 in a day) and more
+  held-out gold narrows every interval.
+- **The reference recipe peaks at 27.5 GB** at batch 8, nothing frozen, float32. It does
+  not fit the 22 GB card. Item 4 stands on a measurement now.
+- **One reference arm, one fold, one seed:** word errors 20.1 % to 9.2 %, unit coverage
+  58.6 % to 98.6 %, on 49 calls.
+- **Dev loss was still falling at step 250** with nothing frozen. Item 7's 150-step arm
+  stays, and a longer one (450 or 600) joins it.
+- **The same starting model gave different transcripts on the L4 and the L40S** (17 of
+  49 calls). Added to item 3: every arm of a comparison, its baseline included, runs on
+  one card type, and each session transcribes one checkpoint twice so that the
+  difference between two identical models is known.
+- **Training is limited by one CPU core,** not the GPU (a third busy). Loader workers
+  are worth a trial before more GPU.
+- **The kept image serves `g6e.xlarge`** (ADR 0012, "Tested 2026-12-15").

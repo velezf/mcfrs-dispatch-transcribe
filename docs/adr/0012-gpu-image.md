@@ -106,3 +106,20 @@ the GPU machines; everything else in ADR 0007 and ADR 0008 stands.
   they match (`infra/aws/README.md`, run checklist).
 - **Both setup scripts exited non-zero before their "done" step** on every
   run: the metadata token has no trailing newline. Fixed in `3147516`.
+
+## Tested 2026-12-15 on `g6e.xlarge`
+
+Decision 8 kept the image to `g6.xlarge` until another type was tested. Run
+`mcfrs-asr-2` launched a `g6e.xlarge` (one L40S) from `mcfrs-gpu-2026-12-13`:
+
+- SSH in 1.5 minutes; the driver sees the L40S; the engines' environments, models and
+  builds work; the training gates, a baseline and one arm ran on it.
+- `setup-gpu.sh` took 9.4 minutes, as on the L4, for the reason under "As built": the
+  first read of a restored volume. `setup-train.sh`, not in the image, took 1.7.
+- **So decision 8 now reads: the image is for `g6.xlarge` and `g6e.xlarge`.**
+- **No second image was made.** One made later, for instance with the training
+  environment in it, is first shown to work on `g6.xlarge`, where labeling runs, and
+  only then replaces this one (Frank, 2026-12-15). Keeping two would need decision 5
+  changed and a way to tell `--own-image` which to use; it picks the newest today.
+- **The instance's shutdown timer is set about two minutes after launch,** when the
+  first-boot script runs, with either image.

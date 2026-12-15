@@ -8,16 +8,19 @@ this checkout, AWS and the Pi now: labels by shift day, gold saved in the last
 Frank corrects calls while a session runs; a count from an hour ago is not a
 fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
 
-**As measured 2026-12-14, 20:30 Eastern** (re-measure, do not quote):
+**As measured 2026-12-15, 09:10 Eastern** (re-measure, do not quote):
 - **Gold:** train 52, dev 85 (2026-12-04: 49, 2026-12-09: 36), test 95
-  (2026-12-06: 36, 2026-12-11: 59).
-- **The label corpus ends 2026-12-14 12:00 Eastern** (labeling update 4,
-  `mcfrs-asr-label-5`: 3,865 long calls and 3,500 short, three engines'
-  transcripts each). **Every long call has a merged guess:** the batch for
-  the 351 new ones came back whole that evening (351 written, none failed).
-- **Backed up 20:29,** after the merge: both buckets match the Pi.
-- **AWS:** nothing alive; one kept image. Four checkpoints are in the labels
-  bucket under `checkpoints/mcfrs-asr-1/`.
+  (2026-12-06: 36, 2026-12-11: 59). None saved since 2026-12-14 11:26.
+- **The label corpus ends 2026-12-15 06:33 Eastern** (labeling update 5,
+  `mcfrs-asr-label-6`: 4,125 long calls and 3,795 short, three engines'
+  transcripts each, every long call with a merged guess).
+- **Backed up 09:08,** with the clips for the first time: both buckets match
+  the Pi.
+- **AWS:** nothing alive; one kept image, which serves `g6.xlarge` and
+  `g6e.xlarge`. Checkpoints in the labels bucket: four under
+  `checkpoints/mcfrs-asr-1/`, two under `checkpoints/mcfrs-asr-2/`.
+- **The correction page serves a list first** (`--first corpus/label/first.txt`,
+  2026-12-15): the uncorrected calls worth most now, by a count made on the Pi.
 
 **The rehearsal ran on 2026-12-14** (run `mcfrs-asr-1`). The full account,
 with every number, failure and lesson, is `docs/rehearsal-2026-12-14.md`; the
@@ -27,10 +30,19 @@ days (18.6 % to about 9 %) and lifts unit coverage from 67 % to 94 % or more;
 the precision arms cannot be told apart on 85 calls; float32 does not fit this
 card at batch 8.
 
+**The second rehearsal ran on 2026-12-15** (run `mcfrs-asr-2`,
+`docs/rehearsal-2026-12-15.md`): the reference recipe on a `g6e.xlarge`, every
+step clean, 28 minutes from launch. The bake-off (run `mcfrs-asr-3`) waits for
+the week's collecting, about 2026-12-19 (Frank); its plan of 51 steps over
+three folds is drafted on the Mac, untracked.
+
 **Next, in order:**
-1. **A backup** after the next corrections (`infra/aws/README.md`, "Backup");
-   the last was 2026-12-14 20:29.
-2. **Correct the new days:** 2026-12-13 and 2026-12-14 have drafts and no gold.
+1. **Each day until then:** a labeling update (archive, select, engines,
+   merge), then the backup, which is also what puts the new clips in the
+   bucket (`infra/aws/README.md`, "Backup").
+2. **Frank corrects from the top of the page's list.** 2026-12-15 (dev),
+   2026-12-16 (test) and 2026-12-18 (dev) join `config/splits.json` as their
+   calls arrive.
 3. **The fixes the rehearsal owed are built** (2026-12-15, branch
    `feat/rehearsal-fixes` until merged): `apt-wait.sh` before every setup
    script's first package step; `--gates-only` asks only for the freeze and the
