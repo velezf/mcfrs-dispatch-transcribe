@@ -8,29 +8,29 @@ this checkout, AWS and the Pi now: labels by shift day, gold saved in the last
 Frank corrects calls while a session runs; a count from an hour ago is not a
 fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
 
-**As measured 2026-12-14, 14:15 Eastern** (re-measure, do not quote):
+**As measured 2026-12-14, 20:30 Eastern** (re-measure, do not quote):
 - **Gold:** train 52, dev 85 (2026-12-04: 49, 2026-12-09: 36), test 95
   (2026-12-06: 36, 2026-12-11: 59).
 - **The label corpus ends 2026-12-14 12:00 Eastern** (labeling update 4,
   `mcfrs-asr-label-5`: 3,865 long calls and 3,500 short, three engines'
-  transcripts each). **351 long calls have no merged guess** (266 on
-  2026-12-13, 85 on 2026-12-14); the merge batch for them waits for Frank's
-  word on its cost.
-- **Not backed up since that morning:** that day's corrections, the new
-  transcripts, the dataset build and the training results are only on the Pi.
+  transcripts each). **Every long call has a merged guess:** the batch for
+  the 351 new ones came back whole that evening (351 written, none failed).
+- **Backed up 20:29,** after the merge: both buckets match the Pi.
 - **AWS:** nothing alive; one kept image. Four checkpoints are in the labels
   bucket under `checkpoints/mcfrs-asr-1/`.
 
-**The rehearsal ran on 2026-12-14** (run `mcfrs-asr-1`; ADR 0013, "As run
-2026-12-14", holds the numbers and every lesson). In short: the path works end
+**The rehearsal ran on 2026-12-14** (run `mcfrs-asr-1`). The full account,
+with every number, failure and lesson, is `docs/rehearsal-2026-12-14.md`; the
+decisions are in ADR 0013. In short: the path works end
 to end; every trained arm halves the starting model's word errors on the dev
 days (18.6 % to about 9 %) and lifts unit coverage from 67 % to 94 % or more;
 the precision arms cannot be told apart on 85 calls; float32 does not fit this
 card at batch 8.
 
 **Next, in order:**
-1. **A backup** (`infra/aws/README.md`, "Backup").
-2. **The merge batch** for the 351 calls, once Frank approves it.
+1. **A backup** after the next corrections (`infra/aws/README.md`, "Backup");
+   the last was 2026-12-14 20:29.
+2. **Correct the new days:** 2026-12-13 and 2026-12-14 have drafts and no gold.
 3. **The fixes the rehearsal owes,** each test first on its own branch (ADR
    0013, "As run 2026-12-14", the items marked *Owed*): the setup scripts wait
    for the package lock; `--gates-only` asks only for what the gates use; the
