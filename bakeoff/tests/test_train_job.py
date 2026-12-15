@@ -97,6 +97,18 @@ class TestTrainJob(unittest.TestCase):
         self.assertIn("--batch_size 4", train)
         self.assertIn("--save_steps 100", train)
 
+    def test_gradient_accumulation_can_be_stated_and_is_recorded_with_the_arm(self):
+        _, _, calls = self.job(*ARGS, "--batch", "8", "--accum", "4")
+        train = next(c["cmd"] for c in calls if "train_qwen.py" in c["cmd"])
+        self.assertIn("--batch_size 8 --grad_acc 4", train)
+        self.assertIn("batch 8 accum 4 save_steps 50 scored dev' > ", train)
+
+    def test_an_accumulation_that_is_not_a_count_is_refused_before_any_call(self):
+        for bad in ("0", "two", "1.5"):
+            code, out, calls = self.job(*ARGS, "--accum", bad)
+            self.assertEqual(code, 2, (bad, out))
+            self.assertEqual(calls, [], bad)
+
     def test_the_last_checkpoint_transcribes_the_dev_calls_unless_test_is_asked(self):
         _, _, calls = self.job(*ARGS)
         cmds = " ".join(c["cmd"] for c in calls)
@@ -122,7 +134,7 @@ class TestTrainJob(unittest.TestCase):
             self.assertIn(piece, made)
         self.assertIn("frozen-s1/versions", made.split(" && ")[0])               # cleared first, or a rerun nests it
         train = next(c["cmd"] for c in calls if "train_qwen.py" in c["cmd"])
-        self.assertIn("weights fp32 steps 300 seed 1 lr 2e-5 batch 8 save_steps 50 scored dev' > "
+        self.assertIn("weights fp32 steps 300 seed 1 lr 2e-5 batch 8 accum 1 save_steps 50 scored dev' > "
                       "~/job/out/mcfrs-asr-1/frozen-s1/arm.txt", train)
         for c in calls:                                                           # weights are never packed or copied out
             if "tar" in c["cmd"] and "-cf -" in c["cmd"] and c["host"] != "apogee-gs":

@@ -12,10 +12,13 @@ the stated weight precision and freeze, and checks, in this order:
    both ways, no row may start with padding, and a row's loss must be the same alone as in
    the padded batch (within `--loss-tolerance`, for bfloat16 arithmetic). This is the check
    that the script's masking and the processor's padding agree.
-2. **The longest batch fits.** The `--batch` longest training calls go through one forward,
-   one backward and one optimizer step; AdamW allocates its state on that first step, so
-   memory is read after it. The step's learning rate is 0, so no weight changes. Peak GPU
-   memory must stay under `--max-gb`. Then the longest call alone, as evaluation runs it.
+2. **The longest batch fits, with room.** The `--batch` longest training calls go through
+   `--memory-steps` rounds of forward, backward and optimizer step; AdamW allocates its
+   state on the first, and memory is read after it and again at the end. The learning rate
+   is 0, so no weight changes. Then the longest call alone, as evaluation runs it. Peak GPU
+   memory must stay under `--max-gb`, by default `MEMORY_SHARE` of the card it runs on:
+   on 2026-12-14 one step at 18.2 GB passed a 21 GB limit on a 22 GB card and the arm ran
+   out of memory at its third step.
 3. **Ten calls overfit.** Ten training calls are trained on, alone, until their loss is
    under `--overfit-loss` and the model's most likely token is the label's at
    `--overfit-accuracy` of the supervised positions, within `--overfit-steps` steps. A model
@@ -137,7 +140,18 @@ def gate_padding(bench, rows, tolerance):
     return {"pass": bool(ok), "rows_starting_with_padding": leading, "rows": detail}
 
 
-def gate_memory(bench, rows, batch_size, max_gb, no_gpu_ok):
+MEMORY_SHARE = 0.8      # of the card. 2026-12-14: 18.2 GB of 22 after one step passed, and step 3 of the arm ran out
+MEMORY_STEPS = 3
+
+
+def memory_limit_gb(stated, card_gb, share=MEMORY_SHARE):
+    """The most the longest batch may use: what was stated, else a share of this card."""
+    if stated is not None:
+        return stated
+    return None if card_gb is None else share * card_gb
+
+
+def gate_memory(bench, rows, batch_size, max_gb, no_gpu_ok, steps=MEMORY_STEPS):
     torch = bench.torch
     longest = rows[-batch_size:]
     trainable = [p for p in bench.model.parameters() if p.requires_grad]
@@ -145,11 +159,14 @@ def gate_memory(bench, rows, batch_size, max_gb, no_gpu_ok):
     bench.model.train()
     if bench.cuda:
         torch.cuda.reset_peak_memory_stats()
-    loss = bench.forward(bench.batch(longest)).loss
-    loss.backward()
-    optimizer.step()
-    optimizer.zero_grad(set_to_none=True)
-    after_step = torch.cuda.max_memory_allocated() / 2 ** 30 if bench.cuda else None
+    after_step = None
+    for done in range(steps):
+        loss = bench.forward(bench.batch(longest)).loss
+        loss.backward()
+        optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
+        if done == 0 and bench.cuda:
+            after_step = torch.cuda.max_memory_allocated() / 2 ** 30
     bench.model.eval()
     bench.per_row(bench.batch(longest[-1:]))                     # evaluation, one call at a time
     peak = torch.cuda.max_memory_allocated() / 2 ** 30 if bench.cuda else None
@@ -158,9 +175,13 @@ def gate_memory(bench, rows, batch_size, max_gb, no_gpu_ok):
               "shortest_in_batch_seconds": round(seconds(longest[0]["audio"]), 1),
               "trainable_parameters": sum(p.numel() for p in trainable),
               "weights_dtype": str(trainable[0].dtype), "peak_gb_after_first_step": after_step, "peak_gb": peak,
-              "max_gb": max_gb}
-    result["pass"] = bool(peak is not None and peak <= max_gb) or (peak is None and no_gpu_ok)
+              "max_gb": max_gb, "optimizer_steps": steps}
+    result["pass"] = bool(peak is not None and max_gb is not None and peak <= max_gb) or (peak is None and no_gpu_ok)
     return result
+
+
+def card_gb(bench):
+    return bench.torch.cuda.get_device_properties(0).total_memory / 2 ** 30 if bench.cuda else None
 
 
 def gate_overfit(bench, rows, steps, lr, loss_under, accuracy_over):
@@ -202,7 +223,8 @@ def main(argv=None):
     p.add_argument("--freeze", required=True, choices=("audio", "none"))
     p.add_argument("--weights", required=True, choices=("bf16", "fp32"))
     p.add_argument("--batch", type=int, default=8)
-    p.add_argument("--max-gb", type=float, default=21.0, help="of the L4's 24 (default: %(default)s)")
+    p.add_argument("--max-gb", type=float, help="the most the longest batch may use (default: %d %%%% of this card)" % (100 * MEMORY_SHARE))
+    p.add_argument("--memory-steps", type=int, default=MEMORY_STEPS, help="optimizer steps on the longest batch (default: %(default)s)")
     p.add_argument("--loss-tolerance", type=float, default=0.03)
     p.add_argument("--overfit-steps", type=int, default=200)
     p.add_argument("--overfit-lr", type=float, default=1e-4)
@@ -217,7 +239,7 @@ def main(argv=None):
     bench = Bench(a)
     report = {"model": a.model, "freeze": a.freeze, "weights": a.weights, "gpu": bench.cuda, "training_calls": len(rows)}
     report["padding"] = gate_padding(bench, rows, a.loss_tolerance)
-    report["memory"] = gate_memory(bench, rows, a.batch, a.max_gb, a.no_gpu_ok)
+    report["memory"] = gate_memory(bench, rows, a.batch, memory_limit_gb(a.max_gb, card_gb(bench)), a.no_gpu_ok, a.memory_steps)
     report["overfit"] = gate_overfit(bench, rows, a.overfit_steps, a.overfit_lr, a.overfit_loss, a.overfit_accuracy)
     if a.json:
         with open(os.path.expanduser(a.json), "w") as f:
@@ -229,10 +251,11 @@ def main(argv=None):
              ", ".join("%.3f/%.3f" % (r["loss_alone"], r["loss_in_batch"]) for r in g["rows"])))
     g = report["memory"]
     gb = lambda x: "not measured" if x is None else "%.1f GB" % x
-    print("[gate] longest batch: %s; %d calls of %.0f to %.0f s; after the first optimizer step %s, peak %s, limit %.0f GB; "
+    print("[gate] longest batch: %s; %d calls of %.0f to %.0f s; after the first optimizer step %s, peak over %d steps %s, limit %s; "
           "%d trainable parameters in %s"
           % ("PASS" if g["pass"] else "FAIL", g["batch"], g["shortest_in_batch_seconds"], g["longest_seconds"],
-             gb(g["peak_gb_after_first_step"]), gb(g["peak_gb"]), g["max_gb"], g["trainable_parameters"], g["weights_dtype"]))
+             gb(g["peak_gb_after_first_step"]), g["optimizer_steps"], gb(g["peak_gb"]), gb(g["max_gb"]),
+             g["trainable_parameters"], g["weights_dtype"]))
     g = report["overfit"]
     print("[gate] ten-call overfit: %s; %d calls, %d steps at %g; loss %.3f to %.3f; label tokens ranked first %.1f %% to %.1f %%"
           % ("PASS" if g["pass"] else "FAIL", g["calls"], g["steps"], g["learning_rate"], g["loss_before"], g["loss_after"],

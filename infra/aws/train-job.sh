@@ -6,7 +6,7 @@
 #
 #   infra/aws/train-job.sh --ip IP --run mcfrs-asr-N --commit COMMIT --build NAME \
 #       --arm NAME --freeze audio|none --weights bf16|fp32 --steps N --seed N --lr RATE \
-#       [--batch 8] [--save-steps 50] [--score dev|test] [--no-setup] [--keep-weights] \
+#       [--batch 8] [--accum 1] [--save-steps 50] [--score dev|test] [--no-setup] [--keep-weights] \
 #       [--keep-in-s3] \
 #       [--terminate INSTANCE_ID]
 #   infra/aws/train-job.sh ... --arm gates-NAME --gates-only
@@ -17,6 +17,8 @@
 #               --audio-prefix /home/ubuntu/job/label/ (bakeoff/README.md, "Dataset")
 #   --arm       names this run's folder and its transcripts: small letters, digits, dashes
 #   --freeze, --weights, --steps, --seed, --lr   stated for every arm; none has a default
+#   --accum     batches added up before one optimizer step (default 1): the effective
+#               batch is --batch times this, and --steps counts optimizer steps
 #   --save-steps an evaluation and a checkpoint every so many steps; must divide --steps,
 #               so that the last step is evaluated (it is saved either way)
 #   --score     which held-out calls the last checkpoint transcribes (default dev; test
@@ -31,7 +33,7 @@
 #   --terminate end this instance once the Pi provably holds the results
 #   --gates-only steps 1 to 3, then the three gates of rehearsal_gates.py on the real model
 #               with this arm's freeze, weights and batch (padding invariance, the longest
-#               batch through its first optimizer step, ten calls learned by heart), their
+#               batch through a few optimizer steps with room left on the card, ten calls learned by heart), their
 #               numbers back to the Pi, and "GATES OK". Nothing is trained. Run it before
 #               the first arm of each precision.
 #   --setup-only set both environments up and stop, before any audio or label reaches the
@@ -73,9 +75,9 @@ MAX_TOKENS=512                                     # engine-checkpoint.json, --m
 BUCKET=mcfrs-transcribe-labels                     # as LABELS_BUCKET in infra/pi/backup.sh
 PROFILE=${MCFRS_AWS_PROFILE:-mcfrs-transcribe}     # the project's profile on the Mac
 HERE=$(cd "$(dirname "$0")" && pwd)
-IP= RUN= COMMIT= BUILD= ARM= FREEZE= WEIGHTS= STEPS= SEED= LR= BATCH=8 SAVE=50 SCORE=dev
+IP= RUN= COMMIT= BUILD= ARM= FREEZE= WEIGHTS= STEPS= SEED= LR= BATCH=8 ACCUM=1 SAVE=50 SCORE=dev
 SETUP=1 SETUP_ONLY=0 GATES_ONLY=0 KEEP=0 KEEP_S3=0 TERMINATE=
-usage() { sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,64p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-setup) SETUP=0; shift; continue ;;
@@ -97,6 +99,7 @@ while [ $# -gt 0 ]; do
     --seed) SEED=$2 ;;
     --lr) LR=$2 ;;
     --batch) BATCH=$2 ;;
+    --accum) ACCUM=$2 ;;
     --save-steps) SAVE=$2 ;;
     --score) SCORE=$2 ;;
     --terminate) TERMINATE=$2 ;;
@@ -115,8 +118,8 @@ if [ "$SETUP_ONLY" = 0 ]; then
   [ "$FREEZE" = audio ] || [ "$FREEZE" = none ] || usage
   [ "$WEIGHTS" = bf16 ] || [ "$WEIGHTS" = fp32 ] || usage
   [ "$SCORE" = dev ] || [ "$SCORE" = test ] || usage
-  whole "$STEPS" && whole "$SEED" && whole "$BATCH" && whole "$SAVE" || usage
-  [ "$STEPS" -ge 1 ] && [ "$SAVE" -ge 1 ] && [ "$BATCH" -ge 1 ] && [ $((STEPS % SAVE)) -eq 0 ] || usage
+  whole "$STEPS" && whole "$SEED" && whole "$BATCH" && whole "$ACCUM" && whole "$SAVE" || usage
+  [ "$STEPS" -ge 1 ] && [ "$SAVE" -ge 1 ] && [ "$BATCH" -ge 1 ] && [ "$ACCUM" -ge 1 ] && [ $((STEPS % SAVE)) -eq 0 ] || usage
 fi
 
 B="$JOB_LABEL/datasets/$BUILD"
@@ -195,8 +198,8 @@ if [ "$GATES_ONLY" = 1 ]; then
   finish
 fi
 
-step "train $ARM: freeze $FREEZE, weights $WEIGHTS, $STEPS steps, seed $SEED, lr $LR, batch $BATCH"
-bk "rm -rf ~/train/$ARM $OUT && mkdir -p ~/train $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN arm $ARM commit $COMMIT build $BUILD freeze $FREEZE weights $WEIGHTS steps $STEPS seed $SEED lr $LR batch $BATCH save_steps $SAVE scored $SCORE' > $OUT/arm.txt && { df -h ~; nvidia-smi; } > $OUT/machine.txt 2>&1; env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/train_qwen.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --freeze $FREEZE --weights $WEIGHTS --max_steps $STEPS --seed $SEED --model_path $START_MODEL --train_file $B/train.jsonl --eval_file $B/dev.jsonl --output_dir ~/train/$ARM --batch_size $BATCH --grad_acc 1 --lr $LR --save_steps $SAVE --save_total_limit 2 > $OUT/train.log 2>&1" </dev/null \
+step "train $ARM: freeze $FREEZE, weights $WEIGHTS, $STEPS steps, seed $SEED, lr $LR, batch $BATCH, accumulation $ACCUM"
+bk "rm -rf ~/train/$ARM $OUT && mkdir -p ~/train $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN arm $ARM commit $COMMIT build $BUILD freeze $FREEZE weights $WEIGHTS steps $STEPS seed $SEED lr $LR batch $BATCH accum $ACCUM save_steps $SAVE scored $SCORE' > $OUT/arm.txt && { df -h ~; nvidia-smi; } > $OUT/machine.txt 2>&1; env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/train_qwen.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --freeze $FREEZE --weights $WEIGHTS --max_steps $STEPS --seed $SEED --model_path $START_MODEL --train_file $B/train.jsonl --eval_file $B/dev.jsonl --output_dir ~/train/$ARM --batch_size $BATCH --grad_acc $ACCUM --lr $LR --save_steps $SAVE --save_total_limit 2 > $OUT/train.log 2>&1" </dev/null \
   || die_late "training (train.log)"
 bk "cd ~/mcfrs-dispatch-transcribe && $CHECKS trainlog $OUT/train.log --freeze $FREEZE --steps $STEPS --seed $SEED --weights $WEIGHTS" </dev/null \
   || die_late "the training log does not show this arm finished as stated"
