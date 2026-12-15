@@ -34,12 +34,14 @@ card at batch 8.
 3. **The fixes the rehearsal owes,** each test first on its own branch (ADR
    0013, "As run 2026-12-14", the items marked *Owed*): the setup scripts wait
    for the package lock; `--gates-only` asks only for what the gates use; the
-   audio is copied once per instance; the memory gate covers the worst case;
-   the run driver and the usage sampling become a tracked script that tells
-   someone when it stops.
-4. **The next comparison** (ADR 0013 decisions 8 to 11): seeds, the step count
-   at half of what was run beside the present one, gold only against gold and
-   silver, and the folds. Needs Frank's approval of a launch.
+   audio is copied once per instance; the run driver and the usage sampling
+   become a tracked script that tells someone when it stops.
+4. **The first bake-off of training recipes** (ADR 0013, "Decided 2026-12-14,
+   after the rehearsal"): the reference recipe (Qwen's, nothing frozen, float32
+   weights) against each departure, three seeds, every fold, everything kept,
+   on a `g6e.xlarge` (48 GB), whose launch IAM allows since that evening (dry
+   run). Its first hour is a rehearsal of the reference recipe. A launch
+   needs Frank's approval.
 5. **More gold on training days,** where there are 52.
 6. 2026-12-15 (dev), 2026-12-16 (test) and 2026-12-18 (dev) join
    `config/splits.json` as their calls arrive.

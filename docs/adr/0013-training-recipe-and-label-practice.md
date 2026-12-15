@@ -676,3 +676,100 @@ scored, not compared); the audio-encoder checksum under `--freeze audio`
 (`weight_movement.py` reports 0.0 % of its values changed, which is the same
 fact by another route); seeds; folds; the probes, the context-word baseline
 and the audio variants.
+
+## Decided 2026-12-14, after the rehearsal: the reference recipe, and what a departure needs
+
+Frank, the same evening: "I want to do the best practice for my model even if we
+need to run a larger gpu, at a minimum we need a bakeoff style evidence to
+deviate." Each item below is marked with what he said to it.
+
+1. **The reference recipe** (Frank: approved). Qwen's own fine-tuning recipe at the
+   pinned commit, with the two changes this ADR showed to be necessary:
+   - learning rate 2e-5, linear schedule, 2 % warmup, **nothing frozen**;
+   - padding on the right while training ("Changed 2026-12-14");
+   - float32 weights with the trainer's bfloat16 arithmetic (`--weights fp32`).
+     See item 6: Frank asked why; bfloat16 stays in the first comparison.
+2. **Anything else is a departure and must win a bake-off** (Frank: agreed). The
+   departures in hand: the audio encoder frozen; bfloat16 weights; float32 at
+   5e-6; a batch other than the reference's; a step count other than the pilot's.
+   - **This reverses decision 9's tie rule.** It read "if neither wins by more
+     than the interval, frozen is kept". A tie now keeps nothing frozen, which is
+     what Qwen's script and the one measured fine-tune of this model did.
+   - **No arm of run `mcfrs-asr-1` was the reference recipe:** every one froze the
+     audio encoder. The reference has not been run.
+3. **What a bake-off is** (Frank: agreed, "but keep all the data (same as
+   today)"). Stated before the run, for every arm in it:
+   - three seeds;
+   - every non-test gold day as a fold (decision 1);
+   - paired bootstrap over calls against the reference, with its interval;
+   - a departure is adopted only when it beats the reference by more than the
+     interval on word error rate, with unit precision and text written on
+     no-speech calls not worse ("Decision 3 as applied to a sweep");
+   - a tie keeps the reference;
+   - **everything is kept, as on 2026-12-14:** each arm's transcripts, logs,
+     `trainer_state.json`, weight movement and gates on the Pi and in the backup,
+     and its last checkpoint in the labels bucket (`--keep-in-s3`), for every
+     seed and fold. A float32 checkpoint is 3.15 GB.
+4. **Training runs on a 48 GB card** (Frank: agreed, "update the scripts and ADRs
+   and such as necessary"). `g6e.xlarge`, one L40S: its row is in ADR 0007's
+   table, `MACHINES` in `bakeoff/aws.py` and the launch policy
+   (`infra/aws/bakeoff-policy.json`). Memory then picks neither the batch nor the
+   precision. Labeling and serving stay on `g6.xlarge`, where they use 2.4 GB.
+   - **The policy file is changed in the repository only.** Frank pastes it into
+     IAM himself; until he does, a `g6e.xlarge` launch is refused.
+   - **Not yet shown:** that the kept image (ADR 0012, made on a `g6.xlarge`)
+     boots on it with a working driver. The first launch shows it.
+   - **Transcript folders carry the machine type** ("Two machines of one type"),
+     so an arm's transcripts are named for `g6e.xlarge`; arms are only compared
+     within one run, on one type.
+5. **The scripts, changed the same day, each test first:**
+   - **The memory gate** runs three optimizer steps on the longest batch, not
+     one, and its limit is four fifths of the card it runs on unless stated
+     (`MEMORY_SHARE`, `MEMORY_STEPS` in `infra/aws/rehearsal_gates.py`). The
+     18.2 GB that passed on 2026-12-14 would now fail on a 22 GB card. Why step 3
+     of that arm needed more than the longest batch's first step was not found;
+     the spare fifth is the guard, the extra steps are not a proof.
+   - **`train-job.sh --accum N`** adds up N batches before an optimizer step and
+     records it with the arm, so a large effective batch does not need the
+     memory of one.
+6. **Why float32, when bfloat16 scored as well with few weights moving** (Frank
+   asked, then: yes to float32 as the reference with bfloat16 as an arm).
+   - **What the rehearsal shows:** bfloat16 scored within the noise of float32,
+     on one seed. The dev days cannot see a difference under about 1 point of
+     word errors.
+   - **Why that is not yet a reason to choose it:** in bfloat16 which weights
+     move is settled by their size (only those under 0.01 did), not by what the
+     loss asks for; a lower rate or a longer run moves fewer still, so the
+     learning rate stops meaning what it says; and float32 with bfloat16
+     arithmetic is how fine-tuning is ordinarily done, which Qwen's script
+     departs from without saying why.
+   - **Why it may still be right here:** few weights moving may act as a brake on
+     overfitting 699 calls. Not shown either way.
+   - **So bfloat16 at 2e-5 is an arm of the first bake-off,** under item 3's
+     rule. The cost of float32 is small: 7 minutes of training against 4, and a
+     checkpoint twice the size.
+
+7. **Batch and step count are swept, with no tie rule** (Frank: yes). They have
+   no reference that fits 699 calls: Qwen's default is 32 with accumulation 4
+   for one pass, which here is 5 or 6 optimizer steps in all. They are compared
+   at equal calls seen. The first reference arm runs at batch 8 with no
+   accumulation, at 150 steps beside 300, which is where the rehearsal's dev
+   loss points.
+8. **The first hour on the 48 GB card is a rehearsal again** (Frank: yes), not a
+   separate day. The gates for the reference recipe, the baseline, then one
+   reference arm end to end; the bake-off's arms start only if all of it passes
+   with no step repeated by hand. The reference recipe, this card and the two
+   script changes above have never run, and the rehearsal's own "Not done" list
+   is still not done.
+
+**Measured the same evening:** Frank pasted the changed policy into IAM, and a
+dry run of a `g6e.xlarge` launch from the kept image was allowed. The account's
+limit for G instances is 64 vCPUs; the type has 4.
+
+**Not decided.**
+
+- **Size. Five arms by three seeds by two folds is 30 arm runs. At the 14 to
+  18 minutes an arm took on 2026-12-14 that is 7 to 9 hours, about $13 to $17 at
+  $1.861 an hour, over more than one 3-hour launch or two machines side by
+  side. Unmeasured on this card and with nothing frozen; the audio copy fixed
+  first would cut it by a third or more.
