@@ -91,6 +91,14 @@ class TestTrainJob(unittest.TestCase):
                       "--eval_file /home/ubuntu/job/label/datasets/v3/dev.jsonl", "--output_dir ~/train/frozen-s1"):
             self.assertIn(piece, train)
 
+    def test_a_step_of_a_plan_may_name_its_own_build(self):
+        # train-run.sh passes its --build first and the step's own options after it
+        code, out, calls = self.job(*ARGS, "--build", "v3-half")
+        self.assertEqual(code, 0, out)
+        train = next(c["cmd"] for c in calls if "train_qwen.py" in c["cmd"])
+        self.assertIn("datasets/v3-half/train.jsonl", train)
+        self.assertFalse(any("datasets/v3/" in c["cmd"] for c in calls))
+
     def test_batch_and_save_steps_can_be_stated(self):
         _, _, calls = self.job(*ARGS, "--batch", "4", "--save-steps", "100")
         train = next(c["cmd"] for c in calls if "train_qwen.py" in c["cmd"])

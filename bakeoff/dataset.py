@@ -30,6 +30,9 @@ The splits name the test and dev shift days; every other day trains.
   than `max_train_seconds` are left out of training only; each gold training line is
   written `gold_repeat` times, which is how gold is drawn more often than silver; `silver`
   false leaves every silver out.
+- **`train_share`** keeps that share of the training calls, gold and silver cut alike, to see
+  whether more calls help. `share_draw` numbers the draw: in one draw a smaller share is part
+  of a larger one, and another draw takes other calls. Dev and test are never cut.
 - **The leak counts** compare training texts with the test and dev texts after dropping
   the time a dispatch ends with and its capitals, which otherwise make every text unique.
 - Refused: a label in another style version (convert it first), a split day with no clips
@@ -66,6 +69,7 @@ SILVER_HELD_OUT = "silver on a held-out day"
 DUPLICATE = "duplicate audio"
 TOO_LONG = "too long to train"
 SILVER_OFF = "silver, left out of this build"
+NOT_SHARED = "outside the training share"
 
 _TIME_AT_END = re.compile(r"\W*\d{4}\W*$")
 
@@ -147,14 +151,31 @@ def _without_time(text):
     return _TIME_AT_END.sub("", text).casefold()
 
 
+def share_of(items, share, draw):
+    """That share of `items`, of each tier alike, in their order. Which ones depends only on
+    the draw's number and the clip IDs, so it is the same on any machine."""
+    by_tier = collections.defaultdict(list)
+    for item in items:
+        by_tier[item["label"]["tier"]].append(item["clip"]["id"])
+    keep = set()
+    for ids in by_tier.values():
+        ids.sort(key=lambda i: hashlib.sha256(("%d %s" % (draw, i)).encode()).hexdigest())
+        keep.update(ids[:round(len(ids) * share)])
+    return [item for item in items if item["clip"]["id"] in keep]
+
+
 def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TRAIN_SECONDS,
-          gold_repeat=1, silver=True):
+          gold_repeat=1, silver=True, train_share=1, share_draw=1):
     """Write the dataset into the new folder `out_dir`; returns the stats (also stats.json)."""
     corpus_dir, out_dir = pathlib.Path(corpus_dir), pathlib.Path(out_dir)
     if not (isinstance(gold_repeat, int) and not isinstance(gold_repeat, bool) and gold_repeat >= 1):
         raise DatasetError("gold repeat is a whole number, 1 or more, not %r" % (gold_repeat,))
     if not (isinstance(max_train_seconds, (int, float)) and max_train_seconds > 0):
         raise DatasetError("the training limit is a number of seconds above 0, not %r" % (max_train_seconds,))
+    if not (isinstance(train_share, (int, float)) and 0 < train_share <= 1):
+        raise DatasetError("the training share is above 0 and at most 1, not %r" % (train_share,))
+    if not (isinstance(share_draw, int) and share_draw >= 1):
+        raise DatasetError("the share's draw is a whole number, 1 or more, not %r" % (share_draw,))
     days = _check_splits(splits)
     corpus.check_private(out_dir)
     if out_dir.exists():
@@ -215,6 +236,10 @@ def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TR
                 seen.add(item["sha"])
                 kept.append(item)
         chosen[split] = kept
+    whole = len(chosen["train"])
+    chosen["train"] = share_of(chosen["train"], train_share, share_draw)
+    if len(chosen["train"]) < whole:
+        excluded[NOT_SHARED] = whole - len(chosen["train"])
 
     files, stats_splits = {}, {}
     for split in SPLITS:
@@ -250,7 +275,8 @@ def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TR
         "days": days,
         "splits": stats_splits,
         "excluded": dict(excluded),
-        "options": {"max_train_seconds": max_train_seconds, "gold_repeat": gold_repeat, "silver": silver},
+        "options": {"max_train_seconds": max_train_seconds, "gold_repeat": gold_repeat, "silver": silver,
+                    "train_share": train_share, "share_draw": share_draw},
         "train_texts_also_in_test": sum(1 for i in chosen["train"]
                                         if _without_time(i["label"]["text"]) in held_texts["test"]),
         "train_texts_also_in_dev": sum(1 for i in chosen["train"]

@@ -15,6 +15,30 @@ from bakeoff.tests.helpers import add_transmission, utc
 TG = 4005     # invented for the test; real IDs: mcfrs-scanner/config/mcfrs.tsv
 
 
+class TrainingShare(unittest.TestCase):
+    """Fewer training calls on purpose, to see whether more calls help (ADR 0013)."""
+    ITEMS = [{"clip": {"id": "g%02d" % n}, "label": {"tier": "gold"}} for n in range(8)] + \
+            [{"clip": {"id": "s%03d" % n}, "label": {"tier": "silver"}} for n in range(100)]
+
+    def ids(self, share, draw=1):
+        return [i["clip"]["id"] for i in dataset.share_of(self.ITEMS, share, draw)]
+
+    def test_gold_and_silver_are_cut_alike(self):
+        got = self.ids(0.25)
+        self.assertEqual((sum(i[0] == "g" for i in got), sum(i[0] == "s" for i in got)), (2, 25))
+        self.assertEqual(got, sorted(got))
+
+    def test_a_smaller_share_is_part_of_a_larger_one_of_the_same_draw(self):
+        self.assertLess(set(self.ids(0.25)), set(self.ids(0.5)))
+
+    def test_draws_differ_and_repeat(self):
+        self.assertNotEqual(self.ids(0.5, 1), self.ids(0.5, 2))
+        self.assertEqual(self.ids(0.5, 2), self.ids(0.5, 2))
+
+    def test_the_whole_is_the_whole(self):
+        self.assertEqual(len(self.ids(1)), 108)
+
+
 class ShiftDay(unittest.TestCase):
     def test_a_shift_day_runs_0700_to_0700_eastern_and_takes_its_starting_date(self):
         self.assertEqual(dataset.shift_day("2026-12-03T11:59:59.000Z"), "2026-12-02")   # 06:59 EST
@@ -264,7 +288,7 @@ class TrainingOptions(BuildCase):
         self.gold(self.a)
         self.assertEqual(dataset.MAX_TRAIN_SECONDS, 60)
         self.assertEqual(self.build()["options"],
-                         {"max_train_seconds": 60, "gold_repeat": 1, "silver": True})
+                         {"max_train_seconds": 60, "gold_repeat": 1, "silver": True, "train_share": 1, "share_draw": 1})
 
     def test_gold_can_be_written_more_often_than_silver_in_training_only(self):
         self.gold(self.a)
@@ -284,6 +308,20 @@ class TrainingOptions(BuildCase):
         stats = self.build(silver=False)
         self.assertEqual(self.ids_in("train.jsonl"), [self.a])
         self.assertEqual(stats["excluded"]["silver, left out of this build"], 1)
+
+    def test_a_share_cuts_training_only_and_is_counted(self):
+        self.label_all()
+        stats = self.build(train_share=0.5)
+        self.assertEqual(len(self.ids_in("train.jsonl")), 2)
+        self.assertEqual((self.ids_in("dev.jsonl"), self.ids_in("test.jsonl")), ([self.dev_clip], [self.test_clip]))
+        self.assertEqual(stats["excluded"], {"outside the training share": 1})
+
+    def test_a_share_that_is_not_one_is_refused(self):
+        self.label_all()
+        for bad in ({"train_share": 0}, {"train_share": 1.5}, {"train_share": float("nan")}, {"share_draw": 0}):
+            with self.assertRaises(dataset.DatasetError):
+                self.build(**bad)
+        self.assertFalse(self.out.exists())
 
     def test_a_repeat_below_one_or_a_limit_of_nothing_is_refused(self):
         self.gold(self.a)
@@ -379,6 +417,18 @@ class Cli(BuildCase):
         self.assertIn("train 1 clips, 2 lines", buf.getvalue())
         self.assertIn("training texts also in dev: 0", buf.getvalue())
         self.assertIn("to score: dev 0, test 0", buf.getvalue())
+
+    def test_dataset_command_takes_a_share_of_the_training_calls(self):
+        self.label_all()
+        splits = self.root / "splits.json"
+        splits.write_text(json.dumps(self.splits))
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = cli.main(["dataset", "--corpus", str(self.dir), "--splits", str(splits), "--out", str(self.out),
+                           "--train-share", "0.67", "--share-draw", "2"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(self.ids_in("train.jsonl")), 2)
+        options = json.loads((self.out / "stats.json").read_text())["options"]
+        self.assertEqual((options["train_share"], options["share_draw"]), (0.67, 2))
 
     def fold(self, day, *more):
         splits = self.root / "splits.json"

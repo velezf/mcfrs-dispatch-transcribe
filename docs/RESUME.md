@@ -33,8 +33,8 @@ card at batch 8.
 **The second rehearsal ran on 2026-12-15** (run `mcfrs-asr-2`,
 `docs/rehearsal-2026-12-15.md`): the reference recipe on a `g6e.xlarge`, every
 step clean, 28 minutes from launch. The bake-off (run `mcfrs-asr-3`) waits for
-the week's collecting, about 2026-12-19 (Frank); its plan of 51 steps over
-three folds is drafted on the Mac, untracked.
+the week's collecting, about 2026-12-19 (Frank); its plan is now made by
+`infra/aws/recipe_plan.py` (the 51-step draft, never tracked, was lost).
 
 **Next, in order:**
 1. **Each day until then:** a labeling update (archive, select, engines,
@@ -50,9 +50,10 @@ three folds is drafted on the Mac, untracked.
      Tried over a real SSH link to the Pi with the link cut; not yet on an
      instance. The next labeling update is its first real run.
    - A trial of data-loader workers in training: one CPU core limits the GPU.
-   - In the bake-off's plan: one checkpoint transcribed twice per session, and
-     a step count longer than 300 beside the 150 (ADR 0013, "As run
-     2026-12-15").
+   - Done 2026-12-15, in `infra/aws/recipe_plan.py`: the starting model
+     transcribed twice per fold, 600 steps beside 150 and 300, and whether more
+     calls help: a half and a quarter of them (ADR 0013, "Added 2026-12-15").
+   - Making the builds on the Pi with its `builds` output, all in one go.
 4. **The bake-off of training recipes, run `mcfrs-asr-3`,** about 2026-12-19
    (ADR 0013, "Decided 2026-12-14, after the rehearsal"): the reference recipe
    against each departure, three seeds, three folds (2026-12-03, 2026-12-04,

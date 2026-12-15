@@ -80,6 +80,9 @@ def parse_args(argv):
     d.add_argument("--gold-repeat", type=int, default=1,
                    help="write each gold training line this many times (default: %(default)s)")
     d.add_argument("--no-silver", action="store_true", help="train on gold only")
+    d.add_argument("--train-share", type=float, default=1, help="keep this share of the training calls, above 0 "
+                                                                "and at most 1 (default: all)")
+    d.add_argument("--share-draw", type=int, default=1, help="which draw of them (default: %(default)s)")
     d.add_argument("--fold-day", help="one fold of leave-one-day-out: hold out this shift day as dev, in place of "
                                       "the splits file's dev days, which then train; its test days stay held out")
     d.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
@@ -185,7 +188,7 @@ def cmd_dataset(a):
         splits = dataset.load_splits_value({"test": splits["test"], "dev": [a.fold_day]})
     stats = dataset.build(a.corpus, splits, a.out, a.audio_prefix,
                           max_train_seconds=a.max_train_seconds, gold_repeat=a.gold_repeat,
-                          silver=not a.no_silver)
+                          silver=not a.no_silver, train_share=a.train_share, share_draw=a.share_draw)
     for split in dataset.SPLITS:
         s = stats["splits"][split]
         print("%s %d clips, %d lines, %.2f h" % (split, s["clips"], s["lines"], s["seconds"] / 3600))
