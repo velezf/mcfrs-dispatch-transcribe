@@ -20,6 +20,7 @@ The protocol, the identity and the machines are `docs/adr/0007-aws-bakeoff-proto
 | `token_ceiling.py` | How many of an arm's transcripts came within a few tokens of the limit on new tokens. Run by the job on every arm. |
 | `weight_movement.py` | How far a checkpoint's weights moved from the starting model, by the size of the starting weight, and how much of that survives rounding to bfloat16. Run by the job on every arm. Needs torch. |
 | `run-job.sh` | Steps 2 to 5 of the run checklist as one command: setup, audio over, engines, transcripts back to the Pi, then counts and checksums compared on both sides. |
+| `remote-step.sh` | Sourced by `run-job.sh` and `train-job.sh`: long steps run detached on the instance, so a dropped connection delays a job and does not fail it. |
 | `engines-gpu.json`, `engines-arm.json` | Each machine's engine list for `python3 -m bakeoff.machine_run`. |
 | `hf_fetch.py` | Downloads model files at a pinned revision (stdlib only). |
 

@@ -44,9 +44,11 @@ three folds is drafted on the Mac, untracked.
    2026-12-16 (test) and 2026-12-18 (dev) join `config/splits.json` as their
    calls arrive.
 3. **Owed before the bake-off,** each test first on its own branch:
-   - `run-job.sh` runs its engines step attached to the Mac's SSH connection,
-     and a dropped connection strands the instance (2026-12-15, papercuts). It
-     should run detached and be polled, as `train-run.sh` does for training.
+   - Done 2026-12-15: a dropped connection no longer fails a job
+     (`infra/aws/remote-step.sh`). `train-job.sh` had the same fault as
+     `run-job.sh`; both now run their long steps detached and ask about them.
+     Tried over a real SSH link to the Pi with the link cut; not yet on an
+     instance. The next labeling update is its first real run.
    - A trial of data-loader workers in training: one CPU core limits the GPU.
    - In the bake-off's plan: one checkpoint transcribed twice per session, and
      a step count longer than 300 beside the 150 (ADR 0013, "As run

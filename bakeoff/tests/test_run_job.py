@@ -34,6 +34,8 @@ fail = os.environ.get("FAKE_FAIL", "")
 if fail and fail in cmd and os.environ.get("FAKE_FAIL_HOST", host) == host:
     sys.stderr.write("fake ssh: failing %s\n" % fail)
     sys.exit(1)
+if "step-state" in cmd:
+    print("exit 0")
 if "wc -c" in cmd:
     print(os.environ.get("FAKE_BYTES", "0"))
 if "md5sum" in cmd:
@@ -62,7 +64,7 @@ class TestRunJob(unittest.TestCase):
         fake.chmod(0o755)
         self.log = root / "log.jsonl"
         self.env = dict(os.environ, PATH="%s:%s" % (root / "bin", os.environ["PATH"]), FAKE_LOG=str(self.log),
-                        FAKE_SUM_PI=SUMS, FAKE_SUM_INSTANCE=SUMS)
+                        FAKE_SUM_PI=SUMS, FAKE_SUM_INSTANCE=SUMS, STEP_POLL="0")
 
     def tearDown(self):
         self._tmp.cleanup()

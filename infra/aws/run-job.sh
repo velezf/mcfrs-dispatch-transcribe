@@ -14,6 +14,9 @@
 #   --no-setup the instance is already set up at COMMIT
 #   --terminate end this instance once the Pi provably holds the transcripts
 #
+# Setup and the engines run detached on the instance and are asked about, so a dropped
+# connection or a sleeping Mac delays the job and does not fail it (remote-step.sh).
+#
 # Steps: setup at COMMIT, audio and earlier transcripts from the Pi, the engines with
 # --resume, transcripts back to the Pi, then a count and checksum of every run folder on
 # both sides. Stops at the first failure. Exit 0 and "JOB OK" only when both sides match;
@@ -27,7 +30,7 @@ PI_CORPUS='~/mcfrs-dispatch-transcribe/corpus'
 CLONE=https://github.com/velezf/mcfrs-dispatch-transcribe
 IP= TYPE= LABEL= COMMIT= SETUP=1 TERMINATE=
 CORPORA=() ENGINES=()
-usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --ip) IP=${2:-}; shift 2 ;;
@@ -50,35 +53,42 @@ bk() { ssh -i ~/.ssh/mcfrs-bakeoff -o UserKnownHostsFile="$HOME/.ssh/known_hosts
            -o ConnectTimeout=15 -o ServerAliveInterval=30 "ubuntu@$IP" "$@"; }
 step() { echo "=== $(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
 die() { echo "JOB FAILED: $*"; exit 1; }
+. "$(dirname "$0")/remote-step.sh"
 
 if [ "$SETUP" = 1 ]; then
   step "setup at $COMMIT"
-  bk "[ -d ~/mcfrs-dispatch-transcribe ] || git clone -q $CLONE ~/mcfrs-dispatch-transcribe; cd ~/mcfrs-dispatch-transcribe && git fetch -q && git checkout -q $COMMIT && bash infra/aws/setup-$KIND.sh > ~/setup.out 2>&1" \
+  long "[ -d ~/mcfrs-dispatch-transcribe ] || git clone -q $CLONE ~/mcfrs-dispatch-transcribe; cd ~/mcfrs-dispatch-transcribe && git fetch -q && git checkout -q $COMMIT && bash infra/aws/setup-$KIND.sh > ~/setup.out 2>&1" \
     || die "setup (see ~/setup.out and ~/asr/setup.log on the instance)"
 fi
 
 for c in "${CORPORA[@]}"; do
   step "audio and earlier transcripts: $c"
-  ssh "$PI" "cd $PI_CORPUS/$c && tar -cf - manifest.json clips \$(ls -d runs 2>/dev/null)" \
-    | bk "mkdir -p ~/job/$c && tar -C ~/job/$c -xf -" || die "copy to the instance: $c"
+  copy_there() {
+    ssh "$PI" "cd $PI_CORPUS/$c && tar -cf - manifest.json clips \$(ls -d runs 2>/dev/null)" \
+      | bk "mkdir -p ~/job/$c && tar -C ~/job/$c -xf -"
+  }
+  again copy_there || die "copy to the instance: $c"
 done
 
 for c in "${CORPORA[@]}"; do
   step "engines: $c"
-  bk "cd ~/mcfrs-dispatch-transcribe && python3 -m bakeoff.machine_run --spec infra/aws/engines-$KIND.json --asr ~/asr --corpus ~/job/$c --prefix $TYPE $E --resume > ~/machine-run.$c.log 2>&1" \
+  long "cd ~/mcfrs-dispatch-transcribe && python3 -m bakeoff.machine_run --spec infra/aws/engines-$KIND.json --asr ~/asr --corpus ~/job/$c --prefix $TYPE $E --resume > ~/machine-run.$c.log 2>&1" \
     || die "engines: $c (see ~/machine-run.$c.log on the instance)"
 done
 
 for c in "${CORPORA[@]}"; do
   step "transcripts back: $c"
-  bk "rm -rf ~/job/$c/$VERSIONS && cp -r ~/asr/versions ~/job/$c/$VERSIONS && tar -C ~/job/$c -cf - runs logs $VERSIONS engines.$TYPE.json machine-run.$TYPE.json" \
-    | ssh "$PI" "tar -C $PI_CORPUS/$c -xf -" || die "copy back: $c"
+  copy_back() {
+    bk "rm -rf ~/job/$c/$VERSIONS && cp -r ~/asr/versions ~/job/$c/$VERSIONS && tar -C ~/job/$c -cf - runs logs $VERSIONS engines.$TYPE.json machine-run.$TYPE.json" </dev/null \
+      | ssh "$PI" "tar -C $PI_CORPUS/$c -xf -"
+  }
+  again copy_back || die "copy back: $c"
 done
 
 step "verify"
 ONLY=$(printf '%s ' "${CORPORA[@]}")
 LIST="for c in $ONLY; do for r in \$c/runs/*; do echo \"\$r \$(find \$r -type f | wc -l) \$(find \$r -type f | sort | xargs cat | md5sum | cut -c1-12)\"; done; done"
-there=$(bk "cd ~/job && $LIST") || die "listing on the instance"
+there=$(ask "cd ~/job && $LIST") || die "listing on the instance"
 here=$(ssh "$PI" "cd $PI_CORPUS && $LIST") || die "listing on the Pi"
 echo "instance:"; echo "$there"; echo "Pi:"; echo "$here"
 [ -n "$there" ] && [ "$there" = "$here" ] || die "the run folders on the instance and the Pi differ"
