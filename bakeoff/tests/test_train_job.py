@@ -326,6 +326,15 @@ class TestTrainJob(unittest.TestCase):
         self.assertTrue(any("job_checks.py build" in c for c in cmds))            # still checked there
         self.assertIn("JOB OK", out)
 
+    def test_another_build_with_the_same_audio_copies_the_build_alone(self):
+        # A fold is another build over the same clips: the 670 MB of audio is not sent again.
+        code, out, calls = self.job(*ARGS, "--no-setup", FAKE_INPUTS_PI="111 22\n333 44", FAKE_INPUTS_INSTANCE="999 22\n333 44")
+        self.assertEqual(code, 0, out)
+        copies = [c["cmd"] for c in calls if "tar -cf - datasets/v3" in c["cmd"]]
+        self.assertEqual(len(copies), 1)
+        self.assertNotIn("clips", copies[0])
+        self.assertIn("audio is already on the instance", out)
+
     def test_inputs_that_differ_or_cannot_be_listed_are_copied(self):
         for pi, there in (("111 22\n333 44", "111 22\n999 44"), ("111 22\n333 44", ""), ("", "")):
             if self.log.exists():

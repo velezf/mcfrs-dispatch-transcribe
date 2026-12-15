@@ -176,8 +176,14 @@ want=$(pi "cd $PI_LABEL && $INPUTS" </dev/null 2>/dev/null)
 if [ -n "$want" ] && [ "$have" = "$want" ]; then
   step "build $BUILD and audio are already on the instance: not copied again"
 else
-  step "build $BUILD and audio from the Pi"
-  pi "cd $PI_LABEL && tar -cf - datasets/$BUILD clips" </dev/null \
+  WHAT="datasets/$BUILD clips"                       # the second line of each listing is the audio's
+  if [ -n "$want" ] && [ "$(echo "$have" | sed -n 2p)" = "$(echo "$want" | sed -n 2p)" ] && [ "$(echo "$want" | wc -l)" -eq 2 ]; then
+    WHAT="datasets/$BUILD"
+    step "build $BUILD from the Pi; the audio is already on the instance"
+  else
+    step "build $BUILD and audio from the Pi"
+  fi
+  pi "cd $PI_LABEL && tar -cf - $WHAT" </dev/null \
     | bk "mkdir -p $JOB_LABEL && tar -C $JOB_LABEL -xf -" || die "copy to the instance"
 fi
 bk "cd ~/mcfrs-dispatch-transcribe && $CHECKS build $B --prefix $JOB_LABEL/ --score $SCORE && [ \$(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) -ge $FREE_GB ]" </dev/null \
