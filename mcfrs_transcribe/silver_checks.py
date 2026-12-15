@@ -10,9 +10,10 @@ no request to any service:
   roster. A unit from another county fails; that costs good calls, on purpose. A text with
   no unit fails too: nothing to check is not a pass, and a garbled unit is no unit at all.
 - **time:** the text ends with the four-digit time, and it is within `TIME_SLACK_MIN`
-  minutes of the clock when the transmission ended. A dispatch that was heard to its end
-  ends with the time, so this also drops clipped and partial dispatches, and everything
-  that is not a dispatch.
+  minutes of the clock when the transmission ended; or it ends with the box area, two to
+  four digits, because dispatchers sometimes leave the time out. A dispatch heard to its
+  end ends one of those ways, so this also drops clipped and partial dispatches, and
+  everything that is not a dispatch.
 
 What the checks are worth, measured against gold, is in ADR 0009, "As built".
 
@@ -57,6 +58,7 @@ _UNIT = re.compile(
     r"\s+(?P<number>\d{3})\b(?:\s+(?P<letter>" + "|".join(_PHONETIC) + r")\b)?",
     re.IGNORECASE)
 _TIME_AT_END = re.compile(r"(?<![\d])(\d{4})\W*$")
+_BOX_AREA_AT_END = re.compile(r"\bbox area \d{2,4}\W*$", re.IGNORECASE)
 
 
 def roster() -> frozenset[str]:
@@ -106,7 +108,7 @@ def failures(text: str, clip: Mapping, on_roster: Collection[str] | None = None)
     named = units(text)
     if not named or any(u not in on_roster for u in named):
         failed.add("unit")
-    if not _time_ok(text, clip):
+    if not (_time_ok(text, clip) or _BOX_AREA_AT_END.search(text)):
         failed.add("time")
     return [name for name in ORDER if name in failed]
 
