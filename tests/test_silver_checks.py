@@ -32,7 +32,21 @@ def test_the_time_check_wraps_at_midnight():
 
 def test_a_transcript_that_does_not_end_with_a_time_fails():
     assert silver_checks.failures("Medic 708, you can return", CLIP) == ["time"]
-    assert silver_checks.failures(GOOD.replace(", 1000", ""), CLIP) == ["time"]      # ends at the box area
+    assert silver_checks.failures(GOOD.replace(", box area 0812, 1000", ""), CLIP) == ["time"]
+
+
+def test_a_dispatch_read_to_the_box_area_with_the_time_left_out_passes():
+    assert silver_checks.failures(GOOD.replace(", 1000", "."), CLIP) == []
+    assert silver_checks.failures(GOOD.replace("0812, 1000", "14"), CLIP) == []
+
+
+def test_an_end_that_is_not_a_whole_box_area_is_no_end():
+    for end in ("box area", "box area 8", "box area 08121000", "box area 26 dash 1", "box area 26, 5", "box 0812", "7 Alpha 1"):
+        assert silver_checks.failures(GOOD.replace("box area 0812, 1000", end), CLIP) == ["time"], end
+
+
+def test_a_wrong_time_after_the_box_area_still_fails():
+    assert silver_checks.failures(GOOD.replace("1000", "1130"), CLIP) == ["time"]
 
 
 def test_a_marker_fails():

@@ -316,7 +316,28 @@ that passes is nearer 4 to 5 % than 2.6 %: better than unfiltered, not near
 gold. Whether such silvers help or hurt is a question for training, with and
 without them, on the dev day.
 
-**A prompt variant was tried and dropped** (same day, same calls): a rule to
+**A dispatch that ends at the box area passes too** (Frank, 2026-12-15). Of 308 clear
+gold labels, 179 would have failed these checks themselves, most of them on the time: the
+dispatcher had left it out. Measured on the Pi that day on the 70 corrected calls whose
+draft had failed the time check alone, each merged again so that the gold was not made
+from the draft being scored:
+
+| fresh drafts | calls | word errors (95 %) | exactly right |
+|---|---|---|---|
+| all | 70 | 4.6 % (3.3 to 5.9) | 31 |
+| end at the box area, fail nothing else | 28 | 3.2 % (1.7 to 4.8) | 14 |
+| end elsewhere, fail nothing else | 22 | 3.0 % (1.1 to 5.2) | 15 |
+
+- 3.2 % is inside the 4 to 5 % accepted above. The calls include held-out days; nothing
+  else was chosen from them.
+- The last group stays out. Its errors are no worse, but several are dispatches cut off
+  part-way, where nothing shows that the end was heard.
+- A draft ending like "box area 26 dash 1" stays out too. In several of these calls Frank
+  heard one number and no dash, so the dash is often the machine's own.
+- **The prompt is not the limit.** Off the test days, 159 of the 239 gold words the drafts
+  lost were in no engine's transcript (195 calls).
+
+**A prompt variant was tried and dropped** (2026-12-13, the 124 calls): a rule to
 take the reading two or more engines share, with the engines unnamed and in
 shuffled order. 8.2 % word errors against 7.5 % for the current prompt; per
 call 20 better, 28 worse, 76 the same. **Two fresh merges agreeing** is a weak
