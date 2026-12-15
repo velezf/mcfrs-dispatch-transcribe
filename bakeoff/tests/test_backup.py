@@ -221,6 +221,35 @@ class Backup(unittest.TestCase):
             self.assertIn(key.rsplit("/", 1)[0], r.stdout + r.stderr)
             self.assertNotIn("backed up", r.stdout)
 
+    def clips(self):
+        """The label corpora's audio: the archive's recordings under names with no radio ID."""
+        for corpus, clip, size in (("label", "clip1", 500), ("label", "clip2", 700), ("label-short", "clip9", 90)):
+            d = self.corpus / corpus / "clips"
+            d.mkdir(parents=True, exist_ok=True)
+            (d / (clip + ".wav")).write_bytes(b"x" * size)
+
+    def test_the_clips_of_both_corpora_go_to_the_raw_bucket(self):
+        # 2026-12-15: a training instance pulls its audio from here, not through the Mac.
+        self.clips()
+        r = self.run_backup()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        raw = self.remote(RAW)
+        for key in ("clips/label/clip1.wav", "clips/label/clip2.wav", "clips/label-short/clip9.wav"):
+            self.assertIn(key, raw)
+        self.assertEqual([k for k in self.remote(LABELS) if k.endswith(".wav")], [])    # audio is in the raw bucket only
+        self.assertIn("clips 3 files, 1290 bytes", r.stdout)
+        self.assertIn("backed up", r.stdout)
+
+    def test_a_clip_missing_or_short_in_the_bucket_fails_and_names_its_corpus(self):
+        self.clips()
+        for world in ({"lose": [RAW + "/clips/label/clip2.wav"]}, {"truncate": [RAW + "/clips/label/clip2.wav"]}):
+            shutil.rmtree(self.state / "buckets", ignore_errors=True)
+            self.world(world)
+            r = self.run_backup()
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("clips/label", r.stdout + r.stderr)
+            self.assertNotIn("backed up", r.stdout)
+
     def test_it_never_deletes_or_reconfigures(self):
         self.run_backup()
         self.assertTrue([c for c in self.calls() if c[:2] == ["s3", "sync"]])

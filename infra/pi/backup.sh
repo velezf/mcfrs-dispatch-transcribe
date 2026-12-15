@@ -8,6 +8,9 @@
 # project's policy (infra/aws/backup-policy.json) allows none.
 #
 #   raw bucket     archive/<talkgroup>/<UTC day>/<stem>.wav and .json
+#                  clips/label/ and clips/label-short/ (if any): the label corpora's audio,
+#                  the same recordings under names with no radio ID, which a training
+#                  instance pulls from here (train-job.sh --audio-from-s3)
 #   labels bucket  label/labels/, label/manifest.json, label/merge-batches/ (if any),
 #                  label/config/splits.json, label/runs/ (the engines' transcripts),
 #                  label-short/manifest.json and label-short/runs/ (if any),
@@ -67,6 +70,11 @@ step() {      # step WHAT aws-arguments...
 }
 
 step "the archive" s3 sync "$archive" "s3://$RAW_BUCKET/archive"
+for c in label label-short; do            # audio stays in the raw bucket
+  if [ -d "$corpus/$c/clips" ]; then
+    step "the clips of $c" s3 sync "$corpus/$c/clips" "s3://$RAW_BUCKET/clips/$c"
+  fi
+done
 step "the label records" s3 sync "$label/labels" "s3://$LABELS_BUCKET/label/labels"
 if [ -f "$label/manifest.json" ]; then
   step "the manifest" s3 cp "$label/manifest.json" "s3://$LABELS_BUCKET/label/manifest.json"
@@ -103,6 +111,13 @@ if ! aws s3 ls "s3://$RAW_BUCKET/archive/" --recursive > "$listing/raw"; then
   echo "could not list s3://$RAW_BUCKET/archive/: nothing is known about the backup." >&2
   exit 3
 fi
+: > "$listing/clips"
+if [ -d "$label/clips" ] || [ -d "$short/clips" ]; then
+  if ! aws s3 ls "s3://$RAW_BUCKET/clips/" --recursive > "$listing/clips"; then
+    echo "could not list s3://$RAW_BUCKET/clips/: nothing is known about the backup." >&2
+    exit 3
+  fi
+fi
 if ! aws s3 ls "s3://$LABELS_BUCKET/label/" --recursive > "$listing/labels"; then
   echo "could not list s3://$LABELS_BUCKET/label/: nothing is known about the backup." >&2
   exit 3
@@ -115,9 +130,9 @@ if [ -f "$short/manifest.json" ] || [ -d "$short/runs" ]; then
 fi
 
 # The comparison: every file on the Pi must be in the listing with the same size.
-python3 - "$archive" "$label" "$config" "$listing/raw" "$listing/labels" "$short" "$started" <<'PY'
+python3 - "$archive" "$label" "$config" "$listing/raw" "$listing/labels" "$short" "$started" "$listing/clips" <<'PY'
 import os, sys
-archive, label, config, raw_listing, labels_listing, short, started = sys.argv[1:8]
+archive, label, config, raw_listing, labels_listing, short, started, clips_listing = sys.argv[1:9]
 
 def listed(path):
     """{key: bytes} from `aws s3 ls --recursive` (date, time, size, key)."""
@@ -168,10 +183,15 @@ for folder, prefix in ((os.path.join(label, "runs"), "label/runs"), (os.path.joi
 day = lambda key: "/".join(key.split("/")[1:3])            # <talkgroup>/<UTC day>
 n1, b1, bad1 = compare("archive", raw_here, listed(raw_listing), day)
 n2, b2, bad2 = compare("label files", labels_here, listed(labels_listing), lambda key: os.path.dirname(key))
-if bad1 or bad2:
-    print("NOT the same as the Pi: %d archive day folder(s) and %d label folder(s) differ." % (bad1, bad2))
+clips_here = {}
+for folder, prefix in ((os.path.join(label, "clips"), "clips/label"), (os.path.join(short, "clips"), "clips/label-short")):
+    if os.path.isdir(folder):
+        clips_here.update(tree(folder, prefix))
+n3, b3, bad3 = compare("clips", clips_here, listed(clips_listing), lambda key: os.path.dirname(key))
+if bad1 or bad2 or bad3:
+    print("NOT the same as the Pi: %d archive day folder(s), %d label folder(s) and %d clip folder(s) differ." % (bad1, bad2, bad3))
     sys.exit(1)
 os.replace(started, os.path.join(os.path.dirname(started), ".last-backup"))    # read by `bakeoff status`
-print("backed up: archive %d files, %d bytes; label files %d files, %d bytes. Both buckets match the Pi."
-      % (n1, b1, n2, b2))
+print("backed up: archive %d files, %d bytes; label files %d files, %d bytes; clips %d files, %d bytes. Both buckets match the Pi."
+      % (n1, b1, n2, b2, n3, b3))
 PY

@@ -137,6 +137,9 @@ aws sts get-session-token --profile mcfrs-transcribe --duration-seconds 3600 \
 
 - **Read the last line.** "backed up" appears only when a listing of both buckets matches
   the Pi file for file. The exit codes are in the header of `infra/pi/backup.sh`.
+- **Run it after every labeling update,** once the new clips are selected: it is also what
+  puts the label corpora's audio where a training instance pulls it from
+  (`train-job.sh --audio-from-s3`; ADR 0011, "Amended 2026-12-15").
 - **It adds and never deletes.** Removing anything from a bucket is Frank's, in the console.
 - **Restoring** is the same hand-over with the sync turned round, one folder at a time:
   `aws s3 sync s3://mcfrs-transcribe-raw-data/archive/<talkgroup>/<UTC day> <folder>`.

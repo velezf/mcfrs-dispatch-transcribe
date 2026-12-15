@@ -157,3 +157,30 @@ label files 63035 files, 15429071 bytes. Both buckets match the Pi.`
   - **Removing them is Frank's to do,** in the console: this identity cannot
     delete, and the bucket keeps versions. One checkpoint is about 3 GB in
     float32 by estimate, a few cents a month.
+
+## Amended 2026-12-15: the label corpora's audio, for training instances to pull
+
+Frank, 2026-12-15, after the rehearsal showed that each session's first step spent 6 to
+8 minutes copying 670 MB of audio from the Pi through the Mac to the instance.
+
+- **The backup also copies `label/clips/` and `label-short/clips/`** to the raw bucket
+  under `clips/label/` and `clips/label-short/`, and the comparison covers them. They
+  are the archive's recordings, bytes unchanged, selected by length and named without
+  a radio ID. It is a second copy of audio already in that bucket (about 1 GB on this
+  day), kept because an instance needs the clip names the dataset builds use.
+- **Audio stays in the raw bucket.** The labels bucket still holds no audio.
+- **`infra/aws/train-job.sh --audio-from-s3` pulls `clips/label/` on the instance,**
+  with the one-hour credential `--keep-in-s3` already uses, sent the same way. The
+  audio then does not pass through the Mac or the Pi's uplink.
+- **The Pi stays the authority.** The job compares the instance's audio with the Pi's
+  by name and size after the pull. If the bucket could not be read, or holds other
+  audio than the Pi (no backup since the last `select`), the audio is copied from the
+  Pi as before and the job says so.
+- **So the backup is the sync:** run it after every labeling update, once the new
+  clips are selected. The Pi has no credentials of its own, so nothing can sync by
+  itself; the hand-over in `infra/aws/README.md`, "Backup", is the one way.
+- **No policy changed.** The project's user could already add and read objects in
+  both buckets.
+- **Known limit:** the backup never deletes, so a clip removed on the Pi stays in the
+  bucket and the pulled audio would no longer match; the job then falls back to the
+  Pi copy every time. No clip has been removed so far.
