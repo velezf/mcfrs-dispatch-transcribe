@@ -130,6 +130,38 @@ class NoSplits(PageCase):
         self.assertEqual({c["split"] for c in self.clips()}, {"train"})
 
 
+
+class ListingWithAFirstFile(PageCase):
+    """A list of calls to serve before all others, in its order (Frank, 2026-12-15: "organize
+    the calls so I get the goldens and silvers we need out of the way sooner")."""
+    def make_server(self):
+        self.splits.write_text(json.dumps({"test": ["2026-12-03"], "dev": []}))
+        self.first = self.splits.parent / "first.txt"
+        return label_page.make_server(self.corpus, port=0, by="frank", splits=self.splits, first=self.first)
+
+    def test_without_the_file_the_order_is_the_usual_one(self):
+        self.assertEqual([c["id"] for c in self.clips()], [self.d3, self.d2a, self.n2, self.d2b])
+
+    def test_listed_calls_come_first_in_the_files_order_then_the_usual_order(self):
+        self.first.write_text("# hardest first\n%s\n\n%s\n" % (self.d2b, self.n2))
+        self.assertEqual([c["id"] for c in self.clips()], [self.d2b, self.n2, self.d3, self.d2a])
+
+    def test_the_file_is_read_on_every_listing(self):
+        self.first.write_text(self.n2 + "\n")
+        self.assertEqual(self.clips()[0]["id"], self.n2)
+        self.first.write_text(self.d2a + "\n")
+        self.assertEqual(self.clips()[0]["id"], self.d2a)
+
+    def test_unknown_and_repeated_ids_are_passed_over(self):
+        self.first.write_text("20260101T000000000Z_4005\n%s\n%s\n" % (self.n2, self.n2))
+        ids = [c["id"] for c in self.clips()]
+        self.assertEqual(ids, [self.n2, self.d3, self.d2a, self.d2b])
+
+    def test_a_call_already_gold_keeps_its_usual_place(self):
+        self.first.write_text("%s\n%s\n" % (self.d2b, self.n2))
+        self.save(self.d2b, "Engine 7 respond.")
+        self.assertEqual([c["id"] for c in self.clips()], [self.n2, self.d3, self.d2a, self.d2b])
+
 class Saving(PageCase):
     def test_a_save_is_a_gold_revision_with_the_guides_fields_and_the_labeler(self):
         self.guess(self.d2a, "Engine 741.")

@@ -9,6 +9,12 @@ dataset build's, bakeoff/dataset.py), the test and dev shift days are served fir
 are the labels the 99 % bar is measured on (ADR 0009 decision 2). The file is read on every
 listing, so a day added to it needs no restart.
 
+`--first FILE` names a list of clip IDs, one per line, to serve before all of that, in the
+file's order: the calls whose correction is worth most now, by whatever count made the
+list. Lines that are empty, start with # or name no clip are passed over, a call already
+gold keeps its usual place, and a missing file means no list. It too is read on every
+listing.
+
 The clips are real calls, so it listens on loopback only and refuses a request that names
 another host or comes from another origin, like the reference page it grew from
 (bakeoff/refs_page.py, whose guards it reuses). From another machine, use an SSH tunnel:
@@ -43,10 +49,19 @@ def _turns(clips):
     return out
 
 
-def queue(clips, first=()):
+def queue(clips, first=(), ahead=()):
     """The clips in labeling order: one from each (shift day, band) in turn, oldest first.
-    Clips on the shift days in `first` (the held-out days) come before all others."""
+    Clips on the shift days in `first` (the held-out days) come before all others, and the
+    clips whose IDs are in `ahead` before those, in that order."""
     clips, first = list(clips), set(first)
+    by_id = {c["id"]: c for c in clips}
+    front = [by_id[i] for i in dict.fromkeys(ahead) if i in by_id]
+    taken = {c["id"] for c in front}
+    clips = [c for c in clips if c["id"] not in taken]
+    return front + _queue(clips, first)
+
+
+def _queue(clips, first):
     held = [c for c in clips if dataset.shift_day(c["start"]) in first]
     rest = [c for c in clips if dataset.shift_day(c["start"]) not in first]
     return _turns(held) + _turns(rest)
@@ -55,10 +70,11 @@ def queue(clips, first=()):
 class Store:
     """The manifest's clips and their label records."""
 
-    def __init__(self, corpus_dir, by, splits=None):
+    def __init__(self, corpus_dir, by, splits=None, first=None):
         self.dir = pathlib.Path(corpus_dir)
         self.by = by
         self.splits_path = splits
+        self.first_path = None if first is None else pathlib.Path(first)
         self.split_of = {}                       # shift day -> "test" or "dev"
         self._lock = threading.Lock()
         self.by_id = {}
@@ -90,9 +106,22 @@ class Store:
                 "draft": None if gold or not silver else silver["text"],
                 "engines": engines}
 
+    def ahead(self):
+        """The IDs in the --first file that are not gold yet, in its order."""
+        if self.first_path is None or not self.first_path.is_file():
+            return []
+        ids = [line.strip() for line in self.first_path.read_text().splitlines()]
+        out = []
+        for i in ids:
+            if i and not i.startswith("#") and i in self.by_id:
+                current = labels.current(self.dir, i)
+                if current is None or current["tier"] != "gold":
+                    out.append(i)
+        return out
+
     def listing(self):
         self.reload()
-        return [self.entry(c) for c in queue(self.by_id.values(), first=self.split_of)]
+        return [self.entry(c) for c in queue(self.by_id.values(), first=self.split_of, ahead=self.ahead())]
 
     def wav(self, clip_id):
         return self.dir / self.by_id[clip_id]["wav"]
@@ -167,12 +196,13 @@ class Handler(refs_page.Handler):
         sys.stderr.write("label page: %s\n" % (format % args))
 
 
-def make_server(corpus_dir, port=DEFAULT_PORT, by="frank", splits=None):
+def make_server(corpus_dir, port=DEFAULT_PORT, by="frank", splits=None, first=None):
     """The page's server on 127.0.0.1:port (port 0 picks a free one); raises SelectionError
     if the corpus has no manifest, DatasetError if the splits file cannot be used and
     OSError if the port is taken. `by` names the labeler in every gold record; `splits` is
-    the path of a splits file whose days are served first."""
-    handler = type("BoundHandler", (Handler,), {"refs": Store(corpus_dir, by, splits)})
+    the path of a splits file whose days are served first; `first` the path of a list of
+    clip IDs served before those."""
+    handler = type("BoundHandler", (Handler,), {"refs": Store(corpus_dir, by, splits, first)})
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
     server.daemon_threads = True
     return server

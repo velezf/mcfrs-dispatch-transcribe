@@ -55,6 +55,8 @@ def parse_args(argv):
     lb.add_argument("--by", default="frank", help="the labeler named in every gold record (default: %(default)s)")
     lb.add_argument("--splits", help="a splits file (as for `dataset`); its test and dev shift days "
                                      "are served first")
+    lb.add_argument("--first", help="a file of clip IDs, one per line, served before everything else in "
+                                    "its order; a missing file means none")
     lb.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
 
     v = sub.add_parser("archive", help="copy talkgroups out of the recorder's spool before its "
@@ -150,7 +152,7 @@ def cmd_refs(a):
 def cmd_label(a):
     corpus.check_private(a.corpus)
     try:
-        server = label_page.make_server(a.corpus, a.port, a.by, a.splits)
+        server = label_page.make_server(a.corpus, a.port, a.by, a.splits, a.first)
     except OSError as e:
         return _err("cannot listen on 127.0.0.1:%d: %s" % (a.port, e))
     port = server.server_address[1]

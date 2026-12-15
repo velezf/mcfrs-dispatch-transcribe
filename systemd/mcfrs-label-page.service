@@ -8,7 +8,8 @@ WorkingDirectory=%h/mcfrs-dispatch-transcribe
 # Real calls: folders 0750, files 0640 (the CLI sets the same umask itself).
 UMask=0027
 # stdlib only: no venv needed. The held-out shift days in config/splits.json come first.
-ExecStart=/usr/bin/python3 -u -m bakeoff label --corpus corpus/label --splits config/splits.json
+# corpus/label/first.txt, when it exists, lists the calls to serve before those.
+ExecStart=/usr/bin/python3 -u -m bakeoff label --corpus corpus/label --splits config/splits.json --first corpus/label/first.txt
 Restart=on-failure
 RestartSec=5
 
