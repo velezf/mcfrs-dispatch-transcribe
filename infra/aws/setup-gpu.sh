@@ -22,6 +22,7 @@ step() { echo "=== $(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
 export PATH="$HOME/.local/bin:/usr/local/cuda/bin:$PATH"
 
 step "system packages"
+bash "$HERE/apt-wait.sh" || exit 1               # the boot-time automatic update may hold the lock
 sudo apt-get update -q
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q build-essential cmake git curl ffmpeg libsndfile1
 

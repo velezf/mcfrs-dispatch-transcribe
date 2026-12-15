@@ -20,6 +20,7 @@ exec > >(tee -a "$ASR/setup.log") 2>&1
 step() { echo "=== $(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
 
 step "system packages"
+bash "$HERE/apt-wait.sh" || exit 1               # the boot-time automatic update may hold the lock
 sudo apt-get update -q
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q build-essential cmake git curl libopenblas-dev python3
 

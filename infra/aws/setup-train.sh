@@ -20,6 +20,7 @@ step() { echo "=== $(date -u +%Y-%m-%dT%H:%M:%SZ) train: $*"; }
 export PATH="$HOME/.local/bin:/usr/local/cuda/bin:$PATH"
 
 step "sox"
+command -v sox >/dev/null || bash "$HERE/apt-wait.sh" || exit 1
 command -v sox >/dev/null || { sudo apt-get update -q; sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q sox; }
 
 step "Qwen3-ASR ${QWEN3_ASR_COMMIT:0:10} (the fine-tuning script, as shipped)"
