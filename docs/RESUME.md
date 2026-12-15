@@ -31,11 +31,14 @@ card at batch 8.
 1. **A backup** after the next corrections (`infra/aws/README.md`, "Backup");
    the last was 2026-12-14 20:29.
 2. **Correct the new days:** 2026-12-13 and 2026-12-14 have drafts and no gold.
-3. **The fixes the rehearsal owes,** each test first on its own branch (ADR
-   0013, "As run 2026-12-14", the items marked *Owed*): the setup scripts wait
-   for the package lock; `--gates-only` asks only for what the gates use; the
-   audio is copied once per instance; the run driver and the usage sampling
-   become a tracked script that tells someone when it stops.
+3. **The fixes the rehearsal owed are built** (2026-12-15, branch
+   `feat/rehearsal-fixes` until merged): `apt-wait.sh` before every setup
+   script's first package step; `--gates-only` asks only for the freeze and the
+   weights; `train-job.sh` skips the copy when the instance already holds the
+   same build and audio; `infra/aws/train-run.sh` runs a plan of steps and
+   tells someone when it stops. None has run on an instance yet: the bake-off
+   session's first hour is their first real run. Still owed: pulling the audio
+   from our own bucket in the region, once the corpus is a few times larger.
 4. **The first bake-off of training recipes** (ADR 0013, "Decided 2026-12-14,
    after the rehearsal"): the reference recipe (Qwen's, nothing frozen, float32
    weights) against each departure, three seeds, every fold, everything kept,

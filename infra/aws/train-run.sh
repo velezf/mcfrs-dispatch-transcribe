@@ -1,0 +1,161 @@
+#!/usr/bin/env bash
+# A plan of train-job.sh steps on one launched instance, as one process that needs no
+# session and tells someone when it stops (ADR 0013, "As run 2026-12-14"). Start it from
+# the Mac right after launch, detached, with the Mac kept awake:
+#
+#   PYTHON=/usr/bin/python3 nohup caffeinate -i infra/aws/train-run.sh --id INSTANCE_ID --ip IP \
+#       --cap-epoch SECONDS --run mcfrs-asr-N --commit COMMIT --build NAME --plan FILE --out DIR \
+#       [--no-keep] > DIR.out 2>&1 &
+#
+#   --cap-epoch when the instance's own shutdown timer fires, in seconds since 1970
+#               (its launch time plus its cap)
+#   --plan      a file with one step per line: an arm name, then that step's train-job.sh
+#               options. Empty lines and lines starting with # are skipped. For example:
+#                   gates-fp32 --gates-only --freeze none --weights fp32
+#                   ref-s1 --freeze none --weights fp32 --steps 300 --seed 1 --lr 2e-5
+#               --ip, --run, --commit, --build and --arm are added here; the first step sets
+#               the instance up and the others get --no-setup
+#   --out       a folder on the Mac for state.log (one line per event), each step's log,
+#               the GPU and CPU samples, and DONE (the last line, whatever happened)
+#   --no-keep   do not keep checkpoints in S3. Without it every trained arm is run with
+#               --keep-in-s3 (Frank, 2026-12-14: everything is kept), and the run stops
+#               before its first step if the instance has no `aws` command
+#
+# What it does:
+#   - waits for SSH; starts sampling GPU use every 5 s and CPU every 15 s on the instance,
+#     and copies the samples here every minute, so they outlive the instance;
+#   - runs the steps in order, each one train-job.sh call, so a finished step is on the Pi
+#     and verified before the next starts;
+#   - before each step compares the time left before the cap with what the last step took
+#     (20 minutes for the first), and skips the rest sooner than let the cap cut a step;
+#   - stops at the first step that fails and leaves the instance up for its logs; a
+#     checkpoint that could not be kept (train-job.sh exit 4) is such a failure;
+#   - after the last step ends the instance;
+#   - always, last: writes DONE and tells someone. TRAIN_RUN_NOTIFY, if set, is a command
+#     run with the one-line result as its argument; otherwise a macOS notification is
+#     shown when `osascript` exists. A notifier that fails changes nothing else.
+#
+# Exit 0 when every step ran or was skipped for time and the instance is ended; 1 when a
+# step failed (the instance is left up until its cap); 2 for a bad command line or plan;
+# 3 when the steps are done but the instance could not be ended ("STILL ALIVE": run
+# infra/status.sh; `bakeoff.aws terminate` also says so while another instance is up).
+# It still needs the Mac awake and online: the data passes through it.
+set -uo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/../.." && pwd)
+JOB=${TRAIN_JOB:-$HERE/train-job.sh}
+SSH_TRIES=${TRAIN_RUN_SSH_TRIES:-40}
+SSH_PAUSE=${TRAIN_RUN_SSH_PAUSE:-10}
+PULL_PAUSE=${TRAIN_RUN_PULL_PAUSE:-60}
+FIRST_MIN=${TRAIN_RUN_FIRST_MIN:-20}              # what the first step is assumed to need
+ID= IP= CAP= RUN= COMMIT= BUILD= PLAN= OUT= KEEP=--keep-in-s3
+usage() { sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+while [ $# -gt 0 ]; do
+  case "$1" in --no-keep) KEEP=; shift; continue ;; esac
+  [ $# -ge 2 ] || usage
+  case "$1" in
+    --id) ID=$2 ;; --ip) IP=$2 ;; --cap-epoch) CAP=$2 ;; --run) RUN=$2 ;; --commit) COMMIT=$2 ;;
+    --build) BUILD=$2 ;; --plan) PLAN=$2 ;; --out) OUT=$2 ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+[[ "$ID" =~ ^i-[0-9a-f]+$ ]] && [[ "$IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && [[ "$CAP" =~ ^[0-9]+$ ]] || usage
+[[ "$RUN" =~ ^mcfrs-asr-[0-9]+$ ]] && [[ "$COMMIT" =~ ^[0-9a-f]{7,40}$ ]] || usage
+[[ "$BUILD" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [ -n "$OUT" ] && [ -f "$PLAN" ] || usage
+NAMES=() OPTS=()
+while IFS= read -r line || [ -n "$line" ]; do
+  line=${line#"${line%%[![:space:]]*}"}
+  case "$line" in ''|'#'*) continue ;; esac
+  name=${line%%[[:space:]]*}
+  [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "plan: '$name' is not an arm name (small letters, digits, dashes)"; exit 2; }
+  rest=${line#"$name"}
+  NAMES+=("$name"); OPTS+=("$rest")
+done < "$PLAN"
+[ "${#NAMES[@]}" -ge 1 ] || { echo "plan: no step in $PLAN"; exit 2; }
+
+mkdir -p "$OUT" || exit 2
+say() { echo "$(date '+%F %T %Z') $*" | tee -a "$OUT/state.log"; }
+left() { echo $(( (CAP - $(date +%s)) / 60 )); }
+bk() { ssh -i ~/.ssh/mcfrs-bakeoff -o UserKnownHostsFile="$HOME/.ssh/known_hosts.mcfrs-bakeoff" -o BatchMode=yes \
+           -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 "ubuntu@$IP" "$@"; }
+pull() {
+  local f
+  for f in gpu.csv vmstat.txt; do
+    bk "cat ~/usage/$f" > "$OUT/$f.new" 2>/dev/null </dev/null && [ -s "$OUT/$f.new" ] && mv "$OUT/$f.new" "$OUT/$f"
+  done
+  rm -f "$OUT"/*.new
+}
+notify() {
+  if [ -n "${TRAIN_RUN_NOTIFY:-}" ]; then "$TRAIN_RUN_NOTIFY" "$1" >/dev/null 2>&1
+  elif command -v osascript >/dev/null; then
+    osascript -e 'on run argv' -e 'display notification (item 1 of argv) with title "train-run" sound name "Glass"' -e 'end run' "$1" >/dev/null 2>&1
+  fi
+  return 0
+}
+RESULT="ENDED EARLY (the driver itself stopped)" PULLER=
+last_words() {
+  [ -n "$PULLER" ] && kill "$PULLER" 2>/dev/null
+  pull
+  say "DONE: $RUN: $RESULT"
+  echo "$RUN: $RESULT" > "$OUT/DONE"
+  notify "$RUN: $RESULT"
+}
+trap last_words EXIT
+fail() {   # fail WHAT: the instance stays up for its logs
+  bk 'tail -n 200 ~/setup.out ~/setup-train.out ~/asr/setup.log 2>&1' > "$OUT/setup-logs.txt" 2>&1 </dev/null
+  RESULT="FAILED at $1; instance $ID left up for its logs, $(left) min before its cap"
+  exit 1
+}
+
+say "start: $RUN on $ID at $IP, ${#NAMES[@]} steps, $(left) min before the cap"
+n=0
+until bk true </dev/null 2>/dev/null; do
+  n=$((n + 1))
+  [ "$n" -lt "$SSH_TRIES" ] || { RESULT="FAILED waiting for SSH on $ID; it is left up until its cap, $(left) min away"; exit 1; }
+  sleep "$SSH_PAUSE"
+done
+say "SSH answers"
+if [ -n "$KEEP" ] && ! bk 'command -v aws' </dev/null >/dev/null 2>&1; then
+  fail "the start: no aws command on the instance, so no checkpoint could be kept (--no-keep runs without)"
+fi
+bk 'mkdir -p ~/usage && nohup sh -c "nvidia-smi --query-gpu=timestamp,utilization.gpu,memory.used,power.draw --format=csv -l 5 > ~/usage/gpu.csv 2>&1 & vmstat -t 15 > ~/usage/vmstat.txt 2>&1 &" > /dev/null 2>&1' </dev/null \
+  || say "usage sampling did not start; the run goes on without it"
+( while :; do sleep "$PULL_PAUSE"; pull; done ) &
+PULLER=$!
+
+NEED=$FIRST_MIN DONE_STEPS= SKIPPED= SETUP=
+for i in "${!NAMES[@]}"; do
+  name=${NAMES[$i]}
+  if [ "$(left)" -lt "$NEED" ]; then
+    SKIPPED="${NAMES[*]:$i}"
+    say "SKIP from $name: $(left) min left, a step needs $NEED"
+    break
+  fi
+  # shellcheck disable=SC2206
+  opts=(${OPTS[$i]})
+  keep=$KEEP
+  case " ${opts[*]} " in *" --gates-only "*) keep= ;; esac
+  t0=$(date +%s)
+  # shellcheck disable=SC2086
+  "$JOB" --ip "$IP" --run "$RUN" --commit "$COMMIT" --build "$BUILD" --arm "$name" $SETUP $keep "${opts[@]}" \
+      > "$OUT/$name.log" 2>&1 </dev/null
+  rc=$?
+  SETUP=--no-setup
+  took=$(( ($(date +%s) - t0) / 60 + 1 ))
+  say "$name: exit $rc after $took min, $(left) min left: $(grep -E 'JOB OK|GATES OK|JOB FAILED|NOT KEPT|checkpoint kept' "$OUT/$name.log" | tail -2 | tr '\n' ' ')"
+  case $rc in
+    0) DONE_STEPS="$DONE_STEPS $name" ;;
+    4) fail "$name: its results are safe on the Pi but its checkpoint was not kept and is still on the instance" ;;
+    *) fail "$name" ;;
+  esac
+  NEED=$(( took * 13 / 10 + 3 ))
+done
+
+if (cd "$REPO" && "${PYTHON:-python3}" -m bakeoff.aws terminate "$ID") > "$OUT/terminate.log" 2>&1; then
+  say "instance $ID terminated"
+  RESULT="FINISHED: done:${DONE_STEPS:- none}${SKIPPED:+; skipped for time: $SKIPPED}; instance ended"
+  exit 0
+fi
+RESULT="STILL ALIVE: done:${DONE_STEPS:- none}${SKIPPED:+; skipped for time: $SKIPPED}; $ID could not be ended (terminate.log). Run infra/status.sh"
+exit 3
