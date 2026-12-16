@@ -22,6 +22,10 @@ gold revision; saving it unchanged is an answer too, and is recorded as one. A c
 not here or not gold is passed over, a missing file means none, and a damaged line is an
 error, so that no question is lost quietly. Read on every listing as well.
 
+`--hints FILE`, in the same form, holds what a check says about drafts (the streets:
+`mcfrs_transcribe/street_check.py`). A hint is shown beside the draft it is about, while that
+revision is the label in force, and does not move the call.
+
 The clips are real calls, so it listens on loopback only and refuses a request that names
 another host or comes from another origin, like the reference page it grew from
 (bakeoff/refs_page.py, whose guards it reuses). From another machine, use an SSH tunnel:
@@ -87,12 +91,13 @@ def _queue(clips, first):
 class Store:
     """The manifest's clips and their label records."""
 
-    def __init__(self, corpus_dir, by, splits=None, first=None, review=None):
+    def __init__(self, corpus_dir, by, splits=None, first=None, review=None, hints=None):
         self.dir = pathlib.Path(corpus_dir)
         self.by = by
         self.splits_path = splits
         self.first_path = None if first is None else pathlib.Path(first)
         self.review_path = None if review is None else pathlib.Path(review)
+        self.hints_path = None if hints is None else pathlib.Path(hints)
         self.split_of = {}                       # shift day -> "test" or "dev"
         self._lock = threading.Lock()
         self.by_id = {}
@@ -106,10 +111,14 @@ class Store:
 
     def questions(self):
         """{clip ID: (gold revision, note)} from the --review file, in its order."""
-        if self.review_path is None or not self.review_path.is_file():
+        return self._notes(self.review_path)
+
+    @staticmethod
+    def _notes(path):
+        if path is None or not path.is_file():
             return {}
         out = {}
-        for n, line in enumerate(self.review_path.read_text().splitlines(), 1):
+        for n, line in enumerate(path.read_text().splitlines(), 1):
             if not line.strip():
                 continue
             try:
@@ -119,11 +128,12 @@ class Store:
             except (ValueError, KeyError, TypeError):
                 good = False
             if not good:
-                raise labels.LabelError("%s line %d: not a call to check (id, rev, note)" % (self.review_path, n))
+                raise labels.LabelError("%s line %d: not a note on a call (id, rev, note)" % (path, n))
             out[clip_id] = (rev, note)
         return out
 
-    def entry(self, clip, questions=None):
+    def entry(self, clip, questions=None, hints=None):
+        hint = (self._notes(self.hints_path) if hints is None else hints).get(clip["id"])
         asked = (self.questions() if questions is None else questions).get(clip["id"])
         history = labels.history(self.dir, clip["id"])
         gold = silver = None
@@ -142,6 +152,7 @@ class Store:
                 "gold": gold is not None, "text": gold["text"] if gold else "",
                 "fields": gold["fields"] if gold else {},
                 "review": asked[1] if asked and gold and gold["rev"] <= asked[0] else None,
+                "hint": hint[1] if hint and silver and not gold and silver["rev"] == hint[0] else None,
                 "draft": None if gold or not silver else silver["text"],
                 "tactical": tactical.flag(gold or silver),
                 "engines": engines}
@@ -161,8 +172,8 @@ class Store:
 
     def listing(self):
         self.reload()
-        questions = self.questions()
-        entries = {i: self.entry(c, questions) for i, c in self.by_id.items()}
+        questions, hints = self.questions(), self._notes(self.hints_path)
+        entries = {i: self.entry(c, questions, hints) for i, c in self.by_id.items()}
         again = [i for i in questions if i in entries and entries[i]["review"] is not None]
         order = queue(self.by_id.values(), first=self.split_of, ahead=_spread(self.ahead(), again))
         return [entries[c["id"]] for c in order]
@@ -242,13 +253,14 @@ class Handler(refs_page.Handler):
         sys.stderr.write("label page: %s\n" % (format % args))
 
 
-def make_server(corpus_dir, port=DEFAULT_PORT, by="frank", splits=None, first=None, review=None):
+def make_server(corpus_dir, port=DEFAULT_PORT, by="frank", splits=None, first=None, review=None, hints=None):
     """The page's server on 127.0.0.1:port (port 0 picks a free one); raises SelectionError
     if the corpus has no manifest, DatasetError if the splits file cannot be used and
     OSError if the port is taken. `by` names the labeler in every gold record; `splits` is
     the path of a splits file whose days are served first; `first` the path of a list of
-    clip IDs served before those; `review` the path of the saved calls to check again."""
-    handler = type("BoundHandler", (Handler,), {"refs": Store(corpus_dir, by, splits, first, review)})
+    clip IDs served before those; `review` the path of the saved calls to check again;
+    `hints` the path of a check's notes on drafts."""
+    handler = type("BoundHandler", (Handler,), {"refs": Store(corpus_dir, by, splits, first, review, hints)})
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
     server.daemon_threads = True
     return server
@@ -410,17 +422,23 @@ async function save(commit) {
       headers: {"Content-Type": "application/json"}, body: JSON.stringify({text: box.value, fields: readFields()})});
     if (!r.ok) throw new Error((await r.text()).trim());
     Object.assign(c, await r.json());
-    dirty = false; box.classList.remove("draft"); $("note").hidden = c.review == null; status("Saved"); render();
+    dirty = false; box.classList.remove("draft"); showNote(c); status("Saved"); render();
     return true;
   } catch (e) { status("Not saved: " + e.message, "err"); return false; }
+}
+
+function showNote(c) {
+  const text = c.review != null ? "Check again: " + c.review + " Save & next keeps the text as it stands."
+    : c.hint != null ? "Listen for the street: " + c.hint : "";
+  $("note").hidden = !text;
+  $("note").textContent = text;
 }
 
 function show(c) {
   const draft = !c.gold && c.draft != null;
   box.value = c.gold ? c.text : (c.draft || "");
   box.classList.toggle("draft", draft);
-  $("note").hidden = c.review == null;
-  $("note").textContent = c.review == null ? "" : "Check again: " + c.review + " Save & next keeps the text as it stands.";
+  showNote(c);
   showFields({...(c.gold ? c.fields : draft && c.draft === "" ? {no_speech: true} : {}), tactical: c.tactical});
   if (draft) status("The machine's best guess: correct it to what you hear", "draft");
   else if (c.review != null) status("Saved before, to check again", "draft");

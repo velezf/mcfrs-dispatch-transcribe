@@ -183,6 +183,8 @@ the check are built; failing and misspelled training drafts are merged again.
   wait for his ear: 47 with a name the list lacks, 6 with a house number it does not show on
   the street, one of them both.
 - **The streets list and the check on a street and its number** (decisions 1 to 3) are written
-  in `mcfrs-incidents`, `api/mcfrs_api/services/streets.py`, into a snapshot file. Not used
-  here yet: that needs the pin in `pyproject.toml` moved. Whether a cross street meets the
-  street, address points and the box area are not built.
+  in `mcfrs-incidents`, `api/mcfrs_api/services/streets.py`, into a snapshot file. Whether a cross
+  street meets the street, address points and the box area are not built.
+- **Drafts are checked against it** (`mcfrs_transcribe/street_check.py`, whose header has what
+  a flag was worth on gold). A flag is shown on the correction page and does nothing else: a
+  flagged draft still trains if it passes the silver checks. Whether it should is open.

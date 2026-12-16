@@ -309,6 +309,11 @@ from the archive (`select corpus/archive/7A2 --tg 4005 --min-s 8 --corpus corpus
    **To check again:** `--review FILE` brings saved calls back with a note each, mixed into
    the list, until they are saved once more (the format: `bakeoff/label_page.py`).
 
+   **Streets:** `uv run python -m mcfrs_transcribe.street_check --corpus corpus/label --streets
+   corpus/county-streets.json --out corpus/label/hints.jsonl`, run after each merge, flags drafts
+   naming a street the county's list lacks; `--hints FILE` shows each flag beside its draft. The
+   list is what `bin/import-streets` in mcfrs-incidents writes, copied there.
+
    **Tactical:** the box is ticked for a call that sends units to a tactical talkgroup, so it
    can be joined with the 7A3 and 7A4 recordings; "tactical only" lists just those. The rule,
    and the function anything else should ask, are in `bakeoff/tactical.py`.
