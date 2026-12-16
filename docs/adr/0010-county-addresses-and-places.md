@@ -188,3 +188,11 @@ the check are built; failing and misspelled training drafts are merged again.
 - **Drafts are checked against it** (`mcfrs_transcribe/street_check.py`, whose header has what
   a flag was worth on gold). A flag is shown on the correction page and does nothing else: a
   flagged draft still trains if it passes the silver checks. Whether it should is open.
+- **A one-time correction of the drafts** (Frank, 2026-12-16), by a script outside the
+  repository. For each of the 900 flagged drafts Claude chose among up to eight listed names, by
+  sound, with the map's facts beside them (has that number, meets the address's street nearby), or
+  kept the draft's; code changed that name and nothing else. A choice was used only when the map
+  supported it or the spelling was nearly the same: 660 streets in 623 drafts, 197 of them drafts
+  that train. 330 drafts are still flagged. Tried first on 41 streets of corrected calls off the
+  test days, without that last rule: 22 put right, 9 left right, 2 still wrong, and 8 moved away
+  from gold spellings that themselves wait to be checked again.

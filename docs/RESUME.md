@@ -8,19 +8,22 @@ this checkout, AWS and the Pi now: labels by shift day, gold saved in the last
 Frank corrects calls while a session runs; a count from an hour ago is not a
 fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
 
-**As measured 2026-12-15, 09:10 Eastern** (re-measure, do not quote):
-- **Gold:** train 52, dev 85 (2026-12-04: 49, 2026-12-09: 36), test 95
-  (2026-12-06: 36, 2026-12-11: 59). None saved since 2026-12-14 11:26.
-- **The label corpus ends 2026-12-15 06:33 Eastern** (labeling update 5,
-  `mcfrs-asr-label-6`: 4,125 long calls and 3,795 short, three engines'
-  transcripts each, every long call with a merged guess).
-- **Backed up 09:08,** with the clips for the first time: both buckets match
-  the Pi.
+**As measured 2026-12-16, about 12:00 Eastern** (re-measure, do not quote):
+- **Gold:** train 97, dev 106 (2026-12-04: 60, 2026-12-09: 46), test 184
+  (2026-12-06: 82, 2026-12-11: 102). Usable that morning: dev 90 of the 100 wanted,
+  test 159 of 200.
+- **Silver that may train,** on training days: 1,163 calls, 4.2 hours.
+- **The label corpus ends 2026-12-16 08:24 Eastern** (labeling update 6,
+  `mcfrs-asr-label-7`: 4,525 long calls and 4,062 short, three engines'
+  transcripts each; one long call has no guess, the model refused it).
+- **Backed up 11:58:** both buckets match the Pi.
 - **AWS:** nothing alive; one kept image, which serves `g6.xlarge` and
   `g6e.xlarge`. Checkpoints in the labels bucket: four under
   `checkpoints/mcfrs-asr-1/`, two under `checkpoints/mcfrs-asr-2/`.
 - **The correction page serves a list first** (`--first corpus/label/first.txt`,
   2026-12-15): the uncorrected calls worth most now, by a count made on the Pi.
+  Since 2026-12-16 it also brings back 52 saved calls to check again (`--review`) and shows a
+  note on drafts naming a street the county lacks (`--hints`); `bakeoff/README.md`, "Labeling".
 
 **The rehearsal ran on 2026-12-14** (run `mcfrs-asr-1`). The full account,
 with every number, failure and lesson, is `docs/rehearsal-2026-12-14.md`; the
@@ -40,28 +43,32 @@ the week's collecting, about 2026-12-19 (Frank); its plan is now made by
 1. **Each day until then:** a labeling update (archive, select, engines,
    merge), then the backup, which is also what puts the new clips in the
    bucket (`infra/aws/README.md`, "Backup").
-2. **Frank corrects from the top of the page's list.** 2026-12-15 (dev),
-   2026-12-16 (test) and 2026-12-18 (dev) join `config/splits.json` as their
-   calls arrive.
+2. **Frank corrects from the top of the page's list.** 2026-12-15 (dev) and
+   2026-12-16 (test) joined `config/splits.json` on 2026-12-16; 2026-12-18 (dev)
+   joins when its calls arrive.
 3. **Owed before the bake-off,** each test first on its own branch:
    - Done 2026-12-15: a dropped connection no longer fails a job
      (`infra/aws/remote-step.sh`). `train-job.sh` had the same fault as
      `run-job.sh`; both now run their long steps detached and ask about them.
-     Tried over a real SSH link to the Pi with the link cut; not yet on an
-     instance. The next labeling update is its first real run.
+     Tried over a real SSH link to the Pi with the link cut. First run
+     on an instance 2026-12-16 (`mcfrs-asr-label-7`): every step finished; whether
+     the link dropped during it was not checked.
    - Dropped 2026-12-16: the trial of data-loader workers; the script already runs four.
      Instead only an arm's last step is saved (`docs/rehearsal-2026-12-15.md`, "GPU use").
    - Done 2026-12-15, in `infra/aws/recipe_plan.py`: the starting model
      transcribed twice per fold, 600 steps beside 150 and 300, and whether more
      calls help: a half and a quarter of them (ADR 0013, "Added 2026-12-15").
-   - Making the builds on the Pi with its `builds` output, all in one go.
+   - Making the builds on the Pi with its `builds` output, all in one go, **on the
+     morning of 2026-12-19** (Frank, 2026-12-16): shift day 2026-12-18 ends at 07:00
+     that day. In order: labeling update, merge, checks, the last corrections, the
+     builds, the bake-off.
 4. **The bake-off of training recipes, run `mcfrs-asr-3`,** about 2026-12-19
    (ADR 0013, "Decided 2026-12-14, after the rehearsal"): the reference recipe
    against each departure, three seeds, three folds (2026-12-03, 2026-12-04,
    2026-12-09, more if new dev days have gold), everything kept, on
    `g6e.xlarge` in the morning, driven by `infra/aws/train-run.sh`. Fresh fold
    builds first. Each launch needs Frank's approval.
-5. **More gold on training days,** where there are 52.
+5. **More gold on training days,** where there are 97.
 
 **Built 2026-12-14 and 2026-12-15, all run for real on 2026-12-15:**
 `apt-wait.sh`; `--gates-only` asking only for the freeze and the weights; the
@@ -74,12 +81,21 @@ ticks "tactical" for calls that send units to a tactical talkgroup and can list 
 55 of 4,125 calls that day, found by rule, nearly all unchecked by ear. Next for it: joining
 each with its 7A3 or 7A4 recordings. A dispatch read in pieces under 8 s is not in this corpus.
 
-**Waiting for Frank, 2026-12-15:**
-1. **ADR 0010 and its pilot** ("Measured 2026-12-15"): accept it, and start with the review
-   of street spellings in gold, then the build. Best done before the bake-off: it improves
-   the drafts that train.
+**2026-12-16: streets** (ADR 0010, ACCEPTED; its "As built" has the numbers). The county's
+spelling went into 41 gold calls; drafts are checked against the county's list
+(`mcfrs_transcribe/street_check.py`, to be run after each merge); a one-time correction changed
+street names in 623 drafts. Next of that ADR: clues from the map in the merge request, address
+points, the box area.
 
-**Small things owed:** the correction page lists every call, done or not, in
+**2026-12-16: labeling update 6** (`mcfrs-asr-label-7`, `g6.xlarge` from the kept image): 400 new
+long calls and 267 short. 57 minutes from launch to the transcripts on the Pi: setup 10, copying 2,
+engines 37 and 6. GPU 11 % busy on average. The merge wrote 399 of 400 as one batch in 8 minutes.
+
+**Waiting for Frank, 2026-12-16:** whether a draft naming an unlisted street may train. It does
+now: 81 of the 1,163 on training days.
+
+**Small things owed:** the street check flags "Mount" where the county writes "Mt"
+(`mcfrs-incidents`, `services/streets.py`); the correction page lists every call, done or not, in
 one list; a "hide done" filter and a day picker were offered to Frank and not
 yet asked for. The three probes, the context-word baseline and the audio
 variants (ADR 0013) are not written and block nothing yet.
