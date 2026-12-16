@@ -306,6 +306,9 @@ from the archive (`select corpus/archive/7A2 --tg 4005 --min-s 8 --corpus corpus
    come first, and the page's heading counts the gold labels on each: those are the
    labels the bar is measured on. `config/splits.json` is also the file for `dataset`.
 
+   **To check again:** `--review FILE` brings saved calls back with a note each, mixed into
+   the list, until they are saved once more (the format: `bakeoff/label_page.py`).
+
    **Tactical:** the box is ticked for a call that sends units to a tactical talkgroup, so it
    can be joined with the 7A3 and 7A4 recordings; "tactical only" lists just those. The rule,
    and the function anything else should ask, are in `bakeoff/tactical.py`.

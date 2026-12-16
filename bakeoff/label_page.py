@@ -15,6 +15,13 @@ list. Lines that are empty, start with # or name no clip are passed over, a call
 gold keeps its usual place, and a missing file means no list. It too is read on every
 listing.
 
+`--review FILE` names saved calls somebody should hear once more, one JSON object per line:
+`{"id": clip ID, "rev": the gold revision in question, "note": what to check}`. Each comes
+back with its note, spread evenly through the `--first` calls, until the call has a later
+gold revision; saving it unchanged is an answer too, and is recorded as one. A call that is
+not here or not gold is passed over, a missing file means none, and a damaged line is an
+error, so that no question is lost quietly. Read on every listing as well.
+
 The clips are real calls, so it listens on loopback only and refuses a request that names
 another host or comes from another origin, like the reference page it grew from
 (bakeoff/refs_page.py, whose guards it reuses). From another machine, use an SSH tunnel:
@@ -65,6 +72,12 @@ def queue(clips, first=(), ahead=()):
     return front + _queue(clips, first)
 
 
+def _spread(*lists):
+    """One list, each of the given ones spread evenly over its whole length, in its order."""
+    placed = [((n + 0.5) / len(one), k, n, item) for k, one in enumerate(lists) for n, item in enumerate(one)]
+    return [item for _, _, _, item in sorted(placed)]
+
+
 def _queue(clips, first):
     held = [c for c in clips if dataset.shift_day(c["start"]) in first]
     rest = [c for c in clips if dataset.shift_day(c["start"]) not in first]
@@ -74,11 +87,12 @@ def _queue(clips, first):
 class Store:
     """The manifest's clips and their label records."""
 
-    def __init__(self, corpus_dir, by, splits=None, first=None):
+    def __init__(self, corpus_dir, by, splits=None, first=None, review=None):
         self.dir = pathlib.Path(corpus_dir)
         self.by = by
         self.splits_path = splits
         self.first_path = None if first is None else pathlib.Path(first)
+        self.review_path = None if review is None else pathlib.Path(review)
         self.split_of = {}                       # shift day -> "test" or "dev"
         self._lock = threading.Lock()
         self.by_id = {}
@@ -90,7 +104,27 @@ class Store:
             splits = dataset.load_splits(self.splits_path)
             self.split_of = {day: name for name, days in splits.items() for day in days}
 
-    def entry(self, clip):
+    def questions(self):
+        """{clip ID: (gold revision, note)} from the --review file, in its order."""
+        if self.review_path is None or not self.review_path.is_file():
+            return {}
+        out = {}
+        for n, line in enumerate(self.review_path.read_text().splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                q = json.loads(line)
+                clip_id, rev, note = q["id"], q["rev"], q["note"]
+                good = isinstance(clip_id, str) and isinstance(rev, int) and isinstance(note, str)
+            except (ValueError, KeyError, TypeError):
+                good = False
+            if not good:
+                raise labels.LabelError("%s line %d: not a call to check (id, rev, note)" % (self.review_path, n))
+            out[clip_id] = (rev, note)
+        return out
+
+    def entry(self, clip, questions=None):
+        asked = (self.questions() if questions is None else questions).get(clip["id"])
         history = labels.history(self.dir, clip["id"])
         gold = silver = None
         engines = {}
@@ -107,6 +141,7 @@ class Store:
                 "split": self.split_of.get(dataset.shift_day(clip["start"]), "train"),
                 "gold": gold is not None, "text": gold["text"] if gold else "",
                 "fields": gold["fields"] if gold else {},
+                "review": asked[1] if asked and gold and gold["rev"] <= asked[0] else None,
                 "draft": None if gold or not silver else silver["text"],
                 "tactical": tactical.flag(gold or silver),
                 "engines": engines}
@@ -126,18 +161,24 @@ class Store:
 
     def listing(self):
         self.reload()
-        return [self.entry(c) for c in queue(self.by_id.values(), first=self.split_of, ahead=self.ahead())]
+        questions = self.questions()
+        entries = {i: self.entry(c, questions) for i, c in self.by_id.items()}
+        again = [i for i in questions if i in entries and entries[i]["review"] is not None]
+        order = queue(self.by_id.values(), first=self.split_of, ahead=_spread(self.ahead(), again))
+        return [entries[c["id"]] for c in order]
 
     def wav(self, clip_id):
         return self.dir / self.by_id[clip_id]["wav"]
 
     def save(self, clip_id, text, fields):
-        """Append a gold revision, unless it would repeat the gold label in force."""
+        """Append a gold revision, unless it would repeat the gold label in force and nobody
+        asked for that label to be checked."""
         with self._lock:
+            asked = self.entry(self.by_id[clip_id])["review"] is not None
             current = labels.current(self.dir, clip_id)
             same = (current is not None and current["tier"] == "gold"
                     and current["text"] == text.strip() and current["fields"] == fields)
-            if not same:
+            if asked or not same:
                 labels.add_label(self.dir, clip_id, text, tier="gold", by=self.by, fields=fields)
         return self.entry(self.by_id[clip_id])
 
@@ -201,13 +242,13 @@ class Handler(refs_page.Handler):
         sys.stderr.write("label page: %s\n" % (format % args))
 
 
-def make_server(corpus_dir, port=DEFAULT_PORT, by="frank", splits=None, first=None):
+def make_server(corpus_dir, port=DEFAULT_PORT, by="frank", splits=None, first=None, review=None):
     """The page's server on 127.0.0.1:port (port 0 picks a free one); raises SelectionError
     if the corpus has no manifest, DatasetError if the splits file cannot be used and
     OSError if the port is taken. `by` names the labeler in every gold record; `splits` is
     the path of a splits file whose days are served first; `first` the path of a list of
-    clip IDs served before those."""
-    handler = type("BoundHandler", (Handler,), {"refs": Store(corpus_dir, by, splits, first)})
+    clip IDs served before those; `review` the path of the saved calls to check again."""
+    handler = type("BoundHandler", (Handler,), {"refs": Store(corpus_dir, by, splits, first, review)})
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
     server.daemon_threads = True
     return server
@@ -235,6 +276,8 @@ PAGE = r"""<!doctype html>
   nav .mark { width: 1rem; color: var(--dim); }
   nav .gold .mark { color: var(--ok); }
   nav .has .mark { color: var(--draft); }
+  nav .again .mark { color: var(--draft); font-weight: 700; }
+  #note { margin: 1rem 0 0; padding: .5rem .8rem; border-left: 3px solid var(--draft); background: #c98a0018; }
   nav .tac { color: var(--accent); font-weight: 600; }
   nav h1 label { display: block; font-weight: 400; margin-top: .3rem; }
   nav .dur { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
@@ -272,6 +315,7 @@ PAGE = r"""<!doctype html>
     <button class="act" id="back" title="Back 3 seconds">−3 s</button>
     <label>Speed <select id="rate"><option>0.75</option><option selected>1</option><option>1.25</option><option>1.5</option></select></label>
   </div>
+  <div id="note" hidden></div>
   <textarea id="box" spellcheck="false" placeholder="Type what you hear…"></textarea>
   <div class="fields" id="fields">
     <span>Audio:</span>
@@ -330,18 +374,22 @@ function showFields(f) {
 
 // With "tactical only" ticked, the list and every move keep to the tactical calls.
 const listed = c => !$("only").checked || c.tactical;
+// Still to do: not saved yet, or saved and asked to be checked again.
+const todo = c => !c.gold || c.review != null;
 
 function render() {
   $("ntac").textContent = "(" + clips.filter(c => c.tactical).length + ")";
   const n = clips.filter(c => c.gold).length, d = clips.filter(c => !c.gold && c.draft != null).length;
   const held = ["test", "dev"].map(s => [s, clips.filter(c => c.split === s)]).filter(x => x[1].length)
     .map(x => x[0] + " " + x[1].filter(c => c.gold).length + " of " + x[1].length).join(" · ");
-  $("progress").textContent = n + " of " + clips.length + " done · " + (held ? held + " · " : "") + d + " with a guess waiting";
+  const again = clips.filter(c => c.review != null).length;
+  $("progress").textContent = n + " of " + clips.length + " done · " + (held ? held + " · " : "") + d + " with a guess waiting"
+    + (again ? " · " + again + " to check again" : "");
   const list = $("list");
   list.replaceChildren(...clips.map((c, i) => {
     const b = document.createElement("button");
-    b.className = (c.gold ? "gold " : c.draft != null ? "has " : "") + (i === cur ? "cur" : "");
-    const mark = c.gold ? "✓" : c.draft != null ? "◦" : "·";
+    b.className = (c.review != null ? "again " : c.gold ? "gold " : c.draft != null ? "has " : "") + (i === cur ? "cur" : "");
+    const mark = c.review != null ? "?" : c.gold ? "✓" : c.draft != null ? "◦" : "·";
     for (const [cls, txt] of [["mark", mark], ["when", when(c)], ["tac", c.tactical ? "T" : ""], ["dur", secs(c)]]) {
       const s = document.createElement("span"); s.className = cls; s.textContent = txt; b.append(s);
     }
@@ -356,13 +404,13 @@ function render() {
 async function save(commit) {
   if (cur < 0) return true;
   const c = clips[cur];
-  if (!dirty && !(commit && !c.gold)) return true;
+  if (!dirty && !(commit && todo(c))) return true;
   try {
     const r = await fetch("labels/" + encodeURIComponent(c.id), {method: "PUT",
       headers: {"Content-Type": "application/json"}, body: JSON.stringify({text: box.value, fields: readFields()})});
     if (!r.ok) throw new Error((await r.text()).trim());
     Object.assign(c, await r.json());
-    dirty = false; box.classList.remove("draft"); status("Saved"); render();
+    dirty = false; box.classList.remove("draft"); $("note").hidden = c.review == null; status("Saved"); render();
     return true;
   } catch (e) { status("Not saved: " + e.message, "err"); return false; }
 }
@@ -371,8 +419,11 @@ function show(c) {
   const draft = !c.gold && c.draft != null;
   box.value = c.gold ? c.text : (c.draft || "");
   box.classList.toggle("draft", draft);
+  $("note").hidden = c.review == null;
+  $("note").textContent = c.review == null ? "" : "Check again: " + c.review + " Save & next keeps the text as it stands.";
   showFields({...(c.gold ? c.fields : draft && c.draft === "" ? {no_speech: true} : {}), tactical: c.tactical});
   if (draft) status("The machine's best guess: correct it to what you hear", "draft");
+  else if (c.review != null) status("Saved before, to check again", "draft");
   else status(c.gold ? "Saved" : "No guess yet for this call");
   $("engines").replaceChildren(...Object.entries(c.engines || {}).map(([name, text]) => {
     const d = document.createElement("div"), b = document.createElement("b");
@@ -401,8 +452,8 @@ async function go(i, commit) {
 
 // The next call to work on: after this one, not done, one with a guess before one without.
 function following() {
-  const rest = clips.map((c, i) => i).filter(i => i > cur && !clips[i].gold && listed(clips[i]));
-  const withGuess = rest.find(i => clips[i].draft != null);
+  const rest = clips.map((c, i) => i).filter(i => i > cur && todo(clips[i]) && listed(clips[i]));
+  const withGuess = rest.find(i => clips[i].draft != null || clips[i].review != null);
   return withGuess ?? rest[0] ?? -1;
 }
 function replay() { audio.currentTime = 0; audio.play(); }
@@ -433,8 +484,8 @@ $("prev").onclick = () => go(clips.findLastIndex((c, i) => i < cur && listed(c))
 $("only").onchange = () => {              // a tactical call is open already, or go to the first one
   render();
   if (cur >= 0 && listed(clips[cur])) return;
-  const todo = clips.findIndex(c => listed(c) && !c.gold), any = clips.findIndex(listed);
-  go(todo >= 0 ? todo : any);
+  const open = clips.findIndex(c => listed(c) && todo(c)), any = clips.findIndex(listed);
+  go(open >= 0 ? open : any);
 };
 $("skip").onclick = () => { const i = following(); if (i >= 0) go(i); };
 $("back").onclick = () => { audio.currentTime = Math.max(0, audio.currentTime - 3); audio.play(); box.focus(); };

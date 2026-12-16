@@ -57,6 +57,8 @@ def parse_args(argv):
                                      "are served first")
     lb.add_argument("--first", help="a file of clip IDs, one per line, served before everything else in "
                                     "its order; a missing file means none")
+    lb.add_argument("--review", help="a file of saved calls to check again, each with a note "
+                                     "(bakeoff/label_page.py); a missing file means none")
     lb.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
 
     v = sub.add_parser("archive", help="copy talkgroups out of the recorder's spool before its "
@@ -155,7 +157,7 @@ def cmd_refs(a):
 def cmd_label(a):
     corpus.check_private(a.corpus)
     try:
-        server = label_page.make_server(a.corpus, a.port, a.by, a.splits, a.first)
+        server = label_page.make_server(a.corpus, a.port, a.by, a.splits, a.first, a.review)
     except OSError as e:
         return _err("cannot listen on 127.0.0.1:%d: %s" % (a.port, e))
     port = server.server_address[1]
