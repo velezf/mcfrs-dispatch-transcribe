@@ -10,7 +10,8 @@ UMask=0027
 # stdlib only: no venv needed. The held-out shift days in config/splits.json come first.
 # corpus/label/first.txt, when it exists, lists the calls to serve before those.
 # corpus/label/review.jsonl, when it exists, lists saved calls to hear again.
-ExecStart=/usr/bin/python3 -u -m bakeoff label --corpus corpus/label --splits config/splits.json --first corpus/label/first.txt --review corpus/label/review.jsonl
+# corpus/label/hints.jsonl, when it exists, holds the street check's notes on drafts.
+ExecStart=/usr/bin/python3 -u -m bakeoff label --corpus corpus/label --splits config/splits.json --first corpus/label/first.txt --review corpus/label/review.jsonl --hints corpus/label/hints.jsonl
 Restart=on-failure
 RestartSec=5
 

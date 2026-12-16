@@ -59,6 +59,8 @@ def parse_args(argv):
                                     "its order; a missing file means none")
     lb.add_argument("--review", help="a file of saved calls to check again, each with a note "
                                      "(bakeoff/label_page.py); a missing file means none")
+    lb.add_argument("--hints", help="a check's notes on drafts, shown beside them (mcfrs_transcribe/street_check.py); "
+                                    "a missing file means none")
     lb.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
 
     v = sub.add_parser("archive", help="copy talkgroups out of the recorder's spool before its "
@@ -157,7 +159,7 @@ def cmd_refs(a):
 def cmd_label(a):
     corpus.check_private(a.corpus)
     try:
-        server = label_page.make_server(a.corpus, a.port, a.by, a.splits, a.first, a.review)
+        server = label_page.make_server(a.corpus, a.port, a.by, a.splits, a.first, a.review, a.hints)
     except OSError as e:
         return _err("cannot listen on 127.0.0.1:%d: %s" % (a.port, e))
     port = server.server_address[1]

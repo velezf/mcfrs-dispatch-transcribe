@@ -20,7 +20,7 @@ packages = ["mcfrs_transcribe"]
 testpaths = ["tests"]
 
 [tool.uv.sources]
-mcfrs-api = { git = "https://github.com/velezf/mcfrs-incidents", subdirectory = "api", rev = "77d6b48bb9e01c7a1cb9211afaa997481965a815" }
+mcfrs-api = { git = "https://github.com/velezf/mcfrs-incidents", subdirectory = "api", rev = "23616e193796870d8d7ac751dac099afc1812740" }
 
 [dependency-groups]
 dev = [

@@ -185,6 +185,40 @@ class CallsToCheckAgain(PageCase):
             self.assertIn(b"line 1", body if isinstance(body, bytes) else body.encode())
 
 
+class HintsBesideADraft(PageCase):
+    """What a check says about a draft, shown while that draft is the label in force."""
+    def make_server(self):
+        self.hints = self.splits.parent / "hints.jsonl"
+        return label_page.make_server(self.corpus, port=0, by="frank", hints=self.hints)
+
+    def hint(self, *rows):
+        self.hints.write_text("".join(json.dumps({"id": i, "rev": rev, "note": note}) + "\n" for i, rev, note in rows))
+
+    def test_a_draft_carries_its_hint_and_keeps_its_place(self):
+        self.guess(self.d2b, "Example Rd.")
+        usual = [c["id"] for c in self.clips()]
+        self.assertIsNone(self.clip(self.d2b)["hint"])
+        self.hint((self.d2b, 1, "Example Rd is not on the list."))
+        self.assertEqual(self.clip(self.d2b)["hint"], "Example Rd is not on the list.")
+        self.assertEqual([c["id"] for c in self.clips()], usual)
+
+    def test_a_hint_about_an_older_draft_is_not_shown(self):
+        self.guess(self.d2b, "Example Rd.")
+        self.hint((self.d2b, 1, "x"))
+        self.guess(self.d2b, "Example Road.")
+        self.assertIsNone(self.clip(self.d2b)["hint"])
+
+    def test_once_saved_the_hint_is_gone(self):
+        self.guess(self.d2b, "Example Rd.")
+        self.hint((self.d2b, 1, "x"))
+        _, _, body = self.save(self.d2b, "Example Road.")
+        self.assertIsNone(json.loads(body)["hint"])
+
+    def test_a_damaged_file_is_said(self):
+        self.hints.write_text("not json\n")
+        self.assertEqual(self.request("GET", "/api/clips")[0], 500)
+
+
 class ListingWithAFirstFile(PageCase):
     """A list of calls to serve before all others, in its order (Frank, 2026-12-15: "organize
     the calls so I get the goldens and silvers we need out of the way sooner")."""
