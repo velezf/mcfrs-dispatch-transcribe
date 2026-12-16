@@ -334,7 +334,7 @@ ADR index:
   qwen3-asr-p25-0.6B-mcfrs from qwen3-asr-p25-0.6B. Covers the 99 % bar, the archive,
   the style guide, gold and silver labels, the correction app and GPU
   batches. Supersedes ADR 0006 decision 5.
-- `docs/adr/0010-county-addresses-and-places.md` (PROPOSED 2026-12-11):
+- `docs/adr/0010-county-addresses-and-places.md` (ACCEPTED 2026-12-16):
   county streets, address points and named places, imported in
   `mcfrs-incidents`; every reported address checked in code; candidates
   per call for Claude.
