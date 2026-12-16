@@ -131,6 +131,60 @@ class NoSplits(PageCase):
 
 
 
+class CallsToCheckAgain(PageCase):
+    """Saved calls somebody should hear once more, each with a note, mixed into the list."""
+    def make_server(self):
+        self.first, self.review = self.splits.parent / "first.txt", self.splits.parent / "review.jsonl"
+        return label_page.make_server(self.corpus, port=0, by="frank", first=self.first, review=self.review)
+
+    def gold(self, clip_id, text="Engine 714."):
+        return labels.add_label(self.corpus, clip_id, text, tier="gold", by="frank", fields={"quality": "clear"})["rev"]
+
+    def ask(self, *asked):
+        self.review.write_text("".join(json.dumps({"id": i, "rev": rev, "note": note}) + "\n" for i, rev, note in asked))
+
+    def test_without_the_file_nothing_is_to_check(self):
+        self.gold(self.d2a)
+        self.assertIsNone(self.clip(self.d2a)["review"])
+
+    def test_a_saved_call_comes_back_with_its_note_and_its_text(self):
+        self.ask((self.d2b, self.gold(self.d2b), "Sample Drive?"))
+        c = self.clips()[0]
+        self.assertEqual((c["id"], c["review"], c["gold"], c["text"]), (self.d2b, "Sample Drive?", True, "Engine 714."))
+
+    def test_they_are_spread_through_the_first_list(self):
+        self.first.write_text("%s\n%s\n" % (self.d3, self.n2))
+        self.ask((self.d2b, self.gold(self.d2b), "x"))
+        self.assertEqual([c["id"] for c in self.clips()], [self.d3, self.d2b, self.n2, self.d2a])
+
+    def test_saving_it_unchanged_is_an_answer_and_is_recorded_once(self):
+        self.ask((self.d2b, self.gold(self.d2b), "x"))
+        for _ in range(2):
+            status, _, body = self.save(self.d2b, "Engine 714.", {"quality": "clear"})
+            self.assertEqual(status, 200)
+            self.assertIsNone(json.loads(body)["review"])
+        self.assertEqual(len(labels.history(self.corpus, self.d2b)), 2)
+        self.assertIsNone(self.clip(self.d2b)["review"])
+
+    def test_a_correction_is_an_answer(self):
+        self.ask((self.d2b, self.gold(self.d2b), "x"))
+        self.save(self.d2b, "Engine 715.")
+        c = self.clip(self.d2b)
+        self.assertEqual((c["review"], c["text"]), (None, "Engine 715."))
+
+    def test_a_call_that_is_not_gold_or_not_here_is_passed_over(self):
+        self.ask((self.d2b, 1, "x"), ("20260101T000000000Z_4005", 1, "x"))
+        self.assertEqual([c["id"] for c in self.clips()], [self.d2a, self.n2, self.d3, self.d2b])
+        self.assertIsNone(self.clip(self.d2b)["review"])
+
+    def test_a_damaged_file_is_said_not_skipped(self):
+        for bad in ("not json\n", '{"id": "x"}\n'):
+            self.review.write_text(bad)
+            status, _, body = self.request("GET", "/api/clips")
+            self.assertEqual(status, 500)
+            self.assertIn(b"line 1", body if isinstance(body, bytes) else body.encode())
+
+
 class ListingWithAFirstFile(PageCase):
     """A list of calls to serve before all others, in its order (Frank, 2026-12-15: "organize
     the calls so I get the goldens and silvers we need out of the way sooner")."""

@@ -9,7 +9,8 @@ WorkingDirectory=%h/mcfrs-dispatch-transcribe
 UMask=0027
 # stdlib only: no venv needed. The held-out shift days in config/splits.json come first.
 # corpus/label/first.txt, when it exists, lists the calls to serve before those.
-ExecStart=/usr/bin/python3 -u -m bakeoff label --corpus corpus/label --splits config/splits.json --first corpus/label/first.txt
+# corpus/label/review.jsonl, when it exists, lists saved calls to hear again.
+ExecStart=/usr/bin/python3 -u -m bakeoff label --corpus corpus/label --splits config/splits.json --first corpus/label/first.txt --review corpus/label/review.jsonl
 Restart=on-failure
 RestartSec=5
 
