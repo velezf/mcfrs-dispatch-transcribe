@@ -1,8 +1,8 @@
 # ADR 0010 — County addresses and places: lists the system checks against
 
-Status: PROPOSED 2026-12-11. Takes up the "County streets" item of
+Status: ACCEPTED 2026-12-16 (Frank), with the order of "Measured 2026-12-15". Takes up the "County streets" item of
 `docs/RESUME.md` step 2 and the address check ADR 0005 decision 2 names but
-never built. Nothing here is built.
+never built. What is built: "As built" at the end.
 
 ## Context
 
@@ -172,5 +172,17 @@ actually in the county". A pilot outside the repository, on the Pi; no label was
 - **The risk named under Consequences is real:** a few drafts took a listed street or place
   that only sounds like the one said.
 
-Proposed order, not yet accepted: Frank reviews about 70 street names in gold; the clues and
+Order, accepted 2026-12-16: Frank reviews about 70 street names in gold; the clues and
 the check are built; failing and misspelled training drafts are merged again.
+
+## As built
+
+**2026-12-16:**
+- **Spellings in gold.** Frank approved the county's spelling for 36 street names that sound
+  the same; 41 calls got a new gold revision on the Pi, test days included. Another 52 calls
+  wait for his ear: 47 with a name the list lacks, 6 with a house number it does not show on
+  the street, one of them both.
+- **The streets list and the check on a street and its number** (decisions 1 to 3) are written
+  in `mcfrs-incidents`, `api/mcfrs_api/services/streets.py`, into a snapshot file. Not used
+  here yet: that needs the pin in `pyproject.toml` moved. Whether a cross street meets the
+  street, address points and the box area are not built.
