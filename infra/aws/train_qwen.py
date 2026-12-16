@@ -37,8 +37,11 @@ Which trains better here is an experiment (ADR 0013).
 Also added where the script builds its training arguments: evaluation one call at a time
 (the script leaves the library's 8, and held-out calls have no length limit), and
 checkpoints without the optimizer's state (nothing here resumes, and it triples their size).
+Only the last step is saved: `--save_steps` sets how often the run evaluates. The script ties
+the two together, and its checkpoints along the way, which nothing reads, took about 45 of
+the 222 seconds of a 300-step arm (run mcfrs-asr-2).
 
-At every save and at the end it prints what share of the weights changed from the start,
+At the save and at the end it prints what share of the weights changed from the start,
 the audio encoder and the rest apart, from a sample of tensors, and beside each the share
 still changed once rounded to bfloat16, which is how a checkpoint is served.
 
@@ -230,8 +233,8 @@ def main(argv=None):
     built = []
 
     def arguments(*args, **kwargs):
-        kwargs.update(max_steps=steps, seed=seed, per_device_eval_batch_size=1, save_only_model=True)
-        print("[train_qwen] %d optimizer steps, seed %d; evaluation batch 1; checkpoints hold the model only"
+        kwargs.update(max_steps=steps, seed=seed, save_steps=steps, per_device_eval_batch_size=1, save_only_model=True)
+        print("[train_qwen] %d optimizer steps, seed %d; evaluation batch 1; saved at the last step only, the model alone"
               % (steps, seed), flush=True)
         built.append(1)
         return shipped_arguments(*args, **kwargs)

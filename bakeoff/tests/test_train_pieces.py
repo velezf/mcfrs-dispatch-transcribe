@@ -211,7 +211,7 @@ class MakeEveryCheckpointInferableCallback:
 def main():
     import qwen_asr.core.transformers_backend.processing_qwen3_asr as proc
     if "--skip-patch" not in sys.argv: patch_outer_forward(MODEL)
-    built = None if "--skip-args" in sys.argv else TrainingArguments(num_train_epochs=1.0, learning_rate=2e-5).kw
+    built = None if "--skip-args" in sys.argv else TrainingArguments(num_train_epochs=1.0, learning_rate=2e-5, save_steps=50, eval_steps=50).kw
     DataCollatorForQwen3ASRFinetuning()(None)
     if "--still" not in sys.argv: MODEL.thinker.model.own[0].x = 1.2 if "--small-move" in sys.argv else 2.0
     if "--skip-patch" not in sys.argv: MakeEveryCheckpointInferableCallback().on_save(None, State(), None)
@@ -280,10 +280,19 @@ class TestLauncher(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         out = self.ran()
         self.assertEqual(out["training"], {"num_train_epochs": 1.0, "learning_rate": 2e-5, "max_steps": 300, "seed": 7,
+                                           "eval_steps": 50, "save_steps": 300,
                                            "per_device_eval_batch_size": 1, "save_only_model": True})
         self.assertNotIn("--max_steps", out["argv"])
         self.assertNotIn("--seed", out["argv"])
         self.assertIn("300 optimizer steps, seed 7", r.stdout)
+
+    def test_it_evaluates_as_often_as_asked_and_saves_only_the_last_step(self):
+        # 45 s of a 222 s arm went into checkpoints nothing read (run mcfrs-asr-2)
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "none", *self.args(), "--save_steps", 50, "--out", self.out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        training = self.ran()["training"]
+        self.assertEqual((training["eval_steps"], training["save_steps"]), (50, 300))
+        self.assertIn("saved at the last step only", r.stdout)
 
     def test_the_step_count_and_the_seed_must_be_stated_as_whole_numbers(self):
         for change in ({"--max_steps": None}, {"--seed": None}, {"--max_steps": 0}, {"--max_steps": "2.5"},

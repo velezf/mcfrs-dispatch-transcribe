@@ -49,7 +49,8 @@ the week's collecting, about 2026-12-19 (Frank); its plan is now made by
      `run-job.sh`; both now run their long steps detached and ask about them.
      Tried over a real SSH link to the Pi with the link cut; not yet on an
      instance. The next labeling update is its first real run.
-   - A trial of data-loader workers in training: one CPU core limits the GPU.
+   - Dropped 2026-12-16: the trial of data-loader workers; the script already runs four.
+     Instead only an arm's last step is saved (`docs/rehearsal-2026-12-15.md`, "GPU use").
    - Done 2026-12-15, in `infra/aws/recipe_plan.py`: the starting model
      transcribed twice per fold, 600 steps beside 150 and 300, and whether more
      calls help: a half and a quarter of them (ADR 0013, "Added 2026-12-15").
@@ -77,8 +78,6 @@ each with its 7A3 or 7A4 recordings. A dispatch read in pieces under 8 s is not 
 1. **ADR 0010 and its pilot** ("Measured 2026-12-15"): accept it, and start with the review
    of street spellings in gold, then the build. Best done before the bake-off: it improves
    the drafts that train.
-2. **Data-loader workers in training,** as a setting that is off by default, tried in the
-   first ten minutes of the first bake-off machine.
 
 **Small things owed:** the correction page lists every call, done or not, in
 one list; a "hide done" filter and a day picker were offered to Frank and not
