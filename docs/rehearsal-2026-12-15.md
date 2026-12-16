@@ -20,7 +20,8 @@ image on that card, and the scripts written since. Times are US Eastern.
   the Mac the day before.
 - **The same starting model transcribed 17 of 49 calls differently on this card than on
   the L4 the day before.** Arms are only comparable within one card type.
-- **The GPU was a third busy while training:** one CPU core feeding it is the limit.
+- **The GPU was a third busy over the training stage.** A fifth of that stage was writing
+  checkpoints nobody read; corrected 2026-12-16, see "GPU use".
 - **Cost:** 35 minutes of one `g6e.xlarge`, about $1.10.
 
 ## Setup
@@ -134,10 +135,15 @@ Sampled every 5 seconds by the driver.
 | reference arm, training | 36 % | 100 % | 43.9 GB | 127 W |
 | transcribing | 20 to 21 % | 22 % | 2.6 GB | about 80 W |
 
-- **The CPU limits training.** The 4 vCPUs were 24 to 25 % busy throughout: one core,
-  the fine-tuning script's single data-loading process. The L4 looked busier the day
-  before (59 to 87 %) only because it is slower. Loader workers are the untested, cheap
-  speed-up; they change the time, not the result.
+- **Corrected 2026-12-16: the data loading is not a single process.** This file first said
+  so and proposed loader workers. The fine-tuning script starts four by default
+  (`--num_workers`), and `train-job.sh` never changed that, so there is no such speed-up to
+  try. What was measured stands: the 4 vCPUs were 24 to 25 % busy, about one core. Which
+  work holds that core during a step is not known.
+- **Checkpoints took about 45 of the arm's 222 seconds.** The step times in `train.log` stop
+  for 5 to 13 seconds after each evaluation but the last, and the GPU reads 0 % there. Those
+  five checkpoints were never used; since 2026-12-16 only the last step is saved
+  (`infra/aws/train_qwen.py`), not yet run on a GPU. Steps ran at about 2 a second.
 - **The 43.9 GB is PyTorch's reserve, not need;** the gate's 27.5 GB is the need. It is
   near the card's 46 GB all the same, so batch 8 stays until a larger one is measured.
 

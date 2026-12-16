@@ -20,8 +20,8 @@
 #               (--gates-only needs only --freeze and --weights of these)
 #   --accum     batches added up before one optimizer step (default 1): the effective
 #               batch is --batch times this, and --steps counts optimizer steps
-#   --save-steps an evaluation and a checkpoint every so many steps; must divide --steps,
-#               so that the last step is evaluated (it is saved either way)
+#   --save-steps an evaluation every so many steps; must divide --steps, so that the last
+#               step is evaluated. Only the last step is saved (train_qwen.py)
 #   --score     which held-out calls the last checkpoint transcribes (default dev; test
 #               once a round)
 #   --no-setup  the instance already has both environments at COMMIT (a second arm)

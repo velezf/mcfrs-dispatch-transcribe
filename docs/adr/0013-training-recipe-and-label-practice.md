@@ -793,8 +793,10 @@ what bears on the decisions:
   49 calls). Added to item 3: every arm of a comparison, its baseline included, runs on
   one card type, and each session transcribes one checkpoint twice so that the
   difference between two identical models is known.
-- **Training is limited by one CPU core,** not the GPU (a third busy). Loader workers
-  are worth a trial before more GPU.
+- **Corrected 2026-12-16: no trial of loader workers.** This item blamed a single loading
+  process; the script already runs four. The waste found instead is checkpoints along the
+  way, about 45 of 222 seconds, and only the last step is saved now
+  (`docs/rehearsal-2026-12-15.md`, "GPU use").
 - **The kept image serves `g6e.xlarge`** (ADR 0012, "Tested 2026-12-15").
 
 ## Added 2026-12-15: does more data help?
