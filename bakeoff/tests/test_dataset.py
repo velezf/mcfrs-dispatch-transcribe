@@ -140,6 +140,13 @@ class Build(BuildCase):
         self.assertEqual(sum(stats["splits"][s]["clips"] for s in dataset.SPLITS), 1)
         self.assertEqual(stats["excluded"].get("unlabeled"), len(self.ids) - 1)
 
+    def test_an_open_mic_trains_only_when_words_were_heard(self):
+        self.gold(self.a, "", open_mic=True, no_speech=True)
+        self.gold(self.b, "Turn left here.", open_mic=True)
+        stats = self.build()
+        self.assertEqual(self.ids_in("train.jsonl"), [self.b])
+        self.assertEqual(stats["excluded"]["no speech"], 1)
+
     def test_silver_trains_only_with_passed_checks_and_never_from_a_held_out_day(self):
         self.silver(self.a)
         self.silver(self.b, checks=False)

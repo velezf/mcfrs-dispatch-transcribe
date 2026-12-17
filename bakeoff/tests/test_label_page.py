@@ -297,6 +297,11 @@ class Saving(PageCase):
         self.assertEqual(status, 200)
         self.assertTrue(self.clip(self.d2a)["gold"])
 
+    def test_an_open_mic_is_saved_and_comes_back_with_the_call(self):
+        fields = {"open_mic": True, "no_speech": True}
+        self.assertEqual(self.save(self.d2a, "", fields)[0], 200)
+        self.assertEqual(self.clip(self.d2a)["fields"], fields)
+
     def test_a_label_that_breaks_the_guide_is_refused_with_the_reason_and_nothing_written(self):
         for text, fields in (("Engine [inaudible].", {}), ("Engine 714.", {"quality": "bad"}),
                              ("Engine 714.", {"no_speech": True}), ("Engine 714.", {"loud": True})):
@@ -324,7 +329,7 @@ class Serving(PageCase):
         status, ctype, body = self.request("GET", "/")
         self.assertEqual(status, 200)
         self.assertTrue(ctype.startswith("text/html"))
-        for word in ("clear", "rough", "poor", "clipped", "overlap", "no_speech", "unsure", "incomplete", "tactical", "[?]"):
+        for word in ("clear", "rough", "poor", "clipped", "overlap", "no_speech", "unsure", "incomplete", "tactical", "open_mic", "[?]"):
             self.assertIn(word.encode(), body)
 
     def test_audio_is_served_for_manifest_clips_only(self):
