@@ -593,7 +593,7 @@ wheels = [
 [[package]]
 name = "mcfrs-api"
 version = "0.1.0"
-source = { git = "https://github.com/velezf/mcfrs-incidents?subdirectory=api&rev=23616e193796870d8d7ac751dac099afc1812740#23616e193796870d8d7ac751dac099afc1812740" }
+source = { git = "https://github.com/velezf/mcfrs-incidents?subdirectory=api&rev=b774c2bf40eb9a225a26a63e3f1d2736f88c2ad9#b774c2bf40eb9a225a26a63e3f1d2736f88c2ad9" }
 dependencies = [
     { name = "alembic" },
     { name = "fastapi" },
@@ -624,7 +624,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "anthropic", specifier = ">=2.10.0" },
-    { name = "mcfrs-api", git = "https://github.com/velezf/mcfrs-incidents?subdirectory=api&rev=23616e193796870d8d7ac751dac099afc1812740" },
+    { name = "mcfrs-api", git = "https://github.com/velezf/mcfrs-incidents?subdirectory=api&rev=b774c2bf40eb9a225a26a63e3f1d2736f88c2ad9" },
 ]
 
 [package.metadata.requires-dev]
