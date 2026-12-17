@@ -8,15 +8,16 @@ this checkout, AWS and the Pi now: labels by shift day, gold saved in the last
 Frank corrects calls while a session runs; a count from an hour ago is not a
 fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
 
-**As measured 2026-12-16, about 12:00 Eastern** (re-measure, do not quote):
-- **Gold:** train 97, dev 106 (2026-12-04: 60, 2026-12-09: 46), test 184
-  (2026-12-06: 82, 2026-12-11: 102). Usable that morning: dev 90 of the 100 wanted,
-  test 159 of 200.
-- **Silver that may train,** on training days: 1,163 calls, 4.2 hours.
+**As measured 2026-12-16, 19:33 Eastern** (re-measure, do not quote):
+- **Gold:** train 100, dev 108 (2026-12-04: 62, 2026-12-09: 46), test 192
+  (2026-12-06: 86, 2026-12-11: 105, 2026-12-16: 1). Usable: dev 91 of the 100 wanted,
+  test 167 of 200, train 90.
+- **Silver that may train,** on training days: 1,352 calls, about 4.85 hours (1,163 and
+  4.2 at noon). Every one passed the checks; no gold and no held-out day was touched.
 - **The label corpus ends 2026-12-16 08:24 Eastern** (labeling update 6,
   `mcfrs-asr-label-7`: 4,525 long calls and 4,062 short, three engines'
   transcripts each; one long call has no guess, the model refused it).
-- **Backed up 11:58:** both buckets match the Pi.
+- **Backed up 17:59:** both buckets matched the Pi. Corrections saved since are only on the Pi.
 - **AWS:** nothing alive; one kept image, which serves `g6.xlarge` and
   `g6e.xlarge`. Checkpoints in the labels bucket: four under
   `checkpoints/mcfrs-asr-1/`, two under `checkpoints/mcfrs-asr-2/`.
@@ -24,6 +25,8 @@ fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
   2026-12-15): the uncorrected calls worth most now, by a count made on the Pi.
   Since 2026-12-16 it also brings back 52 saved calls to check again (`--review`) and shows a
   note on drafts naming a street the county lacks (`--hints`); `bakeoff/README.md`, "Labeling".
+  That evening's list: training calls whose recording starts after the address, for Frank to
+  hear himself (34 left of 37), then 11 dev, 40 test and the other training calls.
 
 **The rehearsal ran on 2026-12-14** (run `mcfrs-asr-1`). The full account,
 with every number, failure and lesson, is `docs/rehearsal-2026-12-14.md`; the
@@ -91,8 +94,26 @@ points, the box area.
 long calls and 267 short. 57 minutes from launch to the transcripts on the Pi: setup 10, copying 2,
 engines 37 and 6. GPU 11 % busy on average. The merge wrote 399 of 400 as one batch in 8 minutes.
 
-**Waiting for Frank, 2026-12-16:** whether a draft naming an unlisted street may train. It does
-now: 81 of the 1,163 on training days.
+**2026-12-16, evening:**
+- **The unit list was updated** (`mcfrs-incidents` `b774c2b`: towers that moved, units added and
+  dropped, from the public unit list its README names). This repo's pin moved to it, on `main`
+  and on the Pi (`2981f53`). Drafts merged before that used the old list; none was redone for it.
+- **Drafts naming an unlisted street may train** (Frank).
+- **Measured, no gain: first-due station and medic rules in the merge prompt.** On 184 gold calls
+  word errors went from 6.91 % to 6.72 % (95 % interval of the change -0.68 to +0.26 points) and
+  unit mistakes from 32 to 34 of 287. Left out; parked as a stash on `feat/medic-aboard`. First
+  due may do better as a check in code.
+- **The Pi lost power three times:** about 14:02 to 14:07, 16:15 to 16:25 and 18:30 to 19:22.
+  The scanner is the boot default since that afternoon (`mcfrs-scanner` `632dd81`) and came
+  back by itself after the last two. No label file was damaged. Dispatches in those gaps were not
+  recorded, nor those from 14:07 to 14:23, before the boot default changed.
+
+**Waiting for Frank, 2026-12-16:** how the Pi is powered. A supply plugged into the Pi's own USB-C
+runs it at 5 A, but when that supply died the PiSugar did not take over, though it read 100 %.
+Frank recalls it holding when the PiSugar was the only supply; it did once that day, for about ten
+minutes. Through the PiSugar the Pi gets 3 A, and it reset for low voltage on 2026-12-05 under
+a four-thread speech-to-text job. Not tested: a cut with the PiSugar as the only supply from a
+known charge.
 
 **Small things owed:** the street check flags "Mount" where the county writes "Mt"
 (`mcfrs-incidents`, `services/streets.py`); the correction page lists every call, done or not, in
