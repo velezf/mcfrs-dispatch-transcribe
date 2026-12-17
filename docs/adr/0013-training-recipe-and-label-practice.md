@@ -872,3 +872,6 @@ pinned commit; no run has used one yet). Until this day the build left these cal
   of the loss files and, once gold, scored: any text there is a false report (decision 4).
 - **Few so far:** 9 such calls on training days when this was written. Whether that many is
   enough is for the no-speech probe (decision 12) to say.
+
+**ADR 0014, the same day, is the whole decision:** the kinds of calls without speech, the
+dispatcher's tones, the second check, and the counts since.

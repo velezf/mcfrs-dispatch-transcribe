@@ -64,7 +64,8 @@ the week's collecting, about 2026-12-19 (Frank); its plan is now made by
    - Making the builds on the Pi with its `builds` output, all in one go, **on the
      morning of 2026-12-19** (Frank, 2026-12-16): shift day 2026-12-18 ends at 07:00
      that day. In order: labeling update, merge, checks, the last corrections, the
-     builds, the bake-off.
+     builds, the bake-off. The checks put the short calls without speech back into the
+     manifest, which the update drops, so no build before them (ADR 0014, "Order matters").
 4. **The bake-off of training recipes, run `mcfrs-asr-3`,** about 2026-12-19
    (ADR 0013, "Decided 2026-12-14, after the rehearsal"): the reference recipe
    against each departure, three seeds, three folds (2026-12-03, 2026-12-04,
@@ -366,6 +367,8 @@ ADR index:
 - `docs/adr/0013-training-recipe-and-label-practice.md` (ACCEPTED 2026-12-13):
   how qwen3-asr-p25-0.6B-mcfrs is trained, measured and relabeled; lists the
   earlier decisions it changes. Nothing in it has run on a GPU.
+- `docs/adr/0014-calls-without-speech-and-tones.md` (ACCEPTED 2026-12-17): open mics, the box
+  alarm and attention tones, and calls without speech training on writing nothing.
 - `docs/adr/0009-train-qwen3-asr-mcfrs.md` (ACCEPTED 2026-12-04): train
   qwen3-asr-p25-0.6B-mcfrs from qwen3-asr-p25-0.6B. Covers the 99 % bar, the archive,
   the style guide, gold and silver labels, the correction app and GPU
