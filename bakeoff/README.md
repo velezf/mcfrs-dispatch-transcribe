@@ -318,6 +318,10 @@ from the archive (`select corpus/archive/7A2 --tg 4005 --min-s 8 --corpus corpus
    can be joined with the 7A3 and 7A4 recordings; "tactical only" lists just those. The rule,
    and the function anything else should ask, are in `bakeoff/tactical.py`.
 
+   **Open mic:** for a radio keyed by accident, background noise and no message. It ticks "no
+   speech" too, so nothing downstream changes; the mark is there to tell the two apart. If
+   words can be made out, untick "no speech" and type them.
+
    To keep the page up across reboots on the Pi, as a systemd user unit:
 
    ```
