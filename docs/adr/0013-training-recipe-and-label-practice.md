@@ -850,3 +850,22 @@ numbers are to small still to see where the data size asymptotes".
      same to the bit.
    - The bucket does the moving and the deleting, by a lifecycle rule Frank sets once
      (`infra/aws/README.md`, "Backup"). The project's identity still cannot delete.
+
+## Added 2026-12-17: calls without speech train
+
+Decision 11 asked for no-speech gold calls to train with an empty transcript "if the script
+accepts one". It does: Qwen's collator puts the prefix, the text and the end token together,
+so an empty text leaves the prefix and the end token to learn (read in the script at the
+pinned commit; no run has used one yet). Until this day the build left these calls out.
+
+- **Why it matters:** qwen3-asr-p25-0.6B writes one and the same sentence of small talk where
+  there is no speech: on all 15 calls of 8 seconds or more that the merge read as empty, and on
+  290 of 4,283 shorter ones, where Parakeet wrote nothing on 259.
+- **A likely part of the cause is ours.** The engines are run with English forced, which writes
+  the prefix `language English<asr_text>` for the model and so takes away Qwen's own answer for
+  audio without speech, `language None`. Not tested: the same calls without the forced language.
+- **The training line** is therefore the prefix it is run with, and nothing after it.
+- **Gold only.** An empty draft is an engine's opinion. Held-out calls are still left out of
+  the loss files and still scored: any text there is a false report (decision 4).
+- **Few so far:** 9 such calls on training days when this was written. Whether that many is
+  enough is for the no-speech probe (decision 12) to say.

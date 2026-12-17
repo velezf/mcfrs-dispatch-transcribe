@@ -140,12 +140,28 @@ class Build(BuildCase):
         self.assertEqual(sum(stats["splits"][s]["clips"] for s in dataset.SPLITS), 1)
         self.assertEqual(stats["excluded"].get("unlabeled"), len(self.ids) - 1)
 
-    def test_an_open_mic_trains_only_when_words_were_heard(self):
-        self.gold(self.a, "", open_mic=True, no_speech=True)
-        self.gold(self.b, "Turn left here.", open_mic=True)
+    def test_a_gold_call_without_speech_trains_on_writing_nothing(self):
+        self.gold(self.a, "", no_speech=True)
+        self.gold(self.b, "", open_mic=True, no_speech=True)
+        self.gold(self.c, "Turn left here.", open_mic=True)
+        stats = self.build(gold_repeat=2)
+        self.assertEqual([(pathlib.Path(x["audio"]).stem, x["text"]) for x in self.lines("train.jsonl")],
+                         [(self.a, "language English<asr_text>")] * 2 + [(self.b, "language English<asr_text>")] * 2
+                         + [(self.c, "language English<asr_text>Turn left here.")] * 2)
+        self.assertEqual(self.lines("train.nemo.jsonl")[0]["text"], "")
+        self.assertNotIn("no speech", stats["excluded"])
+        self.assertEqual(stats["splits"]["train"]["no_speech"], 2)
+
+    def test_a_call_without_speech_stays_out_when_held_out_a_guess_or_unsure(self):
+        self.gold(self.test_clip, "", no_speech=True)
+        self.gold(self.dev_clip, "", no_speech=True)
+        labels.add_label(self.dir, self.a, "", tier="silver", model="opus", checks=True, fields={"no_speech": True})
+        self.gold(self.b, "", no_speech=True, unsure=True)
+        self.gold(self.c)
         stats = self.build()
-        self.assertEqual(self.ids_in("train.jsonl"), [self.b])
-        self.assertEqual(stats["excluded"]["no speech"], 1)
+        self.assertEqual((self.ids_in("train.jsonl"), self.ids_in("dev.jsonl"), self.ids_in("test.jsonl")), ([self.c], [], []))
+        self.assertEqual(stats["excluded"], {"no speech": 3, "unsure": 1})
+        self.assertEqual((stats["splits"]["dev"]["calls_to_score"], stats["splits"]["train"]["no_speech"]), (1, 0))
 
     def test_silver_trains_only_with_passed_checks_and_never_from_a_held_out_day(self):
         self.silver(self.a)
@@ -161,7 +177,7 @@ class Build(BuildCase):
 
     def test_labels_that_cannot_be_trained_on_are_left_out_and_counted(self):
         self.gold(self.a, "Engine [?], Truck 708.", quality="poor")
-        self.gold(self.b, "", no_speech=True)
+        self.gold(self.dev_clip, "", no_speech=True)
         self.gold(self.c, "Engine 714.", unsure=True)
         self.gold(self.test_clip, "Engine [?].")
         stats = self.build()
