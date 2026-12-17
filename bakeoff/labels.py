@@ -34,6 +34,10 @@ FLAGS = ("clipped", "overlap", "no_speech", "unsure", "incomplete")
 # Beside the guide's fields: the dispatch sends units to a tactical talkgroup. Not in the
 # guide, which the merge prompt includes: it is about joining calls, not writing them.
 TACTICAL = "tactical"
+# A radio keyed by accident: background noise and no message (Frank, 2026-12-17). Not in the
+# guide for the same reason. It goes with no_speech unless words can be heard and are written.
+OPEN_MIC = "open_mic"
+BESIDE = (TACTICAL, OPEN_MIC)
 MARKER = "[?]"      # the only marker the guide allows in the text
 
 _CLIP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -121,11 +125,11 @@ def _check_fields(fields, text):
         if key == "quality":
             if value not in QUALITY:
                 raise LabelError("quality is one of %s, not %r" % (", ".join(QUALITY), value))
-        elif key in FLAGS or key == TACTICAL:
+        elif key in FLAGS or key in BESIDE:
             if not isinstance(value, bool):
                 raise LabelError("%s is true or false, not %r" % (key, value))
         else:
-            raise LabelError("unknown field %r (the fields: quality, %s)" % (key, ", ".join((*FLAGS, TACTICAL))))
+            raise LabelError("unknown field %r (the fields: quality, %s)" % (key, ", ".join((*FLAGS, *BESIDE))))
     if fields.get("no_speech") and text:
         raise LabelError("a no-speech label has empty text")
     if not text and not fields.get("no_speech"):

@@ -36,6 +36,8 @@ another host or comes from another origin, like the reference page it grew from
 A call that sends units to a tactical talkgroup opens with "tactical" ticked, by the rule in
 `bakeoff/tactical.py` until someone answers; every save records the answer, yes or no. The
 "tactical only" box lists just those calls.
+"open mic" marks a radio keyed by accident. It ticks "no speech" as well, so such a call is
+left out of training and scored like any other without speech, unless words were typed.
 
 The manifest is read on every listing, so clips selected while the page is up appear on
 the next reload.
@@ -339,6 +341,7 @@ PAGE = r"""<!doctype html>
     <label><input type="checkbox" value="unsure"> unsure <kbd>⌃6</kbd></label>
     <label title="The dispatcher left out part of the dispatch, most often the time"><input type="checkbox" value="incomplete"> incomplete <kbd>⌃7</kbd></label>
     <label title="Units are sent to operate on a tactical talkgroup, such as 7 Alpha 4"><input type="checkbox" value="tactical"> tactical <kbd>⌃8</kbd></label>
+    <label title="A radio keyed by accident: background noise, no message"><input type="checkbox" value="open_mic"> open mic <kbd>⌃9</kbd></label>
     <label><input type="checkbox" value="no_speech"> no speech <kbd>⌃0</kbd></label>
   </div>
   <div class="row">
@@ -350,14 +353,15 @@ PAGE = r"""<!doctype html>
   <div id="engines"></div>
   <div class="help">
     <kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>Enter</kbd> save &amp; next (accepts the guess as it stands) ·
-    <kbd>Esc</kbd> replay from the start · <kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>8</kbd>, <kbd>0</kbd> set the fields ·
+    <kbd>Esc</kbd> replay from the start · <kbd>Ctrl</kbd>+<kbd>0</kbd>…<kbd>9</kbd> set the fields ·
     Previous or the list saves only what you edited.<br>
     The box opens with the machine's best guess: correct it to what you hear, in the style guide's form
     (digits, "7 Alpha 1", "ALS 1", four-digit times). Write <b>[?]</b> for a stretch you cannot make out;
     never guess. No speech: tick it and leave the box empty. Incomplete: tick it when the dispatcher
     left out part of a dispatch, most often the time at the end; never type what was not said.
     Tactical: ticked for you when units are sent to operate on a talkgroup such as 7 Alpha 4; correct it
-    if it is wrong.
+    if it is wrong. Open mic: a radio keyed by accident, background noise and no message; it ticks
+    no speech too. If you can make out words in it, untick no speech and type them.
   </div>
 </main>
 <script>
@@ -479,6 +483,12 @@ function touched() { dirty = true; box.classList.remove("draft"); status("Unsave
 box.addEventListener("input", touched);
 $("fields").addEventListener("change", e => {
   if (e.target.value === "no_speech" && e.target.checked) box.value = "";
+  // An open mic has no speech either, unless somebody has typed the words heard in it.
+  const c = clips[cur], typed = box.value.trim() && (c.gold || box.value !== (c.draft || ""));
+  if (e.target.value === "open_mic" && e.target.checked && !typed) {
+    box.value = "";
+    inputs().find(x => x.value === "no_speech").checked = true;
+  }
   touched();
 });
 async function next() {
@@ -486,7 +496,7 @@ async function next() {
   if (i >= 0) return go(i, true);
   if (await save(true)) status("Saved · nothing left after this one");
 }
-const KEYS = {"1": "clear", "2": "rough", "3": "poor", "4": "clipped", "5": "overlap", "6": "unsure", "7": "incomplete", "8": "tactical", "0": "no_speech"};
+const KEYS = {"1": "clear", "2": "rough", "3": "poor", "4": "clipped", "5": "overlap", "6": "unsure", "7": "incomplete", "8": "tactical", "9": "open_mic", "0": "no_speech"};
 document.addEventListener("keydown", e => {
   if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); next(); }
   else if (e.key === "Escape") { e.preventDefault(); replay(); }

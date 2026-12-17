@@ -195,6 +195,18 @@ class Refused(LabelCase):
         with self.assertRaises(labels.LabelError):
             labels.add_label(self.dir, CLIP, "Engine 714.", tier="gold", by="frank", fields={"incomplete": "yes"})
 
+    def test_an_open_mic_is_marked_with_or_without_words_in_it(self):
+        quiet = labels.add_label(self.dir, CLIP, "", tier="gold", by="frank", fields={"open_mic": True, "no_speech": True})
+        self.assertEqual(quiet["fields"], {"open_mic": True, "no_speech": True})
+        heard = labels.add_label(self.dir, CLIP, "Turn left here.", tier="gold", by="frank", fields={"open_mic": True})
+        self.assertEqual(heard["fields"], {"open_mic": True})
+
+    def test_an_open_mic_alone_does_not_excuse_empty_text(self):
+        with self.assertRaisesRegex(labels.LabelError, "no speech"):
+            labels.add_label(self.dir, CLIP, "", tier="gold", by="frank", fields={"open_mic": True})
+        with self.assertRaisesRegex(labels.LabelError, "open_mic is true or false"):
+            labels.add_label(self.dir, CLIP, "Engine 714.", tier="gold", by="frank", fields={"open_mic": "yes"})
+
     def test_the_guides_marker_is_accepted(self):
         entry = labels.add_label(self.dir, CLIP, "Engine [?], Truck 708.", tier="gold", by="frank",
                                  fields={"quality": "poor", "unsure": True})
