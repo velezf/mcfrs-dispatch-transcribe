@@ -17,8 +17,13 @@ The splits name the test and dev shift days; every other day trains.
 
 - Gold on a test day is test, on a dev day dev, elsewhere train.
 - Silver trains only if the matcher's checks passed, and never from a held-out day.
-- Left out and counted: clips with no label, labels with the guide's marker, no speech,
-  unsure, and audio already in the set (the held-out copy is the one kept).
+- **A gold call without speech trains on writing nothing** (Frank, 2026-12-17; ADR 0013
+  decision 11): the language prefix and an empty text, an open mic included. The engines are
+  run with English forced, so the model is always asked for English text and has to learn to
+  end there; Qwen's own "language None" is a prefix it never gets to write.
+- Left out and counted: clips with no label, labels with the guide's marker, unsure, no speech
+  where it is a model's guess or on a held-out day, and audio already in the set (the
+  held-out copy is the one kept).
 - **Held-out calls a person could not fully hear are still scored** (ADR 0013 decision 4).
   `dev.jsonl` and `test.jsonl` hold clean labels only, because the fine-tuning script reads
   them as text to learn nothing from but measure loss on. `dev.manifest.json` and
@@ -213,7 +218,7 @@ def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TR
             excluded[SILVER_OFF] += 1
         elif label["tier"] == "silver" and not label["checks"]:
             excluded[CHECKS_FAILED] += 1
-        elif fields.get("no_speech"):
+        elif fields.get("no_speech") and (split != "train" or label["tier"] != "gold"):
             excluded[NO_SPEECH] += 1
         elif labels.MARKER in label["text"]:
             excluded[MARKER] += 1
@@ -259,7 +264,9 @@ def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TR
         files[split + ".jsonl"] = "".join(x + "\n" for x in qwen)
         files[split + ".nemo.jsonl"] = "".join(x + "\n" for x in nemo)
         stats_splits[split] = {"clips": len(chosen[split]), "lines": len(qwen), "seconds": round(seconds, 3),
-                               "tiers": dict(tiers), "shift_days": dict(shift_days), "bands": dict(bands)}
+                               "tiers": dict(tiers),
+                               "no_speech": sum(1 for i in chosen[split] if not i["label"]["text"]),
+                               "shift_days": dict(shift_days), "bands": dict(bands)}
         if split in to_score:
             files[split + ".manifest.json"] = json.dumps(
                 {"format": corpus.MANIFEST_FORMAT, "selection": {"dataset": split, "days": days[split]},
