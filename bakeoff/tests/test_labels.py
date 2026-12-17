@@ -201,6 +201,11 @@ class Refused(LabelCase):
         heard = labels.add_label(self.dir, CLIP, "Turn left here.", tier="gold", by="frank", fields={"open_mic": True})
         self.assertEqual(heard["fields"], {"open_mic": True})
 
+    def test_the_dispatchers_tones_are_marked(self):
+        for tone in ("alarm_tone", "attention_tone"):
+            fields = {tone: True, "no_speech": True}
+            self.assertEqual(labels.add_label(self.dir, CLIP, "", tier="gold", by="frank", fields=fields)["fields"], fields)
+
     def test_an_open_mic_alone_does_not_excuse_empty_text(self):
         with self.assertRaisesRegex(labels.LabelError, "no speech"):
             labels.add_label(self.dir, CLIP, "", tier="gold", by="frank", fields={"open_mic": True})
