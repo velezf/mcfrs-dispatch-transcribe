@@ -297,6 +297,14 @@ class Saving(PageCase):
         self.assertEqual(status, 200)
         self.assertTrue(self.clip(self.d2a)["gold"])
 
+    def test_a_drafts_fields_come_with_it_until_the_call_is_saved(self):
+        fields = {"alarm_tone": True, "no_speech": True}
+        labels.add_label(self.corpus, self.d2a, "", tier="silver", model="rule", checks=False, fields=fields)
+        self.guess(self.d2b, "Engine 714.")
+        self.assertEqual((self.clip(self.d2a)["draft_fields"], self.clip(self.d2b)["draft_fields"]), (fields, {}))
+        self.save(self.d2a, "", {"no_speech": True})
+        self.assertEqual((self.clip(self.d2a)["fields"], self.clip(self.d2a)["draft_fields"]), ({"no_speech": True}, {}))
+
     def test_an_open_mic_is_saved_and_comes_back_with_the_call(self):
         fields = {"open_mic": True, "no_speech": True}
         self.assertEqual(self.save(self.d2a, "", fields)[0], 200)
@@ -329,7 +337,7 @@ class Serving(PageCase):
         status, ctype, body = self.request("GET", "/")
         self.assertEqual(status, 200)
         self.assertTrue(ctype.startswith("text/html"))
-        for word in ("clear", "rough", "poor", "clipped", "overlap", "no_speech", "unsure", "incomplete", "tactical", "open_mic", "[?]"):
+        for word in ("clear", "rough", "poor", "clipped", "overlap", "no_speech", "unsure", "incomplete", "tactical", "open_mic", "alarm_tone", "attention_tone", "[?]"):
             self.assertIn(word.encode(), body)
 
     def test_audio_is_served_for_manifest_clips_only(self):

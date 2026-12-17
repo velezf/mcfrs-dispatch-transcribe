@@ -322,6 +322,10 @@ from the archive (`select corpus/archive/7A2 --tg 4005 --min-s 8 --corpus corpus
    speech" too, so nothing downstream changes; the mark is there to tell the two apart. If
    words can be made out, untick "no speech" and type them.
 
+   **Box alarm tone, attention tone:** three 1000 Hz beeps before a fire or rescue dispatch, and
+   one steady tone before a dispatch, marked the same way. `bakeoff/tones.py` finds both in a
+   recording and says what was measured.
+
    To keep the page up across reboots on the Pi, as a systemd user unit:
 
    ```

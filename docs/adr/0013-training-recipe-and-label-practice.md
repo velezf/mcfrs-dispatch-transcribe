@@ -865,7 +865,10 @@ pinned commit; no run has used one yet). Until this day the build left these cal
   the prefix `language English<asr_text>` for the model and so takes away Qwen's own answer for
   audio without speech, `language None`. Not tested: the same calls without the forced language.
 - **The training line** is therefore the prefix it is run with, and nothing after it.
-- **Gold only.** An empty draft is an engine's opinion. Held-out calls are still left out of
-  the loss files and still scored: any text there is a false report (decision 4).
+- **Gold, and silver whose checks passed.** An empty draft from the merge has none, so it does
+  not train. One check exists (Frank, 2026-12-17): qwen3-asr-p25-0.6B wrote its stock
+  sentence and Parakeet wrote nothing. Of the 17 such calls a person had heard that day none held
+  words, which leaves room for an error rate of some 15 %. Held-out calls are still left out
+  of the loss files and, once gold, scored: any text there is a false report (decision 4).
 - **Few so far:** 9 such calls on training days when this was written. Whether that many is
   enough is for the no-speech probe (decision 12) to say.

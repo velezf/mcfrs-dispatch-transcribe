@@ -152,15 +152,22 @@ class Build(BuildCase):
         self.assertNotIn("no speech", stats["excluded"])
         self.assertEqual(stats["splits"]["train"]["no_speech"], 2)
 
+    def test_a_silver_call_without_speech_trains_when_its_checks_passed(self):
+        for clip in (self.a, self.test_clip):
+            labels.add_label(self.dir, clip, "", tier="silver", model="rule", checks=True, fields={"no_speech": True})
+        stats = self.build()
+        self.assertEqual([x["text"] for x in self.lines("train.jsonl")], ["language English<asr_text>"])
+        self.assertEqual((self.ids_in("test.jsonl"), stats["splits"]["test"]["calls_to_score"]), ([], 0))
+
     def test_a_call_without_speech_stays_out_when_held_out_a_guess_or_unsure(self):
         self.gold(self.test_clip, "", no_speech=True)
         self.gold(self.dev_clip, "", no_speech=True)
-        labels.add_label(self.dir, self.a, "", tier="silver", model="opus", checks=True, fields={"no_speech": True})
+        labels.add_label(self.dir, self.a, "", tier="silver", model="opus", checks=False, fields={"no_speech": True})
         self.gold(self.b, "", no_speech=True, unsure=True)
         self.gold(self.c)
         stats = self.build()
         self.assertEqual((self.ids_in("train.jsonl"), self.ids_in("dev.jsonl"), self.ids_in("test.jsonl")), ([self.c], [], []))
-        self.assertEqual(stats["excluded"], {"no speech": 3, "unsure": 1})
+        self.assertEqual(stats["excluded"], {"no speech": 2, "silver, checks failed": 1, "unsure": 1})
         self.assertEqual((stats["splits"]["dev"]["calls_to_score"], stats["splits"]["train"]["no_speech"]), (1, 0))
 
     def test_silver_trains_only_with_passed_checks_and_never_from_a_held_out_day(self):
