@@ -37,7 +37,11 @@ TACTICAL = "tactical"
 # A radio keyed by accident: background noise and no message (Frank, 2026-12-17). Not in the
 # guide for the same reason. It goes with no_speech unless words can be heard and are written.
 OPEN_MIC = "open_mic"
-BESIDE = (TACTICAL, OPEN_MIC)
+# The box alarm tone, three beeps before a fire or rescue dispatch (Frank, 2026-12-17),
+# and the attention tone, one steady tone before a dispatch; `bakeoff/tones.py` finds both).
+# With no_speech too, unless somebody speaks as well.
+ALARM_TONE, ATTENTION_TONE = "alarm_tone", "attention_tone"
+BESIDE = (TACTICAL, OPEN_MIC, ALARM_TONE, ATTENTION_TONE)
 MARKER = "[?]"      # the only marker the guide allows in the text
 
 _CLIP_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
