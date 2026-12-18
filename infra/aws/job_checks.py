@@ -12,9 +12,12 @@ which is how the job runs it on the Pi without depending on the Pi's checkout.
         FOLDER holds <clip>.txt for every clip in MANIFEST, and MANIFEST is not empty. An
         empty transcript counts (the model wrote nothing); a missing one does not.
 
-    job_checks.py trainlog LOG --freeze audio|none --steps N --seed N --weights bf16|fp32
-        The launcher's own lines in a training log say this arm: padding, weights, freeze,
-        steps and seed, and the whole checkpoint of the last step.
+    job_checks.py trainlog LOG --freeze audio|audio+projector|none --steps N --seed N --weights bf16|fp32
+        The launcher's own lines in a training log say this arm: padding, weights, the freeze
+        by its name, that the trainer divides the loss over accumulated batches, the attention
+        path the model reported (ADR 0015 F18 to F20), steps and seed, and the whole
+        checkpoint of the last step. A log of a launcher from before ADR 0015 lacks three of
+        them and fails, so an arm trained from an older commit is not taken for this one.
 
 Exit 0 when the check holds, 1 with the reason on standard error when it does not.
 """
@@ -85,6 +88,9 @@ def transcripts(manifest, folder):
     print("transcripts ok: %d of %d" % (have, len(clips)))
 
 
+FREEZES = ("audio", "audio+projector", "none")      # train_qwen.py's FREEZES; a test keeps them equal
+
+
 def trainlog(path, freeze, steps, seed, weights):
     try:
         with open(path) as f:
@@ -93,7 +99,9 @@ def trainlog(path, freeze, steps, seed, weights):
         raise Failed("no training log (%s)" % e)
     wanted = ["[train_qwen] padding side right",
               "[train_qwen] weights %s" % weights,
-              "[train_qwen] frozen " if freeze == "audio" else "[train_qwen] nothing frozen",
+              "[train_qwen] nothing frozen:" if freeze == "none" else "[train_qwen] frozen %s (" % freeze,
+              "[train_qwen] accepts_loss_kwargs False",
+              "[train_qwen] attention path: ",
               "[train_qwen] %d optimizer steps, seed %d;" % (steps, seed),
               "[train_qwen] changed from the start:",
               "[train_qwen] checkpoint-%d saved whole" % steps]
@@ -115,7 +123,7 @@ def main(argv=None):
     t.add_argument("folder")
     g = sub.add_parser("trainlog")
     g.add_argument("log")
-    g.add_argument("--freeze", required=True, choices=("audio", "none"))
+    g.add_argument("--freeze", required=True, choices=FREEZES)
     g.add_argument("--steps", required=True, type=int)
     g.add_argument("--seed", required=True, type=int)
     g.add_argument("--weights", required=True, choices=("bf16", "fp32"))
