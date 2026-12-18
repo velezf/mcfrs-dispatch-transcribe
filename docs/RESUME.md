@@ -72,6 +72,8 @@ the week's collecting, about 2026-12-19 (Frank); its plan is now made by
    2026-12-09, more if new dev days have gold), everything kept, on
    `g6e.xlarge` in the morning, driven by `infra/aws/train-run.sh`. Fresh fold
    builds first. Each launch needs Frank's approval.
+   **ADR 0015 (PROPOSED 2026-12-17)** reviews this plan and proposes a smaller one in its
+   place (section 4), with 16 numbered decisions for Frank; nothing in it is decided yet.
 5. **More gold on training days,** where there are 97.
 
 **Built 2026-12-14 and 2026-12-15, all run for real on 2026-12-15:**
@@ -369,6 +371,9 @@ ADR index:
   earlier decisions it changes. Nothing in it has run on a GPU.
 - `docs/adr/0014-calls-without-speech-and-tones.md` (ACCEPTED 2026-12-17): open mics, the box
   alarm and attention tones, and calls without speech training on writing nothing.
+- `docs/adr/0015-independent-review-of-the-method.md` (PROPOSED 2026-12-17): an outside review
+  of ADRs 0009, 0013 and 0014 and their code, with measurements, a smaller `mcfrs-asr-3`, and
+  16 decisions waiting for Frank.
 - `docs/adr/0009-train-qwen3-asr-mcfrs.md` (ACCEPTED 2026-12-04): train
   qwen3-asr-p25-0.6B-mcfrs from qwen3-asr-p25-0.6B. Covers the 99 % bar, the archive,
   the style guide, gold and silver labels, the correction app and GPU
