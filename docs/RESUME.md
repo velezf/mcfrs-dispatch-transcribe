@@ -47,13 +47,11 @@ has not run. What is on `main` since then, each written test first:
 - **Streams:** the scorer and the launcher were written by two worker agents in their own
   worktrees and read and re-tested before merging; the rest in the main thread. All eight are
   COMPLETED and merged; their worktrees are removed and the branches kept.
-- **Checked on the merged `main`:** `uv run pytest -q` 254 passed;
-  `python3 -m unittest discover -s bakeoff/tests -t .` 694 tests, OK, 3 skipped (they need
-  torch).
+- **Checked on the merged `main`** after the evening's branches (below): `uv run pytest -q`
+  300 passed; `python3 -m unittest discover -s bakeoff/tests -t .` 932 tests, OK, 3 skipped
+  (they need torch).
 - **Word error rates from before 2026-12-18 are not comparable with later ones** (F7). A
-  transcript without commas now pays two errors where two numbers run together. The rehearsals'
-  arms are to be re-scored on the same gold with `--json`, which also gives the first gold
-  hashes: keep those files, `--since` reads them. Not done yet.
+  transcript without commas now pays two errors where two numbers run together.
 - **The launcher fixes have not run on a GPU.** Before the first arm, on the instance:
   `~/asr/venv-train/bin/python -m unittest bakeoff.tests.test_weight_movement bakeoff.tests.test_gate_tools`
   (the weight-movement report has three parts now and was not executed on the Mac). Only a
@@ -63,19 +61,21 @@ has not run. What is on `main` since then, each written test first:
   training.
   - **`--freeze audio` changed meaning:** it leaves the projector trainable. What it meant in
     run `mcfrs-asr-1` is now `--freeze audio+projector`; that run's `arm.txt` says `audio`.
-    `infra/aws/recipe_plan.py` is unchanged, so its `frozen` arm now gets the new meaning.
+    The plan `infra/aws/recipe_plan.py` now makes has no frozen arm.
   - **The `--commit` given to `train-job.sh` must hold this change,** or an arm trains the old
     way and fails the log check after its training time.
-  - Left for later: `infra/aws/job_checks.py` still knows a freeze as `audio` or `none`, so
-    `train-job.sh` checks the three new log lines with `grep` beside it.
-- **The January week is named and nothing protects it yet.** From 2027-01-22 the page, the
-  merge and the labeling update would treat it like any other test day; before then they have
-  to pass over it (ADR 0015 action 19: "used for nothing").
+  - `infra/aws/job_checks.py trainlog` knows the three freezes and wants the three new log
+    lines, so a log from a launcher before ADR 0015 fails it.
+- **The January week is sealed** (`config/sealed-days.json`): `bakeoff select` leaves its calls
+  in the archive, so no engine, merge or page sees them, and a build accepts that those test
+  days have no clips. A day is unsealed by taking it out of that file.
 - **Held-out drafts:** 509 held-out calls whose draft in force was not the plain merge of the
   three engines got that merge back as their draft, as a new silver revision (action 15). 114
-  more have no plain merge in their record (2026-12-15: 67, 2026-12-16: 41, 2026-12-18: 2,
-  2026-12-11: 4): they need the merge run again for them, which `corpus_merge` cannot yet do
-  for chosen calls.
+  more had no plain merge in their record (2026-12-15: 67, 2026-12-16: 41, 2026-12-18: 2,
+  2026-12-11: 4). They were sent to be merged again that evening with
+  `corpus_merge --only FILE --force --batch submit` (114 requests, one batch); all 114 came
+  back and each now opens with that plain merge. No held-out call that is not gold is left
+  with another kind of draft.
 - **A random draw of a held-out day includes its short calls without speech,** which the
   checks after each update put in the manifest.
 
@@ -90,9 +90,68 @@ has not run. What is on `main` since then, each written test first:
 4. 40 of the empty silvers that train (20);
 5. the top-ups of the dev and test days (2, 3), blind or not as the blind check turns out.
 
-**Not started:** what stage 0 needs (14); the Holm correction and the margin in the
-scorer's readout (21); the run plan for `mcfrs-asr-3` in place of `infra/aws/recipe_plan.py`
-(10); merging chosen calls again; passing over the January week.
+**2026-12-18, evening: eight more branches merged** (Frank's word for each), all test first:
+
+| What | Branch |
+|---|---|
+| `corpus_merge --only FILE`: merge the calls a file names, with `--force` again | `feat/merge-only` |
+| Sealed shift days (action 19) | `feat/sealed-days` |
+| The log check knows the three freezes | `fix/job-checks-freeze` |
+| `score.py --calls FILE`, and comparisons read with Holm and a 1.0-point margin (actions 13, 21) | `feat/score-readout` |
+| Context words, token scores, the encoder's windows and the probes (action 14) | `feat/stage-0` |
+| The run plan of section 4, `--failed-drafts`, steps from passes, `--start` (action 10) | `feat/run-plan-asr-3` |
+| Stage 0 as steps of the plan: `train-job.sh --serve-only`, token scores for every arm | `feat/stage-0-steps` |
+| Brush and utility units read with the roster's prefix | `fix/unit-prefixes` |
+
+- **Streams:** four were written by worker agents (the scorer's readout, stage 0, the run plan,
+  stage 0's steps), read and re-tested before merging; four in the main thread. All eight are
+  COMPLETED and merged; their worktrees are removed and the branches kept.
+- **The rehearsals' arms were re-scored on today's gold** with the fixed scorer, on the calls
+  they transcribed (`--calls`; the dev days hold more gold now). The reports, with the first
+  gold hashes, are on the Pi as `score-2026-12-18.json` in each run's folder under
+  `corpus/label/train-runs/`; keep them, `--since` reads them.
+
+  | Run | Calls scored (left out) | Starting model | Trained arms | Read |
+  |---|---|---|---|---|
+  | `mcfrs-asr-1` | 85 (41) | 20.8 % word errors | 8.9 to 9.3 % | all four "better", 11.4 to 11.9 points |
+  | `mcfrs-asr-2` | 49 (21) | 22.3 % | 9.1 % | "better", 13.2 points |
+
+  On 2026-12-14 the same arms read 18.6 % and about 9 % under the old count. Three of the
+  four arms of `mcfrs-asr-1` write one box area where the gold has none; the starting model
+  writes none.
+- **The run plan** (`infra/aws/recipe_plan.py`: `builds`, `plan`, `stage2`) makes section 4's
+  session and nothing of ADR 0013's plan. With invented call counts: 30 steps, about 182
+  minutes and $5.64 on one `g6e.xlarge` without the ten-unit context file, 34 steps and about
+  196 minutes with it. Stage 0 alone is 66 to 76 minutes against the ADR's 45; all but one
+  of its figures are guesses from the 2026-12-15 timings. A cap set from the ADR's 2.6 hours
+  would cut M2 and the repeats on A0.
+- **Nothing of stage 0, the plan or the launcher fixes has run on a GPU.** The stage-0 notes
+  list six checks and the plan's notes nine. A short first session (the reference gates, B0
+  twice, `b0-plain`, the noise probe; about 35 minutes) would settle most of them before the
+  long one: that `generate` gives logits under transformers 4.57.6 (every arm now depends on
+  it), that token scores change no transcript, that two runs of one model give the same
+  bytes.
+- **Frank's to decide before the run:**
+  - which context words a call gets (S3). The ADR says the units of the first-due stations
+    for the box area, which is not known before a call is transcribed. The plan takes the
+    file by path (`--context-ten`); without it four steps are comment lines;
+  - M2's batch if Qwen/Qwen3-ASR-1.7B does not fit at batch 8 in float32 (`--m2-batch`,
+    `--m2-accum`);
+  - whether `b0-plain` and `b0-saved`, two optional steps the ADR does not list, stay;
+  - whether the scorer's fourth reading, "worse", stays. The ADR names three.
+- **What the plan cannot do:** stop by itself when B0's two transcriptions differ by more
+  than 1 point, or decide on the windows before stage 1 (both need a score on the Pi in the
+  middle of a plan: it prints the rule and the command); train with the encoder's windows
+  applied (S5's rule for M1 and M2); run stage 2 in the same session.
+- **The window's length is not settled:** the ADR says 8 seconds, the package's class default
+  is 4. The model's own configuration decides, and the server prints it when it loads.
+- **Found on the way:** the unit reading gave "Brush 705" the prefix `BR` and "Utility 705"
+  `U`, where the roster has `B` and `UT`. No label in the corpus names such a unit in words
+  today. Fixed that evening (`fix/unit-prefixes`): a type's words mean the prefix the
+  roster's units carry.
+
+**Not started:** the short-speech probe set's draw (5); the ten-unit context file; the builds
+for `mcfrs-asr-3` (P6: after the listening); the first GPU session.
 
 **Labeling update 9** (`mcfrs-asr-label-9`, 2026-12-18 07:24 to 08:24 Eastern, one
 `g6.xlarge` from the kept image, ended by itself):
@@ -123,7 +182,8 @@ morning on dev and training days only (the ADR has the counts and how they were 
 - **Units on the dev days:** the rehearsal's arms made 1, 3 and 1 wrong units in 122 to 126, too
   few to choose an abstention signal there (R5).
 - **`mcfrs-asr-3` as now proposed is section 4:** a stage without training, then nine runs, about
-  2.6 hours and $5. `infra/aws/recipe_plan.py` is unchanged and still makes ADR 0013's plan.
+  2.6 hours and $5 by the ADR's figures. `infra/aws/recipe_plan.py` makes that plan since the
+  evening of 2026-12-18, with its own, larger estimate.
 - **The 24 follow-up actions** start on Frank's word, by number; the section above says where
   each stands.
 - **Working files,** untracked on the Mac: `corpus/review-2026-12-18/` (the scripts and their
@@ -167,7 +227,7 @@ card at batch 8.
 **The second rehearsal ran on 2026-12-15** (run `mcfrs-asr-2`,
 `docs/rehearsal-2026-12-15.md`): the reference recipe on a `g6e.xlarge`, every
 step clean, 28 minutes from launch. The bake-off (run `mcfrs-asr-3`) was to run
-about 2026-12-19 on the plan `infra/aws/recipe_plan.py` makes. Since 2026-12-18
+about 2026-12-19 on ADR 0013's plan. Since 2026-12-18
 it is ADR 0015's section 4 instead (action 10), after the listening and the code
 listed above; no date is set, and the items below that speak of 2026-12-19 and
 of folds describe the plan it replaces.

@@ -1870,9 +1870,11 @@ By number:
 - **After those:** 14, then 10, 11, 18 and 17.
 - **Open:** 12, whether a paper is a goal.
 
-What 19 does not do yet: from 2027-01-22 the correction page, the merge and the labeling update
-would treat the block's days like any other test day. Before that date they have to pass over
-it, so that it is "used for nothing" as the action says.
+Since that evening the block is sealed: `config/sealed-days.json` lists its days, and
+`bakeoff select` keeps their calls out of every corpus, so that it is "used for nothing" as
+action 19 says. The same evening 14, 21 and the code of 10 were written (the run plan, stage 0
+as its steps, the readout); none of it has run on a GPU. `docs/RESUME.md` has where each stands
+and what is left for Frank to decide before the run.
 
 ## Alternatives considered
 
