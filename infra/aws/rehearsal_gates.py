@@ -2,10 +2,11 @@
 
     env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/rehearsal_gates.py \\
         --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --model ~/asr/models/qwen3-asr-p25-0.6b \\
-        --train train.jsonl --freeze audio|none --weights bf16|fp32 --batch 8 --json gates.json
+        --train train.jsonl --freeze audio|audio+projector|none --weights bf16|fp32 --batch 8 --json gates.json
 
 It loads the model the way the fine-tuning script does, with the launcher's padding fix and
-the stated weight precision and freeze, and checks, in this order:
+the stated weight precision and freeze (the launcher's own `apply_freeze`, so `--freeze`
+means here what it means there; ADR 0015 F20), and checks, in this order:
 
 1. **Padding invariance.** A short, a middle and a long call are put through the script's
    own collator alone and together. Each row must supervise exactly its transcript's tokens
@@ -46,6 +47,9 @@ def _load(path, name):
     return module
 
 
+LAUNCHER = _load(os.path.join(HERE, "train_qwen.py"), "train_qwen")      # loading it needs the standard library only
+
+
 def seconds(path):
     with wave.open(path, "rb") as w:
         return w.getnframes() / float(w.getframerate())
@@ -70,8 +74,7 @@ class Bench:
     def __init__(self, a):
         import torch
         self.torch = torch
-        launcher = _load(os.path.join(HERE, "train_qwen.py"), "train_qwen")
-        launcher.set_right_padding()
+        LAUNCHER.set_right_padding()
         self.sft = _load(os.path.expanduser(a.script), "qwen3_asr_sft")
         from qwen_asr import Qwen3ASRModel
         self.cuda = torch.cuda.is_available()
@@ -81,7 +84,7 @@ class Bench:
         self.sft.patch_outer_forward(self.model)
         if a.weights == "fp32":
             self.model.float()
-        self.frozen = launcher.freeze_audio_encoder(self.model)[0] if a.freeze == "audio" else None
+        self.frozen = LAUNCHER.apply_freeze(self.model, a.freeze)        # the line that says what was frozen
         self.device = "cuda:0" if self.cuda else "cpu"
         self.model.to(self.device)
         self.prepare = self.sft.make_preprocess_fn_prefix_only(self.processor)
@@ -220,7 +223,7 @@ def main(argv=None):
     p.add_argument("--script", required=True)
     p.add_argument("--model", required=True)
     p.add_argument("--train", required=True)
-    p.add_argument("--freeze", required=True, choices=("audio", "none"))
+    p.add_argument("--freeze", required=True, choices=LAUNCHER.FREEZES)
     p.add_argument("--weights", required=True, choices=("bf16", "fp32"))
     p.add_argument("--batch", type=int, default=8)
     p.add_argument("--max-gb", type=float, help="the most the longest batch may use (default: %d %%%% of this card)" % (100 * MEMORY_SHARE))
@@ -237,7 +240,8 @@ def main(argv=None):
     if len(rows) < max(10, a.batch):
         raise SystemExit("the gates need at least %d training calls, got %d" % (max(10, a.batch), len(rows)))
     bench = Bench(a)
-    report = {"model": a.model, "freeze": a.freeze, "weights": a.weights, "gpu": bench.cuda, "training_calls": len(rows)}
+    report = {"model": a.model, "freeze": a.freeze, "frozen": bench.frozen, "weights": a.weights, "gpu": bench.cuda,
+              "training_calls": len(rows)}
     report["padding"] = gate_padding(bench, rows, a.loss_tolerance)
     report["memory"] = gate_memory(bench, rows, a.batch, memory_limit_gb(a.max_gb, card_gb(bench)), a.no_gpu_ok, a.memory_steps)
     report["overfit"] = gate_overfit(bench, rows, a.overfit_steps, a.overfit_lr, a.overfit_loss, a.overfit_accuracy)

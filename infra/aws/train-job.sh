@@ -5,7 +5,7 @@
 # its results were copied back. Keep the Mac awake for it (`caffeinate -i`).
 #
 #   infra/aws/train-job.sh --ip IP --run mcfrs-asr-N --commit COMMIT --build NAME \
-#       --arm NAME --freeze audio|none --weights bf16|fp32 --steps N --seed N --lr RATE \
+#       --arm NAME --freeze audio|audio+projector|none --weights bf16|fp32 --steps N --seed N --lr RATE \
 #       [--batch 8] [--accum 1] [--save-steps 50] [--score dev|test] [--no-setup] [--keep-weights] \
 #       [--keep-in-s3] [--audio-from-s3] \
 #       [--terminate INSTANCE_ID]
@@ -18,8 +18,12 @@
 #   --arm       names this run's folder and its transcripts: small letters, digits, dashes
 #   --freeze, --weights, --steps, --seed, --lr   stated for every arm; none has a default
 #               (--gates-only needs only --freeze and --weights of these)
+#   --freeze    audio: the audio encoder frozen, its projector left to train. audio+projector:
+#               the whole audio part frozen, which is what audio meant before ADR 0015 (F20).
+#               none: nothing frozen. train_qwen.py is the authority (FREEZES)
 #   --accum     batches added up before one optimizer step (default 1): the effective
-#               batch is --batch times this, and --steps counts optimizer steps
+#               batch is --batch times this, and --steps counts optimizer steps. The
+#               launcher has the trainer divide the loss over them (ADR 0015 F19)
 #   --save-steps an evaluation every so many steps; must divide --steps, so that the last
 #               step is evaluated. Only the last step is saved (train_qwen.py)
 #   --score     which held-out calls the last checkpoint transcribes (default dev; test
@@ -55,8 +59,9 @@
 #   3. the build and the audio from the Pi, unless this instance already holds the same
 #      (an earlier arm copied them); the build checked again on the instance; disk
 #   4. training through train_qwen.py from qwen3-asr-p25-0.6b, into an empty folder; its
-#      log says this arm and a whole checkpoint of the last step; how far the weights
-#      moved from the starting model (weight_movement.py)
+#      log says this arm, its freeze by name, the loss setting, the attention path the
+#      model reported (ADR 0015 F18 to F20) and a whole checkpoint of the last step; how
+#      far the weights moved from the starting model (weight_movement.py)
 #   5. that checkpoint transcribes the build's held-out calls; one transcript per call;
 #      how many transcripts reached the limit on new tokens (ceiling.txt)
 #   6. transcripts, logs, trainer_state.json, the build's stats.json and splits.json back
@@ -87,7 +92,7 @@ PROFILE=${MCFRS_AWS_PROFILE:-mcfrs-transcribe}     # the project's profile on th
 HERE=$(cd "$(dirname "$0")" && pwd)
 IP= RUN= COMMIT= BUILD= ARM= FREEZE= WEIGHTS= STEPS= SEED= LR= BATCH=8 ACCUM=1 SAVE=50 SCORE=dev
 SETUP=1 SETUP_ONLY=0 GATES_ONLY=0 KEEP=0 KEEP_S3=0 AUDIO_S3=0 TERMINATE=
-usage() { sed -n '2,73p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,78p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-setup) SETUP=0; shift; continue ;;
@@ -125,7 +130,7 @@ if [ "$SETUP_ONLY" = 0 ]; then
   [[ "$RUN" =~ ^mcfrs-asr-[0-9]+$ ]] || usage
   [[ "$BUILD" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || usage
   [[ "$ARM" =~ ^[a-z0-9][a-z0-9-]*$ ]] || usage
-  [ "$FREEZE" = audio ] || [ "$FREEZE" = none ] || usage
+  [ "$FREEZE" = audio ] || [ "$FREEZE" = audio+projector ] || [ "$FREEZE" = none ] || usage
   [ "$WEIGHTS" = bf16 ] || [ "$WEIGHTS" = fp32 ] || usage
   [ "$SCORE" = dev ] || [ "$SCORE" = test ] || usage
   whole "$BATCH" && [ "$BATCH" -ge 1 ] || usage
@@ -249,7 +254,11 @@ fi
 step "train $ARM: freeze $FREEZE, weights $WEIGHTS, $STEPS steps, seed $SEED, lr $LR, batch $BATCH, accumulation $ACCUM"
 long "rm -rf ~/train/$ARM $OUT && mkdir -p ~/train $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN arm $ARM commit $COMMIT build $BUILD freeze $FREEZE weights $WEIGHTS steps $STEPS seed $SEED lr $LR batch $BATCH accum $ACCUM save_steps $SAVE scored $SCORE' > $OUT/arm.txt && { df -h ~; nvidia-smi; } > $OUT/machine.txt 2>&1; env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/train_qwen.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --freeze $FREEZE --weights $WEIGHTS --max_steps $STEPS --seed $SEED --model_path $START_MODEL --train_file $B/train.jsonl --eval_file $B/dev.jsonl --output_dir ~/train/$ARM --batch_size $BATCH --grad_acc $ACCUM --lr $LR --save_steps $SAVE --save_total_limit 2 > $OUT/train.log 2>&1" \
   || die_late "training (train.log)"
-ask "cd ~/mcfrs-dispatch-transcribe && $CHECKS trainlog $OUT/train.log --freeze $FREEZE --steps $STEPS --seed $SEED --weights $WEIGHTS" \
+# job_checks.py knows a freeze as frozen or not. Which freeze it was, that the trainer divides the
+# loss, and the attention path are the launcher's own lines (ADR 0015 F18 to F20; apply_freeze).
+FROZEN=audio SAYS="[train_qwen] frozen $FREEZE ("
+if [ "$FREEZE" = none ]; then FROZEN=none SAYS="[train_qwen] nothing frozen:"; fi
+ask "cd ~/mcfrs-dispatch-transcribe && $CHECKS trainlog $OUT/train.log --freeze $FROZEN --steps $STEPS --seed $SEED --weights $WEIGHTS && grep -qF '$SAYS' $OUT/train.log && grep -qF '[train_qwen] accepts_loss_kwargs False' $OUT/train.log && grep -qF '[train_qwen] attention path: ' $OUT/train.log" \
   || die_late "the training log does not show this arm finished as stated"
 long "cd ~/mcfrs-dispatch-transcribe && env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/weight_movement.py $START_MODEL ~/train/$ARM/checkpoint-$STEPS --json $OUT/weights.json > $OUT/weights.txt 2>&1" \
   || die_late "comparing the checkpoint with the starting model (weights.txt)"

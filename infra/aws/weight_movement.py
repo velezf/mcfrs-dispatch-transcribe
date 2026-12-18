@@ -3,8 +3,10 @@
     ~/asr/venv-train/bin/python infra/aws/weight_movement.py START_FOLDER CHECKPOINT_FOLDER [--json FILE]
 
 Reads every `*.safetensors` in both folders and compares the floating-point tensors they
-share, in float32, the audio encoder and the rest apart. For each part, and within it for
-each band of the starting weight's size:
+share, in float32, the audio encoder, its projector and the rest apart. The projector is
+`proj1` and `proj2` inside the audio part; under `--freeze audio` it trains while the
+encoder is frozen (ADR 0015 F20). For each part, and within it for each band of the
+starting weight's size:
 
 - the share of values that changed at all;
 - the share still changed once both sides are rounded to bfloat16, the precision a
@@ -23,6 +25,17 @@ import sys
 
 BANDS = ((0.0, 1e-3), (1e-3, 1e-2), (1e-2, 1e-1), (1e-1, float("inf")))
 AUDIO = "audio_tower"
+PROJECTOR = ("proj1", "proj2")      # right under the audio part; as PROJECTOR in train_qwen.py, kept equal by a test
+PARTS = ("audio encoder", "projector", "the rest")
+
+
+def part_of(key):
+    """Which part a tensor belongs to, by its name in the checkpoint."""
+    names = key.split(".")
+    if AUDIO not in names:
+        return "the rest"
+    under = names[names.index(AUDIO) + 1:][:1]
+    return "projector" if under and under[0] in PROJECTOR else "audio encoder"
 
 
 def band_name(lo, hi):
@@ -74,9 +87,9 @@ def movement(start, end):
     if not shared:
         raise SystemExit("the two folders share no floating-point tensor of the same shape")
     acc = {part: {"all": _empty(), "bands": {band_name(*b): _empty() for b in BANDS}}
-           for part in ("audio encoder", "the rest")}
+           for part in PARTS}
     for key in shared:
-        part = "audio encoder" if AUDIO in key else "the rest"
+        part = part_of(key)
         a, b = start[key].float().flatten(), end[key].float().flatten()
         _add(acc[part]["all"], a, b)
         size = a.abs()
@@ -99,7 +112,7 @@ def render(report):
     lines = ["%d tensors compared (%d only in the start, %d only in the checkpoint); start %s, checkpoint %s"
              % (t["compared"], t["only_in_start"], t["only_in_checkpoint"], ", ".join(t["start_dtypes"]),
                 ", ".join(t["checkpoint_dtypes"]))]
-    for part in ("audio encoder", "the rest"):
+    for part in PARTS:
         lines.append(part)
         lines.append(row("all", report[part]["all"]))
         lines += [row(name, r) for name, r in report[part]["bands"].items()]
