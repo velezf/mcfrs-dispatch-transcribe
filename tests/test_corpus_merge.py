@@ -158,3 +158,56 @@ def test_the_command_refuses_a_corpus_that_git_could_commit(tmp_path, monkeypatc
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-0000-not-a-real-key")
     assert corpus_merge.main(["--corpus", str(d), "--engine", "p25"]) == 2
     assert not (d / "labels").exists()
+
+
+# --- only the calls a list names ----------------------------------------------------------
+
+def test_given_a_list_only_the_calls_it_names_are_merged(tmp_path):
+    d = make_corpus(tmp_path, {"p25": {A: "engine 714", B: "truck 708"}})
+    merge = Recorder(ok("Engine 714."))
+    s = corpus_merge.merge_corpus(d, ENGINES, merge, only={A})
+    assert (s.written, s.skipped, len(merge.calls)) == (1, 0, 1)
+    assert labels.current(d, A)["text"] == "Engine 714." and labels.current(d, B) is None
+
+
+def test_a_listed_call_that_has_a_label_is_merged_again_only_when_forced(tmp_path):
+    d = make_corpus(tmp_path, {"p25": {A: "engine 714", B: "truck 708"}})
+    for clip in (A, B):
+        labels.add_label(d, clip, "Engine 740.", tier="silver", model="claude-old", checks=True)
+    merge = Recorder(ok("Engine 714."))
+    assert corpus_merge.merge_corpus(d, ENGINES, merge, only={A}).skipped == 1 and not merge.calls
+    s = corpus_merge.merge_corpus(d, ENGINES, merge, only={A}, force=True)
+    assert (s.written, len(merge.calls)) == (1, 1)
+    assert (labels.current(d, A)["text"], labels.current(d, A)["checks"]) == ("Engine 714.", False)
+    assert labels.current(d, B)["text"] == "Engine 740."            # not named: left as it was, forced or not
+
+
+def test_names_the_corpus_does_not_have_are_counted(tmp_path):
+    d = make_corpus(tmp_path, {"p25": {A: "engine 714"}})
+    s = corpus_merge.merge_corpus(d, ENGINES, Recorder(ok()), only={A, "20260101T000000000Z_4005"})
+    assert (s.written, s.not_in_corpus) == (1, 1)
+
+
+def test_the_command_reads_the_list_from_a_file_and_says_what_it_named(tmp_path, monkeypatch, capsys):
+    d = make_corpus(tmp_path, {"p25": {A: "engine 714", B: "truck 708"}})
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(corpus_merge.bakeoff_corpus, "check_private", lambda path: None)
+    monkeypatch.setattr(corpus_merge, "_merger", lambda model: Recorder(ok("Truck 708.")))
+    names = tmp_path / "only.txt"
+    names.write_text("# calls to merge again\n\n%s\nnot-a-call\n" % B)
+    assert corpus_merge.main(["--corpus", str(d), "--engine", "p25", "--only", str(names)]) == 0
+    assert "the list named 2, not in the corpus 1" in capsys.readouterr().out
+    assert labels.current(d, A) is None and labels.current(d, B)["text"] == "Truck 708."
+
+
+def test_a_list_that_cannot_be_read_or_names_nothing_stops_the_command(tmp_path, monkeypatch, capsys):
+    d = make_corpus(tmp_path, {"p25": {A: "engine 714"}})
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
+    monkeypatch.setattr(corpus_merge.bakeoff_corpus, "check_private", lambda path: None)
+    monkeypatch.setattr(corpus_merge, "_merger", lambda model: Recorder(ok()))
+    assert corpus_merge.main(["--corpus", str(d), "--engine", "p25", "--only", str(tmp_path / "missing.txt")]) == 2
+    empty = tmp_path / "empty.txt"
+    empty.write_text("# nothing\n")
+    assert corpus_merge.main(["--corpus", str(d), "--engine", "p25", "--only", str(empty)]) == 2
+    assert "--only" in capsys.readouterr().err
+    assert labels.current(d, A) is None
