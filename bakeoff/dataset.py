@@ -51,6 +51,10 @@ The splits name the test and dev shift days; every other day trains.
 - **A day held out before it is recorded** (ADR 0015 action 19) is the one split day that
   may have no clips: a day later than the newest call. `stats.json` lists such days as
   `days_not_recorded_yet`. A split whose only days are still ahead is refused all the same.
+- **A sealed day** (`load_sealed`; the same action) has no clips either, because `select`
+  keeps its calls out of every corpus until a frozen model is to be scored on it. The build
+  is told the sealed days and lists those it holds out as `days_sealed`; a sealed day that
+  does have clips is refused.
 
 The same inputs give the same bytes: lines sorted by clip ID, no clock or host in any file.
 Audio paths are the manifest's, relative to the corpus, after `audio_prefix`.
@@ -138,6 +142,28 @@ def load_splits_value(splits):
     return _check_splits(splits)
 
 
+def load_sealed(path):
+    """The sealed shift days: `{"sealed": [YYYY-MM-DD, ...]}`, sorted. These are held-out days
+    that nothing may use yet, so `select` keeps their calls out of every corpus (ADR 0015
+    action 19). A day leaves the list when a frozen model is to be scored on it."""
+    try:
+        value = json.loads(pathlib.Path(path).read_text())
+    except FileNotFoundError:
+        raise DatasetError("no sealed-days file at %s" % path) from None
+    except ValueError as e:
+        raise DatasetError("sealed-days file %s is not valid JSON: %s" % (path, e)) from None
+    days = value.get("sealed") if isinstance(value, dict) else None
+    ok = isinstance(days, list)
+    for d in days if ok else ():
+        try:
+            ok = ok and isinstance(d, str) and datetime.date.fromisoformat(d).isoformat() == d
+        except ValueError:
+            ok = False
+    if not ok:
+        raise DatasetError('sealed-days file %s must be {"sealed": [shift days]}, days as YYYY-MM-DD' % path)
+    return sorted(set(days))
+
+
 def load_splits(path):
     """The splits file: {"test": [shift days], "dev": [shift days]}."""
     try:
@@ -185,7 +211,7 @@ def share_of(items, share, draw):
 
 
 def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TRAIN_SECONDS,
-          gold_repeat=1, silver=True, train_share=1, share_draw=1, short_empties=False):
+          gold_repeat=1, silver=True, train_share=1, share_draw=1, short_empties=False, sealed=()):
     """Write the dataset into the new folder `out_dir`; returns the stats (also stats.json)."""
     corpus_dir, out_dir = pathlib.Path(corpus_dir), pathlib.Path(out_dir)
     if not (isinstance(gold_repeat, int) and not isinstance(gold_repeat, bool) and gold_repeat >= 1):
@@ -204,11 +230,16 @@ def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TR
     clips = sorted(corpus.load_manifest(corpus_dir), key=lambda c: c["id"])
 
     seen_days = {shift_day(c["start"]) for c in clips}
-    empty = sorted(set(held_out) - seen_days)
+    sealed = sorted(set(sealed) & set(held_out))                     # held out and not to be used yet
+    opened = sorted(set(sealed) & seen_days)
+    if opened:
+        raise DatasetError("sealed days have clips in this corpus: %s (select keeps them out; a day is "
+                           "unsealed in the sealed-days file, not by building on it)" % ", ".join(opened))
+    empty = sorted(set(held_out) - seen_days - set(sealed))
     ahead = [d for d in empty if d > max(seen_days, default="")]     # held out before it is recorded
     without = [s for s in ("test", "dev") if days[s] and not set(days[s]) & seen_days]
     if set(empty) - set(ahead) or without:
-        raise DatasetError("splits: no clips on %s" % ", ".join(empty))
+        raise DatasetError("splits: no clips on %s" % ", ".join(empty or sealed))
 
     excluded = collections.Counter()
     chosen = {s: [] for s in SPLITS}
@@ -301,6 +332,7 @@ def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TR
         "timezone": TIMEZONE,
         "days": days,
         "days_not_recorded_yet": ahead,
+        "days_sealed": sealed,
         "splits": stats_splits,
         "excluded": dict(excluded),
         "options": {"max_train_seconds": max_train_seconds, "gold_repeat": gold_repeat, "silver": silver,
