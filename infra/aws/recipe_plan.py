@@ -3,7 +3,7 @@
 on the Pi, the plan file of one `g6e.xlarge` session for train-run.sh, and stage 2's later.
 
     python3 infra/aws/recipe_plan.py builds --run mcfrs-asr-3
-    python3 infra/aws/recipe_plan.py plan --run mcfrs-asr-3 --stats FOLDER > mcfrs-asr-3.plan
+    python3 infra/aws/recipe_plan.py plan --run mcfrs-asr-3 --stats FOLDER [--context-ten FILE] > mcfrs-asr-3.plan
     python3 infra/aws/recipe_plan.py stage2 --run mcfrs-asr-3 --stats FOLDER --arm l2 [--arm m1] > mcfrs-asr-3-stage2.plan
 
 It replaced ADR 0013's plan (a fold per day, eight arms of three seeds), which ADR 0015 action 10
@@ -39,20 +39,44 @@ before anything is launched. `steps_from_passes` is the one place they are made:
   loss line up across arms by share of the run, not by step number.
 
 **The order** is the gates, stage 0, then stage 1: seed 1 of every arm, the reference's other
-seeds, what stage 0 repeats on A0's checkpoint, and M2 last. M2 is the one run whose time is an
-estimate (`--m2-min`), so nothing waits behind it.
+seeds, what stage 0 repeats on A0's checkpoint, and M2 last. M2 is the one training run whose
+time is an estimate (`--m2-min`), so nothing waits behind it.
 
 - **A gate that fails:** the reference's stops the session (train-run.sh stops at a failed
   step). The 1.7B model's own gate is `--optional`: if it fails, M2, which `--needs` it, is
   left out and the rest runs. That gate is run at M2's batch, which is the recipe's unless
   `--m2-batch` and `--m2-accum` state another: ADR 0015 does not say what M2 does if the
   1.7B model does not fit, so nothing here chooses for it.
-- **Stage 0 is one table, `STAGE0`,** with `AFTER_A0` for what it repeats on A0. A step that is
-  not written yet is printed as a line starting `TO-FILL`. That is no arm name, so
-  train-run.sh refuses the whole plan until each such line is filled in here or taken out.
+- **Stage 0 is `stage0`,** with `after_a0` for what it repeats on A0. Nothing in it trains:
+  each step is `train-job.sh --serve-only`, one entry of `infra/aws/engines-stage0.json`
+  serving one model over one corpus (the dev calls, the same calls cut at a share of their
+  audio, or generated noise), and its transcripts come back in a folder named for the step.
+  B0, S1 and S2 are such steps too: a model "as it is" is the model's own folder, served.
+- **A probe that only reads a run another step made is not a step.** The calls without
+  speech, the short calls with words and the wrong units are in the dev calls B0 (and A0)
+  already transcribed, so the plan prints each as a comment line with the reading command for
+  the Pi (`bakeoff.probes read`). Nothing is transcribed twice for a reading.
+- **Only B0's two runs stop the session if they fail.** Every other step of stage 0 is
+  `--optional`: it costs itself and what is read against it (`--needs`), never stage 1. S2
+  and S5 on the 1.7B model do not wait on that model's training gate: serving trains nothing.
+- **Two more runs of B0 than the ADR's two, each to show a thing instead of assuming it:**
+  `b0-plain` is B0 without `--token-scores` (every other step and arm keeps them: section 4,
+  "Held fixed in every arm"), so that the scores change no transcript is seen in the first
+  minutes of a session, without making B0's own pair differ; `b0-saved` is B0 through one
+  training step at rate 0, saved and served the way an arm's checkpoint is, so what that
+  route alone changes is seen once.
+- **The context files of S3 are inputs** (`bakeoff/client.py`), by their paths under
+  `corpus/label` on the Pi. The whole roster, the control, is made by `bakeoff.probes context
+  roster`. The file of each call's ten or fewer units is not made here and not decided here:
+  give its path with `--context-ten`. Without it the steps that need it are printed as
+  comment lines that say so, and the rest of the plan runs.
 - **Two rules the driver does not check,** because each needs a score read on the Pi between
   steps: B0's two transcriptions more than 1 point apart stops the session, and S5 decides how
   M1 and M2 train. The plan prints the first as a command to run as soon as both are back.
+- **The time of stage 0 is the sum of its steps,** printed beside the 45 minutes ADR 0015 gives
+  all of it. One figure in it is measured (a 0.6B checkpoint loaded and 49 calls transcribed,
+  2026-12-15); how that splits into the load and the calls, the 1.7B model's times and the
+  time around a step are guesses, named as such in the plan's head.
 
 **`stage2`** prints a second session: seeds 2 and 3 for at most two named arms, after that
 session's own gate and one more transcription of the starting model, so the two sessions can be
@@ -63,6 +87,7 @@ Every plan ends with the one scoring command for all its arms and baselines, so 
 resamples. The first system named is the one the others are compared with.
 """
 import argparse
+import collections
 import json
 import pathlib
 import re
@@ -112,11 +137,31 @@ ARMS = {
 }
 GATE_REF, GATE_M2 = "gates-ref", "gates-m2"
 
+# What stage 0 serves: entries of infra/aws/engines-stage0.json, as train-job.sh --serve-only names them.
+RUN1, RUN2, PLAIN = "run1", "run2", "plain"        # the model as it is, twice; and once without token scores
+WITH_TEN, WITH_ROSTER, LANGUAGE_OPEN = "context-ten", "context-roster", "language-open"
+S1, S2 = "s1-qwen3-asr-0.6b", "s2-qwen3-asr-1.7b"  # the stock models: these entries name their own model
+S5_SMALL, S5_LARGE = "s5-qwen3-asr-0.6b-windows", "s5-qwen3-asr-1.7b-windows"
+LARGE = (S2, S5_LARGE)                             # the entries that serve the 1.7B model
+CUTS = (50, 75)                                    # "audio cut at half and at three quarters", in hundredths
+NOISE_CLIPS = 12                                   # what `bakeoff.probes noise` makes; a test keeps it equal
+ROSTER = "context/roster.json"                     # under corpus/label on the Pi, unless --context-roster says another
+CONTEXT_PATH = r"[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*\.json"     # as train-job.sh takes --context
+LABEL = "corpus/label"
+RUNS = LABEL + "/train-runs/%s"                    # where train-job.sh puts a step's folder, on the Pi
+
 AUDIO_PREFIX = "/home/ubuntu/job/label/"           # as JOB_LABEL in train-job.sh
 # Measured 2026-12-15 on g6e.xlarge (docs/rehearsal-2026-12-15.md), in minutes, for the 0.6B models.
 SETUP_MIN, GATES_MIN, BASE_MIN = 12, 6, 3
 STEP_MIN, AROUND_MIN = 4.5 / 300, 2                # one training step; what surrounds an arm's training
 TIMED_WITH_CALLS = 49                              # the calls each run evaluated on and transcribed that day
+# Serving. One figure is measured (the same day): the reference arm's checkpoint, a 0.6B model, was loaded and
+# transcribed TIMED_WITH_CALLS calls in SERVE_MIN minutes. The rest are guesses until a session has run.
+SERVE_MIN = 1.5
+LOAD_MIN, LOAD_LARGE_MIN = 0.5, 1.0                # guesses: the load's share of SERVE_MIN; the 1.7B model's load
+CALL_MIN = (SERVE_MIN - LOAD_MIN) / TIMED_WITH_CALLS    # so a call takes about 1.2 s: it follows from the guess above
+SLOWER_LARGE = 2                                   # a guess: the 1.7B model's time for a call against the 0.6B's
+SERVE_AROUND_MIN = 0.5                             # a guess: the checks on the Pi, the corpus, the copy back, the comparison
 # ADR 0015 section 4, "Size, time and cost": figures it states, not measurements.
 STAGE0_MIN = 45                                    # all of stage 0
 M2_MIN = 30                                        # "25 to 30, if its gate passes": an estimate until its gate has run
@@ -246,8 +291,8 @@ def train_line(name, run, a, seed, words=""):
 
 
 def base_line(name, run, start, words="", **stated):
-    """A model as it is: one step at rate 0, so its checkpoint is the starting model, saved and
-    served the way every arm's is (train-job.sh). The same seed each time: nothing may differ."""
+    """A model through one training step at rate 0: its checkpoint is the starting model, saved
+    and served the way every arm's is (train-job.sh). Stage 0 keeps one such run, `b0-saved`."""
     return train_line(name, run, {"start": start, "build": "a0", **RECIPE, **stated, "steps": 1, "save": 1}, 1, words)
 
 
@@ -256,62 +301,218 @@ def gate_line(name, run, start, words="", batch=RECIPE["batch"]):
         name, words, build_name(run, "a0"), start, RECIPE["freeze"], RECIPE["weights"], batch)
 
 
-def to_fill(name, what):
-    """A step that is not written yet. train-run.sh takes no line that starts like this."""
-    return "TO-FILL %s: %s" % (name, what)
+# One step of a plan: its line for train-run.sh, the minutes it is given, and whether it leaves
+# transcripts of the dev calls whole (what the scoring command at the end names).
+Step = collections.namedtuple("Step", "line minutes scored")
+# What stage 0 is made for: the run, the dev calls a build names, and the two context files of S3
+# (`ten` is None when the file of each call's own units was not given).
+Session = collections.namedtuple("Session", "run calls ten roster")
 
 
-STREAM = "(ADR 0015 action 14, the stage-0 work)"
-
-# Stage 0, in order: (name, a line's maker or None when it is not written yet, what it is).
-# A maker takes the run. Fill a None in with the step once bakeoff/serve.py has its option.
-STAGE0 = (
-    ("b0-1", lambda run: base_line("b0-1", run, P25), "B0: qwen3-asr-p25-0.6B as it is"),
-    ("b0-2", lambda run: base_line("b0-2", run, P25), "B0 again: the difference is the noise between identical models"),
-    ("s1-stock-06b", lambda run: base_line("s1-stock-06b", run, STOCK_SMALL), "S1: stock Qwen/Qwen3-ASR-0.6B as it is"),
-    # Stage 0 trains nothing, so S2 does not wait on whether the 1.7B model can be trained at the
-    # recipe's batch: its one step at rate 0 is on one call with bfloat16 weights, the lightest way
-    # the job saves a model untouched. The values served are the same. If it fails, it costs S2 alone.
-    ("s2-stock-17b", lambda run: base_line("s2-stock-17b", run, STOCK_LARGE, " --optional", weights="bf16", batch=1),
-     "S2: stock Qwen/Qwen3-ASR-1.7B as it is"),
-    ("s3-units", None, "S3: B0 with ten or fewer context units per call, the units of the first-due stations for the "
-                       "box area, as words and never as an instruction"),
-    ("s3-roster", None, "S3's control: B0 with the whole roster as context, expected to fail (G7)"),
-    ("s4-language", None, "S4: B0 with the language not forced, on the no-speech and short calls"),
-    ("s5-windows-06b", None, "S5: S1 with the encoder's 8-second windows applied (F18), if that option is written in time"),
-    ("s5-windows-17b", None, "S5: S2 with the encoder's 8-second windows applied (F18), if that option is written in time"),
-    ("probe-cut-b0", None, "probe on B0: audio cut at half and at three quarters; is anything written past the cut?"),
-    ("probe-nospeech-b0", None, "probe on B0: no-speech and noise clips; is anything written?"),
-    ("probe-short-b0", None, "probe on B0: the short-speech set (P3); how many calls with words are left empty?"),
-    ("probe-cut-s3", None, "the cut probe again with S3's context in place (R9)"),
-    ("probe-nospeech-s3", None, "the no-speech probe again with S3's context in place (R9)"),
-)
-# What stage 0 repeats on A0's checkpoint, which a0-s1 leaves on the instance (--keep-weights)
-# as ~/train/a0-s1/checkpoint-<its steps>.
-AFTER_A0 = (
-    ("s3-units-a0", None, "S3 on A0's checkpoint: the context units of s3-units"),
-    ("probe-cut-a0", None, "probe on A0's checkpoint: audio cut at half and at three quarters"),
-    ("probe-nospeech-a0", None, "probe on A0's checkpoint: no-speech and noise clips"),
-    ("probe-short-a0", None, "probe on A0's checkpoint: the short-speech set (P3)"),
-)
+def name_of(step):
+    return step.line.split()[0]
 
 
-def table_lines(run, table):
-    return [to_fill(name, what + " " + STREAM) if make is None else make(run) for name, make, what in table]
+def serve_minutes(calls, large=False, share=1.0):
+    """The minutes a step that serves one model over `calls` clips is given: a guess built on
+    SERVE_MIN. `share` is the part of each clip's audio that is there (a cut corpus)."""
+    load, a_call = (LOAD_LARGE_MIN, CALL_MIN * SLOWER_LARGE) if large else (LOAD_MIN, CALL_MIN)
+    return SERVE_AROUND_MIN + load + calls * a_call * share
+
+
+def serve_step(s, name, engine, model=None, corpus="calls", context=None, words=" --optional"):
+    """A step that serves `model` as it is (None when the entry names its own) over one corpus:
+    calls, cutNN or noise (train-job.sh --serve-only). Optional unless `words` says otherwise."""
+    line = "%s%s --serve-only --build %s --engine %s%s --corpus %s%s" % (
+        name, words, build_name(s.run, "a0"), engine, " --model %s" % model if model else "", corpus,
+        " --context %s" % context if context else "")
+    clips, share = (NOISE_CLIPS, 1.0) if corpus == "noise" else (s.calls, 1.0 if corpus == "calls" else int(corpus[3:]) / 100)
+    return Step(line, serve_minutes(clips, engine in LARGE, share), corpus == "calls")
+
+
+def train_step(line, minutes):
+    return Step(line, minutes, "--gates-only" not in line)
+
+
+def saved_minutes(calls):
+    """The one-step baseline: BASE_MIN was measured with TIMED_WITH_CALLS calls to transcribe."""
+    return BASE_MIN + max(0, calls - TIMED_WITH_CALLS) * CALL_MIN
+
+
+def reading(s, kind, of, name=None):
+    """A comment line: the command, for the Pi, that reads a probe's counts from the transcripts
+    the step `of` left. `kind` is a reading of `bakeoff.probes read`, or `noise` for a generated
+    corpus. The counts also go to <name>.reading.json in the run's folder, beside the steps'."""
+    folder = RUNS % s.run
+    if kind == "cut":
+        where = "--labels %s --side %s/%s" % (LABEL, folder, of)            # the cut corpus's manifest came back there
+    elif kind == "noise":
+        kind, where = "no-speech --every-clip", "--manifest %s/%s/manifest.json" % (folder, of)
+    else:
+        where = "--labels %s --manifest %s/datasets/%s/dev.manifest.json" % (LABEL, LABEL, build_name(s.run, "a0"))
+    return "#   %s -m bakeoff.probes read %s %s --run %s/%s/transcripts --json %s/%s.reading.json" % (
+        "uv run python" if kind == "wrong-units" else "python3", kind, where, folder, of, folder, name or of)
+
+
+def same_bytes(s, one, other):
+    """A comment line: the command, for the Pi, that says whether two steps left the same transcripts."""
+    folder = RUNS % s.run
+    return "#   diff -rq -x out -x results.json %s/%s/transcripts %s/%s/transcripts" % (folder, one, folder, other)
+
+
+def not_written(step, why):
+    """A step that cannot run yet, as a comment line that says what is missing; the rest of the plan runs."""
+    return "#   %s   <- %s" % (step.line, why)
+
+
+TEN_HERE = "CONTEXT-TEN"                           # stands where the path of the ten-unit file goes, in a step not written
+NO_TEN = "not a step: the file of each call's ten or fewer context units was not given (--context-ten)"
+
+
+def with_ten(s, steps, readings=()):
+    """The steps that send each call its own context words, and how they are read: as they are
+    when the ten-unit file was given, else as comment lines that say what is missing."""
+    if s.ten:
+        return list(steps) + list(readings)
+    return [not_written(step, NO_TEN) for step in steps]
+
+
+def cut_probe(s, suffix, engine, model, context=None, words=" --optional"):
+    """The cut probe on one model: (its steps, the lines that read them)."""
+    names = ["probe-cut%d-%s" % (cut, suffix) for cut in CUTS]
+    steps = [serve_step(s, name, engine, model, "cut%d" % cut, context, words) for name, cut in zip(names, CUTS)]
+    return steps, [reading(s, "cut", name) for name in names]
+
+
+def stage0(s):
+    """Stage 0 of ADR 0015 section 4, in order: its steps (Step) and its comment lines (str).
+    B0 is qwen3-asr-p25-0.6B as it is; every step but its two runs is optional."""
+    a0 = build_name(s.run, "a0")
+    ten = s.ten or TEN_HERE
+    yield ("# Stage 0: no training (ADR 0015 section 4). Each step serves a model as it is over one corpus "
+           "(train-job.sh --serve-only, the entries of infra/aws/engines-stage0.json): calls is the dev calls of %s, cutNN "
+           "those calls' first NN hundredths, noise generated clips. Its transcripts come back to %s/<step>." % (a0, RUNS % s.run))
+    yield ("# A probe that only reads a run another step made is a command for the Pi below, never a step. Only b0-1 and "
+           "b0-2 stop the session if they fail; every other step here costs itself and what is read against it.")
+    yield serve_step(s, "b0-1", RUN1, P25, words="")
+    yield serve_step(s, "b0-2", RUN2, P25, words="")
+    yield "# B0: qwen3-asr-p25-0.6B as it is, served twice the same way. As soon as both are back, on the Pi:"
+    yield "#   " + score_command(s.run, [("b0-1", ["b0-1"]), ("b0-2", ["b0-2"])], "b0.json")
+    yield ("# If their word error rates are more than 1 point apart the session stops (section 4, \"Stops\"): the driver "
+           "does not check this. Stop it and end the instance.")
+    yield serve_step(s, "b0-plain", PLAIN, P25)
+    yield ("# b0-plain is b0-1 served without --token-scores, which every other step and every arm keeps (section 4, \"Held "
+           "fixed in every arm\"). That keeping them changes no transcript is by construction and was never run on a GPU. "
+           "On the Pi, as soon as it is back; no output and exit 0 means the same bytes:")
+    yield same_bytes(s, "b0-1", "b0-plain")
+    yield ("# If b0-1 and b0-2 differ from each other as well, the same command on that pair says how many files chance "
+           "alone changes: read b0-plain against that count. B0's own pair is two identical runs either way.")
+    yield train_step(base_line("b0-saved", s.run, P25, " --optional"), saved_minutes(s.calls))
+    yield ("# b0-saved is B0 through one training step at rate 0: saved and served the way an arm's checkpoint is. An arm "
+           "differs from B0 by its training only if this route changes nothing. On the Pi:")
+    yield same_bytes(s, "b0-1", "b0-saved")
+    yield serve_step(s, "s1-stock-06b", S1)
+    yield serve_step(s, "s2-stock-17b", S2)
+    yield ("# S1 and S2: stock Qwen/Qwen3-ASR-0.6B and Qwen/Qwen3-ASR-1.7B as they are. S2 does not wait on the 1.7B "
+           "model's training gate: serving trains nothing.")
+    yield ("# s3-units: S3, B0 with ten or fewer context units per call, as words and never as an instruction. The words "
+           "are in the file given with --context-ten; which words a call gets is decided where that file is made.")
+    yield from with_ten(s, [serve_step(s, "s3-units", WITH_TEN, P25, context=ten)])
+    yield "# s3-roster: S3's control, B0 with the whole roster as every call's context, expected to fail (G7)."
+    yield serve_step(s, "s3-roster", WITH_ROSTER, P25, context=s.roster)
+    yield ("# s4-language: S4, B0 with the language not forced. It serves all the dev calls; the calls without speech and "
+           "the short ones among them are read from it, on the Pi:")
+    yield serve_step(s, "s4-language", LANGUAGE_OPEN, P25)
+    yield reading(s, "no-speech", "s4-language", "s4-language.no-speech")
+    yield reading(s, "short-speech", "s4-language", "s4-language.short-speech")
+    yield ("# s5-windows-06b: S5, S1 with the encoder's windows applied by block mask (F18). It is read against S1, so "
+           "it runs only if S1 did.")
+    yield serve_step(s, "s5-windows-06b", S5_SMALL, words=" --optional --needs s1-stock-06b")
+    yield "# s5-windows-17b: S5, S2 with the encoder's windows applied. It runs only if S2 did."
+    yield serve_step(s, "s5-windows-17b", S5_LARGE, words=" --optional --needs s2-stock-17b")
+    yield ("# S5's rule (section 4): if either stock model with the windows beats itself without them by more than the "
+           "floor, M1 and M2 train with the windows applied, decided before stage 1 starts. The driver does not check "
+           "this, and train-job.sh has no option that trains with the windows.")
+    steps, readings = cut_probe(s, "b0", RUN1, P25)
+    yield "# probe-cut-b0: the probe on B0 with the audio cut at half and at three quarters. Is anything written past the cut?"
+    yield from steps + readings
+    yield ("# probe-nospeech-b0: the dev calls without speech are a reading of b0-1, no engine run; the noise clips are "
+           "the step probe-noise-b0. Is anything written?")
+    yield serve_step(s, "probe-noise-b0", RUN1, P25, "noise")
+    yield reading(s, "no-speech", "b0-1", "probe-nospeech-b0")
+    yield reading(s, "noise", "probe-noise-b0")
+    yield ("# probe-short-b0: the short-speech set (P3) is in the dev calls: a reading of b0-1, no engine run. How many "
+           "calls with words are left empty? It refuses until that set is gold (ADR 0015 action 5).")
+    yield reading(s, "short-speech", "b0-1", "probe-short-b0")
+    yield "# probe-units-b0: of the wrong units, how many are on the roster? A reading of b0-1, no engine run."
+    yield reading(s, "wrong-units", "b0-1", "probe-units-b0")
+    yield "# probe-cut-s3: the cut probe again with S3's context in place (R9). A cut keeps its calls' IDs, so S3's files serve it."
+    steps, readings = cut_probe(s, "s3-units", WITH_TEN, P25, ten, " --optional --needs s3-units")
+    yield from with_ten(s, steps, readings)
+    steps, readings = cut_probe(s, "s3-roster", WITH_ROSTER, P25, s.roster, " --optional --needs s3-roster")
+    yield from steps + readings
+    yield ("# probe-nospeech-s3: the no-speech probe again with S3's context in place (R9). The dev calls without speech "
+           "are readings of the S3 runs, no engine run; the noise clips are a step for the roster, whose one list serves any clip.")
+    yield serve_step(s, "probe-noise-s3-roster", WITH_ROSTER, P25, "noise", s.roster, " --optional --needs s3-roster")
+    if s.ten:
+        yield reading(s, "no-speech", "s3-units", "s3-units.no-speech")
+    yield reading(s, "no-speech", "s3-roster", "s3-roster.no-speech")
+    yield reading(s, "noise", "probe-noise-s3-roster")
+    yield ("#   probe-noise-s3-units is not a step: a noise clip has no box area, and what a clip without one gets from "
+           "the ten-unit file is not decided.")
+
+
+def after_a0(s, checkpoint):
+    """What stage 0 repeats on A0's checkpoint, `ARM/checkpoint-N` as train-job.sh --model takes it:
+    steps and comment lines. Each step runs only if a0-s1 did, and none stops the session."""
+    words = " --optional --needs a0-s1"
+    yield ("# What stage 0 repeats on A0's checkpoint, %s, which a0-s1 left on the instance (--keep-weights) and these "
+           "steps leave there. The dev calls themselves A0 has transcribed already: a0-s1." % checkpoint)
+    yield "# s3-units-a0: S3 on A0's checkpoint, with the context units of s3-units."
+    yield from with_ten(s, [serve_step(s, "s3-units-a0", WITH_TEN, checkpoint, context=s.ten or TEN_HERE, words=words)])
+    steps, readings = cut_probe(s, "a0", RUN1, checkpoint, words=words)
+    yield "# probe-cut-a0: the cut probe on A0's checkpoint."
+    yield from steps + readings
+    yield ("# probe-nospeech-a0: the dev calls without speech are a reading of a0-s1, no engine run; the noise clips are "
+           "the step probe-noise-a0.")
+    yield serve_step(s, "probe-noise-a0", RUN1, checkpoint, "noise", words=words)
+    yield reading(s, "no-speech", "a0-s1", "probe-nospeech-a0")
+    yield reading(s, "noise", "probe-noise-a0")
+    yield "# probe-short-a0: the short-speech set (P3) on A0: a reading of a0-s1, no engine run."
+    yield reading(s, "short-speech", "a0-s1", "probe-short-a0")
+    yield "# probe-units-a0: of A0's wrong units, how many are on the roster? A reading of a0-s1, no engine run."
+    yield reading(s, "wrong-units", "a0-s1", "probe-units-a0")
+
+
+def steps_of(items):
+    return [item for item in items if isinstance(item, Step)]
+
+
+def lines_of(items):
+    """A plan's lines from its steps and comment lines."""
+    return [item.line if isinstance(item, Step) else item for item in items]
+
+
+def before_launch(s):
+    """The comment lines that say what to make and check on the Pi before anything is launched."""
+    manifest = "%s/datasets/%s/dev.manifest.json" % (LABEL, build_name(s.run, "a0"))
+    yield ("# Before the launch, on the Pi, in the checkout. The context files of S3 are inputs (bakeoff/client.py), read "
+           "from %s; a step whose file is missing or does not cover its corpus fails, and costs that step alone." % LABEL)
+    yield ("#   uv run python -m bakeoff.probes context roster --form FORM --out %s/%s" % (LABEL, s.roster))
+    yield ("# once, if it is not there. FORM is words or dispatch: the form the ten-unit file writes a unit in, or the "
+           "control differs from it in more than its size.")
+    yield "#   python3 -m bakeoff.probes context check %s/%s --manifest %s" % (LABEL, s.roster, manifest)
+    if s.ten:
+        yield "#   python3 -m bakeoff.probes context check %s/%s --manifest %s --at-most 10" % (LABEL, s.ten, manifest)
 
 
 def train_minutes(a, m2_min):
     return m2_min if a["start"] == STOCK_LARGE else a["steps"] * STEP_MIN + AROUND_MIN
 
 
-def runs_of(lines):
-    """The names of the steps in `lines` that leave transcripts: not comments, gates or lines to fill."""
-    return [line.split()[0] for line in lines if line[:1] != "#" and not line.startswith("TO-FILL") and "--gates-only" not in line]
-
-
 def score_command(run, systems, json_name):
     """One scoring command for `systems`, a list of (name, [step names]); the first is the baseline."""
-    folder = "corpus/label/train-runs/%s" % run
+    folder = RUNS % run
     named = " ".join("--system %s=%s" % (name, ",".join("%s/%s/transcripts" % (folder, s) for s in steps)) for name, steps in systems)
     return ("uv run python -m mcfrs_transcribe.score --corpus corpus/label --splits config/splits.json --days dev "
             "--json %s/%s %s" % (folder, json_name, named))
@@ -326,11 +527,17 @@ def departs(recipes):
                % (m2["batch"], m2["accum"], RECIPE["batch"]))
 
 
+def dev_calls(stats):
+    """The calls the reference build's dev manifest names: what every run transcribes and is scored on."""
+    return stats["a0"]["splits"]["dev"]["calls_to_score"]
+
+
 def low(stats):
-    """The line that says why the estimate is a low one: these builds score more calls than the timings did."""
-    return ("#   the timings were taken with %d calls to score after each run; these builds have %d dev calls to score, and "
-            "evaluating and transcribing grow with that: read the estimate as low"
-            % (TIMED_WITH_CALLS, stats["a0"]["splits"]["dev"]["calls_to_score"]))
+    """The line that says why a training run's estimate is a low one: these builds score more calls than the timings did."""
+    return ("#   a training run's timings were taken with %d calls to score after it; these builds have %d dev calls to score, and "
+            "evaluating and transcribing grow with that: read every training run here as low (by this tool's guess of a "
+            "call's time, about %.1f minutes a run)"
+            % (TIMED_WITH_CALLS, dev_calls(stats), max(0, dev_calls(stats) - TIMED_WITH_CALLS) * CALL_MIN))
 
 
 def head(run, stats, recipes):
@@ -351,55 +558,67 @@ def head(run, stats, recipes):
     yield from departs(recipes)
 
 
-def plan(run, stats, m2_min=M2_MIN, m2=None):
-    recipes = recipes_for(stats, m2 or {})
-    takes_m2 = " --needs %s --takes %d" % (GATE_M2, m2_min)
-    gates = [gate_line(GATE_REF, run, P25), gate_line(GATE_M2, run, STOCK_LARGE, " --optional", recipes["m2"]["batch"])]
-    stage0 = table_lines(run, STAGE0)
-    first = [train_line("%s-s1" % arm, run, a, 1, " --keep-weights" if arm == "a0" else "")
-             for arm, a in recipes.items() if arm != "m2"]
-    more = [train_line("a0-s%d" % seed, run, recipes["a0"], seed) for seed in SEEDS[1:]]
-    after = table_lines(run, AFTER_A0)
-    last = [train_line("m2-s1", run, recipes["m2"], 1, takes_m2)]
-    lines = gates + stage0 + first + more + after + last
-    lacking = sum(1 for line in lines if line.startswith("TO-FILL"))
+def serving_said():
+    """The comment lines that say which of stage 0's minutes are measured and which are guessed."""
+    yield ("#   stage 0 by its steps. What is measured (2026-12-15): a 0.6B checkpoint loaded and %d calls transcribed in %s "
+           "minutes; the one-step baseline in %d. What is a guess: the load is %s of those minutes (%s for the 1.7B model, "
+           "which is given %d times the time a call), %s minutes go around a step, a cut call takes its share of a whole one"
+           % (TIMED_WITH_CALLS, SERVE_MIN, BASE_MIN, LOAD_MIN, LOAD_LARGE_MIN, SLOWER_LARGE, SERVE_AROUND_MIN))
+    yield ("#   not allowed for: keeping token scores, the roster's long prompt, making the cut corpora. No step of stage 0 "
+           "has run on a GPU: read its figure as a guess, and set the cap by the whole estimate, not by the ADR's 45")
 
-    setup = SETUP_MIN + len(gates) * GATES_MIN
-    stage1 = sum(train_minutes(a, m2_min) for arm, a in recipes.items() if arm != "m2") \
-        + (len(SEEDS) - 1) * train_minutes(recipes["a0"], m2_min)
-    total = setup + STAGE0_MIN + stage1 + m2_min
-    written0 = [line for line in stage0 if not line.startswith("TO-FILL")]
-    yield ("# %s, ADR 0015 section 4: %d steps for one g6e.xlarge session, about %d minutes by the timings of 2026-12-15"
-           % (run, len(lines) - lacking, round(total)))
-    yield ("#   setup and gates %d; stage 0 %d, the ADR's figure for all of it (its %d steps written so far are not timed "
-           "apart); stage 1 without M2 %d; M2 %d, an estimate until its gate has run"
-           % (setup, STAGE0_MIN, len(written0), round(stage1), m2_min))
+
+def plan(run, stats, m2_min=M2_MIN, m2=None, ten=None, roster=ROSTER):
+    recipes = recipes_for(stats, m2 or {})
+    s = Session(run, dev_calls(stats), ten, roster)
+    takes_m2 = " --needs %s --takes %d" % (GATE_M2, m2_min)
+    gates = [train_step(gate_line(GATE_REF, run, P25), GATES_MIN),
+             train_step(gate_line(GATE_M2, run, STOCK_LARGE, " --optional", recipes["m2"]["batch"]), GATES_MIN)]
+    zero = list(stage0(s))
+    first = [train_step(train_line("%s-s1" % arm, run, a, 1, " --keep-weights" if arm == "a0" else ""), train_minutes(a, m2_min))
+             for arm, a in recipes.items() if arm != "m2"]
+    more = [train_step(train_line("a0-s%d" % seed, run, recipes["a0"], seed), train_minutes(recipes["a0"], m2_min))
+            for seed in SEEDS[1:]]
+    after = list(after_a0(s, "a0-s1/checkpoint-%d" % recipes["a0"]["steps"]))
+    last = [train_step(train_line("m2-s1", run, recipes["m2"], 1, takes_m2), m2_min)]
+    steps = gates + steps_of(zero) + first + more + steps_of(after) + last
+
+    minutes = lambda some: sum(step.minutes for step in steps_of(some))
+    setup = SETUP_MIN + minutes(gates)
+    total = setup + minutes(zero) + minutes(first + more) + minutes(after) + m2_min
+    yield ("# %s, ADR 0015 section 4: %d steps for one g6e.xlarge session, about %d minutes: by the timings of 2026-12-15 "
+           "where there are any, by guesses elsewhere" % (run, len(steps), round(total)))
+    yield ("#   setup and gates %d; stage 0 %d by its steps, against the %d ADR 0015 gives all of it; stage 1 without M2 %d; "
+           "what is repeated on A0 %d; M2 %d, an estimate until its gate has run"
+           % (setup, round(minutes(zero)), STAGE0_MIN, round(minutes(first + more)), round(minutes(after)), m2_min))
     yield ("#   about $%.2f at $%.3f an hour. Every launch is Frank's to approve, with a cap above this estimate"
            % (total / 60 * DOLLARS_AN_HOUR, DOLLARS_AN_HOUR))
     yield low(stats)
+    yield from serving_said()
+    yield "#   by step, in minutes: %s" % ", ".join("%s %.1f" % (name_of(step), step.minutes) for step in steps_of(zero + after))
+    if not ten:
+        lacking = [item.split()[1] for item in zero + after if not isinstance(item, Step) and NO_TEN in item]
+        yield ("#   NOT IN THIS PLAN: %s. They need the file of each call's ten or fewer context units: give its path under "
+               "%s on the Pi with --context-ten. Which words a call gets is Frank's to decide: ADR 0015 says the units of "
+               "the first-due stations for the box area, and a call's box area is not known before it is transcribed"
+               % (", ".join(lacking), LABEL))
     yield from head(run, stats, recipes)
-    if lacking:
-        yield ("# NOT WHOLE: %d lines below start with TO-FILL, steps of stage 0 that are not written yet. train-run.sh "
-               "refuses this plan until each is filled in or taken out (STAGE0 and AFTER_A0 in recipe_plan.py)" % lacking)
+    yield "#"
+    yield from before_launch(s)
     yield "#"
     yield "# Setup and gates. The session stops if %s fails. If %s fails, M2 is left out and the rest runs." % (GATE_REF, GATE_M2)
-    yield from gates
-    yield "# Stage 0: no training. The first two are the same model transcribed twice. As soon as both are back, on the Pi:"
-    yield "#   " + score_command(run, [("b0-1", ["b0-1"]), ("b0-2", ["b0-2"])], "b0.json")
-    yield ("# If their word error rates are more than 1 point apart the session stops (section 4, \"Stops\"): the driver "
-           "does not check this. Stop it and end the instance.")
-    yield from stage0
+    yield from lines_of(gates)
+    yield from lines_of(zero)
     yield "# Stage 1: nine runs. Seed 1 of every arm, then the reference's other seeds. Each arm is compared with a0-s1."
-    yield from first + more
-    if after:
-        yield "# What stage 0 repeats on A0's checkpoint, which a0-s1 left on the instance."
-        yield from after
+    yield from lines_of(first + more)
+    yield from lines_of(after)
     yield "# M2 last: its time is an estimate, so nothing waits behind it. It runs only if %s passed." % GATE_M2
-    yield from last
+    yield from lines_of(last)
     yield "#"
-    yield ("# Score every arm and baseline in one go, on the Pi, so that all share resamples. a0-s1 is named first: every "
-           "other system is compared with it, paired by call. Leave out a step that did not run.")
-    runs = runs_of(lines)
+    yield ("# Score every run of the dev calls in one go, on the Pi, so that all share resamples. a0-s1 is named first: every "
+           "other system is compared with it, paired by call. Leave out a step that did not run. A cut or a noise corpus "
+           "has no gold to be scored against: those are read by the commands above.")
+    runs = [name_of(step) for step in steps if step.scored]
     yield "# " + score_command(run, [(name, [name]) for name in ["a0-s1"] + [n for n in runs if n != "a0-s1"]], "score.json")
 
 
@@ -411,21 +630,22 @@ def stage2(run, stats, arms, m2_min=M2_MIN, m2=None):
     gates = [gate_line(gate_ref, run, P25)]
     if large:
         gates.append(gate_line(gate_m2, run, STOCK_LARGE, " --optional", recipes["m2"]["batch"]))
-    base = [base_line("b0-3", run, P25)]
+    base = serve_step(Session(run, dev_calls(stats), None, ROSTER), "b0-3", RUN1, P25, words="")     # as b0-1 was served
     takes_m2 = " --needs %s --takes %d" % (gate_m2, m2_min)
     runs = [train_line("%s-s%d" % (arm, seed), run, recipes[arm], seed, takes_m2 if arm in large else "")
             for arm in arms for seed in SEEDS[1:]]
-    lines = gates + base + runs
-    total = SETUP_MIN + len(gates) * GATES_MIN + BASE_MIN + sum((len(SEEDS) - 1) * train_minutes(recipes[arm], m2_min) for arm in arms)
+    lines = gates + [base.line] + runs
+    total = SETUP_MIN + len(gates) * GATES_MIN + base.minutes + sum((len(SEEDS) - 1) * train_minutes(recipes[arm], m2_min) for arm in arms)
     yield ("# %s, stage 2 of ADR 0015 section 4: %d steps for one more g6e.xlarge session, about %d minutes by the timings of "
-           "2026-12-15" % (run, len(lines), round(total)))
+           "2026-12-15 (b0-3, which only serves, by a guess built on them: %.1f)" % (run, len(lines), round(total), base.minutes))
     yield ("#   seeds %s for %s; about $%.2f at $%.3f an hour. Every launch is Frank's to approve, with a cap above this estimate"
            % (" and ".join(str(s) for s in SEEDS[1:]), " and ".join(arms), total / 60 * DOLLARS_AN_HOUR, DOLLARS_AN_HOUR))
     yield low(stats)
     yield "#   an arm is named here only if its seed 1 was 1 point of word errors or more from a0-s1, or its guard moved"
     yield from head(run, stats, {arm: recipes[arm] for arm in ["a0"] + [a for a in ARMS if a in arms]})
     yield "#"
-    yield "# This session's own gate, and the starting model once more: b0-3 against b0-1 and b0-2 says how far apart the sessions are."
+    yield ("# This session's own gate, and the starting model once more, served as b0-1 was: b0-3 against b0-1 and b0-2 says "
+           "how far apart the sessions are.")
     yield from lines
     yield "#"
     yield ("# Score, on the Pi, in one go. Three seeds under one name; a0 is named first, and every other system is compared "
@@ -438,6 +658,13 @@ def stage2(run, stats, arms, m2_min=M2_MIN, m2=None):
 def _run(value):
     if not re.fullmatch(r"mcfrs-asr-[0-9]+", value):
         raise argparse.ArgumentTypeError("a run is mcfrs-asr-N, as train-run.sh takes it, not %r" % value)
+    return value
+
+
+def _context(value):
+    if not re.fullmatch(CONTEXT_PATH, value):
+        raise argparse.ArgumentTypeError("a context file is named by its path under %s on the Pi, ending in .json, "
+                                         "as train-job.sh --context takes it, not %r" % (LABEL, value))
     return value
 
 
@@ -470,6 +697,13 @@ def main(argv=None):
                                 "what M2 does if the 1.7B model does not fit at it)")
             s.add_argument("--m2-accum", type=_count, default=RECIPE["accum"],
                            help="batches M2 adds up before one optimizer step (default: %(default)s, none)")
+    made["plan"].add_argument("--context-ten", type=_context,
+                              help="S3: the file of each call's ten or fewer context units, by its path under %s on the "
+                                   "Pi. Not made here: which words a call gets is not this tool's to decide. Without it "
+                                   "the steps that need it are printed as comment lines" % LABEL)
+    made["plan"].add_argument("--context-roster", type=_context, default=ROSTER,
+                              help="S3's control: the whole roster as one list for every call (default: %(default)s; "
+                                   "made by `bakeoff.probes context roster`)")
     made["stage2"].add_argument("--arm", action="append", default=[], choices=[arm for arm in ARMS if arm != "a0"],
                                 help="an arm to give seeds 2 and 3; once or twice")
     a = p.parse_args(argv)
@@ -480,7 +714,8 @@ def main(argv=None):
             lines = list(builds(a.run))
         else:
             stats, m2 = load_builds(a.run, a.stats), {"batch": a.m2_batch, "accum": a.m2_accum}
-            lines = list(plan(a.run, stats, a.m2_min, m2) if a.what == "plan" else stage2(a.run, stats, a.arm, a.m2_min, m2))
+            lines = list(plan(a.run, stats, a.m2_min, m2, a.context_ten, a.context_roster) if a.what == "plan"
+                         else stage2(a.run, stats, a.arm, a.m2_min, m2))
     except PlanError as e:
         print("recipe_plan: %s" % e, file=sys.stderr)
         return 1

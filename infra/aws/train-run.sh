@@ -24,10 +24,15 @@
 #                   gates-m2 --optional --gates-only --start qwen3-asr-1.7b --freeze none --weights fp32
 #                   m2-s1 --needs gates-m2 --takes 30 --start qwen3-asr-1.7b --freeze none ...
 #               The first step cannot be optional: it sets the instance up.
+#               A step may be train-job.sh's --serve-only: a model served as it is over one
+#               corpus, nothing trained (stage 0 of ADR 0015 section 4). For example:
+#                   b0-1 --serve-only --engine run1 --model qwen3-asr-p25-0.6b
+#                   probe-cut50-b0 --optional --serve-only --engine run1 --model qwen3-asr-p25-0.6b --corpus cut50
 #   --out       a folder on the Mac for state.log (one line per event), each step's log,
 #               the GPU and CPU samples, and DONE (the last line, whatever happened)
 #   --no-keep   use no bucket at all. Without it every step gets --audio-from-s3 and every
-#               trained arm --keep-in-s3 (Frank, 2026-12-14: everything is kept), and the
+#               trained arm --keep-in-s3 (Frank, 2026-12-14: everything is kept; a gate and a
+#               step that only serves leave no checkpoint), and the
 #               run stops before its first step if the instance has no `aws` command
 #
 # What it does:
@@ -61,7 +66,7 @@ SSH_PAUSE=${TRAIN_RUN_SSH_PAUSE:-10}
 PULL_PAUSE=${TRAIN_RUN_PULL_PAUSE:-60}
 FIRST_MIN=${TRAIN_RUN_FIRST_MIN:-20}              # what the first step is assumed to need
 ID= IP= CAP= RUN= COMMIT= BUILD= PLAN= OUT= KEEP=--keep-in-s3 AUDIO=--audio-from-s3
-usage() { sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,59p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in --no-keep) KEEP= AUDIO=; shift; continue ;; esac
   [ $# -ge 2 ] || usage
@@ -177,7 +182,7 @@ for i in "${!NAMES[@]}"; do
   # shellcheck disable=SC2206
   opts=(${OPTS[$i]})
   keep=$KEEP
-  case " ${opts[*]} " in *" --gates-only "*) keep= ;; esac
+  case " ${opts[*]} " in *" --gates-only "*|*" --serve-only "*) keep= ;; esac     # neither leaves a checkpoint
   t0=$(date +%s)
   # shellcheck disable=SC2086
   "$JOB" --ip "$IP" --run "$RUN" --commit "$COMMIT" --build "$BUILD" --arm "$name" $SETUP $AUDIO $keep "${opts[@]}" \

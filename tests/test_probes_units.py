@@ -72,3 +72,46 @@ def test_a_run_without_its_transcripts_is_refused(tmp_path, capsys):
     root, _ = _corpus(tmp_path, [("%s, respond to 100 Main Street, 1432" % right, {"quality": "clear"})])
     assert probes.main(["read", "wrong-units", "--labels", str(root), "--run", str(_run(tmp_path, {}))]) == 2
     assert "1 of 1" in capsys.readouterr().err
+
+
+# The roster as S3's control (ADR 0015 section 4): `context roster`, from the same pinned roster.
+
+def test_the_roster_context_is_every_unit_on_the_pinned_roster_once(tmp_path, capsys):
+    out = tmp_path / "context" / "roster.json"
+    assert probes.main(["context", "roster", "--form", "dispatch", "--out", str(out)]) == 0
+    table = json.loads(out.read_text())
+    assert list(table) == ["*"]
+    assert table["*"] == sorted(silver_checks.roster()) and len(table["*"]) > 100
+    assert "%d units" % len(table["*"]) in capsys.readouterr().out
+
+
+def test_as_words_a_unit_is_written_as_the_style_guide_writes_it(tmp_path, capsys):
+    from mcfrs_api.parsers.unit import parse_unit
+
+    out = tmp_path / "roster.json"
+    assert probes.main(["context", "roster", "--form", "words", "--out", str(out)]) == 0
+    words = dict(zip(sorted(silver_checks.roster()), json.loads(out.read_text())["*"]))
+    assert len(set(words.values())) == len(words) == len(silver_checks.roster())       # no two units share their words
+    typed = [u for u in words if parse_unit(u).known]
+    lettered = next(u for u in typed if parse_unit(u).suffix)
+    plain = next(u for u in typed if not parse_unit(u).suffix)
+    assert words[plain] == "%s %d" % (parse_unit(plain).type, parse_unit(plain).number)
+    assert words[lettered].split()[-1][0] == lettered[-1] and words[lettered].split()[-1] != lettered[-1]   # "Bravo", not "B"
+    for unit in typed:                                   # the words name the same number and letter to the checks' reader
+        (read,) = silver_checks.units(words[unit])
+        assert read[-len(unit.lstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ")):] == unit.lstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), unit
+    said = capsys.readouterr().out
+    untyped = [u for u in words if not parse_unit(u).known]
+    assert ("%d have no type words" % len(untyped) in said) == bool(untyped)
+    for unit in untyped:                                 # as the guide writes a type said as letters: "PE 714"
+        assert words[unit].split()[0] == parse_unit(unit).prefix and unit in said
+
+
+def test_the_client_sends_the_roster_file_as_one_line_for_any_call(tmp_path):
+    from bakeoff import client
+
+    out = tmp_path / "roster.json"
+    assert probes.main(["context", "roster", "--form", "dispatch", "--out", str(out)]) == 0
+    line = client.context_for(out, "20261204T150000000Z_4005")
+    assert line.split(", ") == sorted(silver_checks.roster())
+    assert probes.main(["context", "roster", "--form", "dispatch", "--out", str(out)]) == 2      # made once

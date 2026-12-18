@@ -419,5 +419,109 @@ class TestCommandLine(ProbeCase):
         self.assertIn("uv run", err)
 
 
+# ------------------------------------------------------ the context files ----
+
+class TestRosterContext(unittest.TestCase):
+    """S3's control (ADR 0015 section 4): one list for every call, the whole roster. The
+    units and the way each is written as words are handed in, as the roster reading's are."""
+
+    UNITS = frozenset({"PE799", "A799B", "ZZ799"})          # on no roster; ZZ has no type in any table
+    WORDS = {"PE799": ("Paramedic Engine 799", True), "A799B": ("Ambulance 799 Bravo", True), "ZZ799": ("ZZ 799", False)}
+
+    def test_every_unit_once_under_the_entry_for_every_clip_in_the_rosters_own_form(self):
+        table, lacking = probes.roster_context(self.UNITS, "dispatch", self.WORDS.get)
+        self.assertEqual(table, {"*": ["A799B", "PE799", "ZZ799"]})
+        self.assertEqual(lacking, [])
+
+    def test_as_words_each_unit_is_written_by_the_function_given_and_those_without_type_words_are_named(self):
+        table, lacking = probes.roster_context(self.UNITS, "words", self.WORDS.get)
+        self.assertEqual(table, {"*": ["Ambulance 799 Bravo", "Paramedic Engine 799", "ZZ 799"]})    # in the roster's order
+        self.assertEqual(lacking, ["ZZ799"])
+
+    def test_the_client_reads_the_file_as_one_list_for_any_clip(self):
+        from bakeoff import client
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "roster.json"
+            table, _ = probes.roster_context(self.UNITS, "words", self.WORDS.get)
+            probes.write_context(path, table)
+            self.assertEqual(client.context_for(path, "any-clip"), "Ambulance 799 Bravo, Paramedic Engine 799, ZZ 799")
+
+    def test_an_empty_roster_an_unknown_form_and_a_file_that_is_there_are_refused(self):
+        with self.assertRaisesRegex(probes.ProbeError, "no unit"):
+            probes.roster_context(frozenset(), "dispatch", self.WORDS.get)
+        with self.assertRaisesRegex(probes.ProbeError, "form"):
+            probes.roster_context(self.UNITS, "spoken", self.WORDS.get)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "roster.json"
+            path.write_text("{}")
+            with self.assertRaisesRegex(probes.ProbeError, "already"):
+                probes.write_context(path, {"*": ["PE799"]})
+            self.assertEqual(path.read_text(), "{}")
+
+    def test_the_command_says_what_it_needs_where_the_matching_code_is_not_installed(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, {"mcfrs_transcribe.silver_checks": None}):
+            code, out, err = main("context", "roster", "--form", "dispatch", "--out", pathlib.Path(tmp) / "roster.json")
+            self.assertEqual((code, out), (2, ""))
+            self.assertIn("uv run", err)
+            self.assertFalse((pathlib.Path(tmp) / "roster.json").exists())
+
+    def test_the_form_is_stated_never_assumed(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            probes.main(["context", "roster", "--out", str(pathlib.Path(tmp) / "roster.json")])
+
+
+class TestContextCheck(ProbeCase):
+    """A context file is an input (`bakeoff/client.py`): before a model is loaded, every clip
+    of the corpus must get its words from it, or none on purpose."""
+
+    def file(self, table):
+        path = self.root / "context.json"
+        path.write_text(table if isinstance(table, str) else json.dumps(table))
+        return path
+
+    def check(self, table, *more):
+        return main("context", "check", self.file(table), "--manifest", self.corpus / "manifest.json", *more)
+
+    def test_a_file_that_names_every_clip_passes_and_prints_counts_never_a_word(self):
+        code, out, err = self.check({c: ["Medic 799", "Paramedic Engine 799"] for c in self.ids})
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("5 clips", out)
+        self.assertIn("5 with their own words", out)
+        self.assertIn("longest list 2", out)
+        self.assertNotIn("799", out)
+
+    def test_the_entry_for_every_clip_serves_the_rest_and_an_empty_list_is_none_on_purpose(self):
+        code, out, _ = self.check({self.long1: ["Medic 799"], self.silent: [], "*": ["Truck 799", "Tower 799", "Engine 799"]})
+        self.assertEqual(code, 0)
+        self.assertIn('2 with their own words, 3 by "*"', out)
+        self.assertIn("1 given none on purpose", out)
+        self.assertIn("longest list 3", out)
+
+    def test_a_clip_the_file_does_not_cover_is_refused_with_the_count(self):
+        code, out, err = self.check({self.long1: ["Medic 799"], self.long2: ["Medic 799"]})
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("3 of 5 clips", err)
+
+    def test_a_call_with_more_words_than_stated_is_refused_and_a_string_is_not_counted(self):
+        eleven = ["Engine %d" % n for n in range(701, 712)]
+        table = dict({c: ["Medic 799"] for c in self.ids}, **{self.long2: eleven})
+        self.assertEqual(self.check(table)[0], 0)                                  # no limit stated: none checked
+        code, out, err = self.check(table, "--at-most", "10")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("more than 10", err)
+        self.assertIn("1 of 5 clips", err)
+        code, out, _ = self.check(dict(table, **{self.long2: ", ".join(eleven)}), "--at-most", "10")
+        self.assertEqual(code, 0)
+        self.assertIn("1 given as a string", out)
+
+    def test_a_file_that_is_not_one_is_refused(self):
+        for bad in ("not json", "[1, 2]", json.dumps({c: 7 for c in self.ids})):
+            code, out, err = self.check(bad)
+            self.assertEqual((code, out), (2, ""), bad)
+        code, _, err = main("context", "check", self.root / "absent.json", "--manifest", self.corpus / "manifest.json")
+        self.assertEqual(code, 2)
+        self.assertIn("absent.json", err)
+
+
 if __name__ == "__main__":
     unittest.main()

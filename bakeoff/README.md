@@ -200,6 +200,8 @@ python3 -m bakeoff.probes read cut --labels corpus/label --side corpus/probe-cut
 python3 -m bakeoff.probes read no-speech --labels corpus/label --run <folder of transcripts>
 python3 -m bakeoff.probes read short-speech --labels corpus/label --run <folder of transcripts>
 uv run python -m bakeoff.probes read wrong-units --labels corpus/label --run <folder of transcripts>
+uv run python -m bakeoff.probes context roster --form words --out corpus/label/context/roster.json
+python3 -m bakeoff.probes context check corpus/label/context/roster.json --manifest corpus/label/datasets/v1/dev.manifest.json
 ```
 
 - **The first three make side corpora** (a manifest and clips) that the harness
@@ -213,7 +215,13 @@ uv run python -m bakeoff.probes read wrong-units --labels corpus/label --run <fo
 - **The short-speech reading** reads gold label records of calls under `SHORT_SECONDS`
   (`bakeoff/dataset.py`). The set itself is corrected by a person (ADR 0015 action 5).
 - **The wrong-units reading** uses the scorer's unit reader and the pinned roster, so it
-  alone needs `uv run`.
+  needs `uv run`.
+- **The context files** (`bakeoff/client.py`, `--context-file`) are inputs to a run.
+  `context roster` writes one list for every call, the whole pinned roster, in a stated
+  form: the style guide's words ("Ambulance 708 Bravo") or the roster's own ("A708B"). It
+  needs `uv run` and replaces no file. `context check` says whether a file gives every
+  clip of a manifest its words, and with `--at-most N` that no call's list is longer. It
+  prints counts, never a word. Which words a call gets is decided where its file is made.
 
 ## Scoring
 

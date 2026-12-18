@@ -159,6 +159,40 @@ class TestTrainRun(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("FINISHED", (self.out / "DONE").read_text())
 
+    SERVED = """gates-ref --gates-only --freeze none --weights fp32
+b0-1 --serve-only --engine run1 --model qwen3-asr-p25-0.6b
+probe-noise-b0 --optional --serve-only --engine run1 --model qwen3-asr-p25-0.6b --corpus noise
+a0-s1 --keep-weights --freeze none --weights fp32 --steps 300 --seed 1 --lr 2e-5
+s3-units-a0 --optional --needs a0-s1 --serve-only --engine context-ten --model a0-s1/checkpoint-300 --context context/ten.json
+"""
+
+    def test_a_step_that_only_serves_has_no_checkpoint_to_keep_and_its_words_reach_the_job_whole(self):
+        # ADR 0015 section 4, stage 0: nothing is trained, so nothing goes to the bucket; train-job.sh refuses the two together
+        self.plan.write_text(self.SERVED)
+        code, out, jobs, python, notes = self.run_it()
+        self.assertEqual(code, 0, out)
+        self.assertEqual([j.split("--arm ")[1].split()[0] for j in jobs], ["gates-ref", "b0-1", "probe-noise-b0", "a0-s1", "s3-units-a0"])
+        for j in (jobs[1], jobs[2], jobs[4]):
+            self.assertNotIn("--keep-in-s3", j)
+            self.assertIn("--audio-from-s3", j)                                # the audio still comes from the bucket
+            self.assertIn("--no-setup", j)
+        self.assertIn("--keep-in-s3", jobs[3])                                 # a trained arm is still kept
+        self.assertTrue(jobs[1].endswith("--serve-only --engine run1 --model qwen3-asr-p25-0.6b"), jobs[1])
+        self.assertTrue(jobs[2].endswith("--serve-only --engine run1 --model qwen3-asr-p25-0.6b --corpus noise"), jobs[2])
+        self.assertTrue(jobs[4].endswith("--serve-only --engine context-ten --model a0-s1/checkpoint-300 --context context/ten.json"),
+                        jobs[4])
+
+    def test_a_serving_step_that_fails_stops_the_run_unless_it_is_optional(self):
+        self.plan.write_text(self.SERVED)
+        code, out, jobs, python, notes = self.run_it(FAKE_JOB_FAILS="probe-noise-b0")
+        self.assertEqual((code, len(jobs)), (0, 5), out)
+        self.assertIn("failed and passed over: probe-noise-b0", notes[0])
+        for name in ("jobs.txt", "notes.txt", "python.txt"):
+            (self.root / name).unlink()
+        code, out, jobs, python, notes = self.run_it(FAKE_JOB_FAILS="b0-1")
+        self.assertEqual((code, len(jobs), python), (1, 2, []), out)
+        self.assertIn("FAILED at b0-1", notes[0])
+
 
 GATED = """gates-ref --gates-only --freeze none --weights fp32
 gates-m2 --optional --gates-only --start qwen3-asr-1.7b --freeze none --weights fp32
