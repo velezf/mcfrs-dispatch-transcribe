@@ -50,8 +50,25 @@ ORDER = ("marker", "unit", "time")
 # "Alpha" .. "Zulu" after a unit's number is its letter ("Ambulance 708 Bravo" is A708B).
 _PHONETIC = ("Alpha Bravo Charlie Delta Echo Foxtrot Golf Hotel India Juliett Kilo Lima Mike November "
              "Oscar Papa Quebec Romeo Sierra Tango Uniform Victor Whiskey Xray Yankee Zulu").split()
-_BY_NAME = {entry.type.casefold(): entry.prefix for entry in DEFAULT_NOMENCLATURE}
 _PREFIXES = {entry.prefix for entry in DEFAULT_NOMENCLATURE}
+
+
+def _by_name() -> dict[str, str]:
+    """Each unit type's words to its prefix. The nomenclature gives some types two prefixes
+    (Brush is B and BR, Utility is UT and U): the one the pinned roster's units carry is the
+    one a type's words mean, else the first listed. Taking whichever came last read "Brush
+    705" as BR705, a unit no roster holds, so such a draft failed its unit check."""
+    carried = {m.group(0) for s in reference.stations() for a in s.apparatus_parsed
+               if (m := re.match(r"[A-Z]+", a.unit))}
+    out: dict[str, str] = {}
+    for entry in DEFAULT_NOMENCLATURE:
+        name = entry.type.casefold()
+        if name not in out or (entry.prefix in carried and out[name] not in carried):
+            out[name] = entry.prefix
+    return out
+
+
+_BY_NAME = _by_name()
 _UNIT = re.compile(
     r"\b(?:(?P<name>" + "|".join(re.escape(n) for n in sorted(_BY_NAME, key=len, reverse=True)) + r")"
     r"|(?P<prefix>" + "|".join(sorted(_PREFIXES, key=len, reverse=True)) + r"))"

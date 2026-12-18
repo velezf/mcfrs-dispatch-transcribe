@@ -143,3 +143,43 @@ def test_recheck_leaves_skipped_clips_alone(tmp_path):
     s = silver_checks.check_corpus(d, write=True, recheck=True, skip={A})
     assert s.unmarked == 0
     assert labels.current(d, A)["checks"] is True
+
+
+# --- a unit type that has two prefixes ----------------------------------------------------
+
+def test_brush_and_utility_are_read_with_the_prefix_the_roster_uses():
+    """The nomenclature lists Brush as B and BR, and Utility as UT and U. The roster has B and
+    UT units only, so "Brush 705" read as BR705 named a unit no roster holds."""
+    assert silver_checks.units("Brush 705, Utility 705, respond 7 Alpha 1") == ["B705", "UT705"]
+
+
+def test_every_roster_unit_written_in_the_guides_words_reads_back_as_itself():
+    import re
+    from mcfrs_api.parsers.unit import DEFAULT_NOMENCLATURE
+    names = {}
+    for entry in DEFAULT_NOMENCLATURE:
+        names.setdefault(entry.prefix, entry.type)
+    letters = {name[0]: name for name in silver_checks._PHONETIC}
+    checked = 0
+    for unit in sorted(silver_checks.roster()):
+        m = re.fullmatch(r"([A-Z]+)(\d{3})([A-Z]?)", unit)
+        if not m or m.group(1) not in names:
+            continue                                     # a type the nomenclature has no words for
+        said = "%s %s%s" % (names[m.group(1)], m.group(2), " " + letters[m.group(3)] if m.group(3) else "")
+        assert silver_checks.units(said) == [unit], said
+        checked += 1
+    assert checked > 200
+
+
+def test_a_draft_naming_a_brush_or_utility_unit_passes_the_unit_check():
+    roster = silver_checks.roster()
+    brush = next(u for u in sorted(roster) if u.startswith("B") and u[1:].isdigit())
+    utility = next(u for u in sorted(roster) if u.startswith("UT") and u[2:].isdigit())
+    text = "12 Main Street, brush fire, Brush %s, Utility %s, 7 Alpha 1, box area 0812" % (brush[1:], utility[2:])
+    assert "unit" not in silver_checks.failures(text, CLIP)
+
+
+def test_the_scorer_reads_them_the_same_way():
+    from mcfrs_transcribe import score
+    assert score.units("Brush 705, Utility 705") == {"B705", "UT705"}
+    assert score.units("brush seven oh five, utility seven oh five") == {"B705", "UT705"}
