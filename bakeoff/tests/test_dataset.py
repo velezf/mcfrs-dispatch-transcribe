@@ -370,6 +370,30 @@ class TrainingOptions(BuildCase):
         self.assertEqual(stats["train_texts_also_in_dev"], 1)
 
 
+class DaysHeldOutAhead(BuildCase):
+    """ADR 0015 action 19: a week not recorded yet is named as test now, so nothing can use it
+    before the final model is frozen. Such a day has no clips, and the build goes on."""
+
+    def test_a_held_out_day_after_the_newest_call_is_allowed_and_said(self):
+        self.label_all()
+        self.splits = {"test": ["2026-12-03", "2027-01-22", "2027-01-23"], "dev": ["2026-12-04"]}
+        stats = self.build()
+        self.assertEqual(stats["days_not_recorded_yet"], ["2027-01-22", "2027-01-23"])
+        self.assertEqual(stats["days"]["test"], ["2026-12-03", "2027-01-22", "2027-01-23"])
+        self.assertEqual(self.ids_in("test.jsonl"), [self.test_clip])
+        self.assertEqual(dataset.load_splits(self.out / "splits.json")["test"], ["2026-12-03", "2027-01-22", "2027-01-23"])
+
+    def test_with_every_day_recorded_none_is_listed(self):
+        self.label_all()
+        self.assertEqual(self.build()["days_not_recorded_yet"], [])
+
+    def test_the_repos_splits_file_holds_the_last_full_week_of_collecting_as_test(self):
+        splits = dataset.load_splits(pathlib.Path(__file__).resolve().parents[2] / "config" / "splits.json")
+        week = ["2027-01-%02d" % d for d in range(22, 29)]
+        self.assertEqual([d for d in splits["test"] if d >= "2027"], week)
+        self.assertFalse([d for d in splits["dev"] if d >= "2027"])
+
+
 class Refused(BuildCase):
     def assertRefused(self, pattern, **kw):
         with self.assertRaisesRegex(dataset.DatasetError, pattern):
@@ -380,6 +404,16 @@ class Refused(BuildCase):
         self.label_all()
         self.splits = {"test": ["2026-12-30"], "dev": ["2026-12-04"]}
         self.assertRefused("2026-12-30")
+
+    def test_a_split_day_before_the_newest_call_with_no_clips(self):
+        self.label_all()
+        self.splits = {"test": ["2026-12-01", "2026-12-03"], "dev": ["2026-12-04"]}
+        self.assertRefused("2026-12-01")
+
+    def test_a_split_whose_only_days_are_still_ahead(self):
+        self.label_all()
+        self.splits = {"test": ["2026-12-03"], "dev": ["2027-01-22"]}
+        self.assertRefused("2027-01-22")
 
     def test_a_day_in_both_test_and_dev(self):
         self.label_all()

@@ -18,8 +18,8 @@ are the honest picture of the spread.
 **Folds.** With `--days arms` the days come from the arm folders: each is scored on the dev
 days of its own build, so no model is scored on a day it trained on, and folds that held
 out different days are pooled before anything is compared (ADR 0013 decision 1). Refused:
-arms that cover different days, a fold with other seeds than the next, a build whose test
-days are not the splits file's (it would have trained on them).
+arms that cover different days, a fold with other seeds than the next, a build that did not
+hold out every test day of the splits file that has calls (it would have trained on them).
 
 **Which calls.** Every call whose label in force is gold, on the days `--days` names:
 
@@ -236,9 +236,11 @@ def _whole(name: str, texts: Mapping, clip_ids: Sequence[str]) -> None:
 
 
 def _arm(name: str, folder: Path, test_days: Sequence[str]) -> tuple[tuple[str, ...], int]:
-    """An arm folder's dev days and seed; refused when its build did not hold the test days out."""
+    """An arm folder's dev days and seed; refused when its build did not hold out every test
+    day `test_days` names: those of the splits file that have calls (ADR 0015 action 19
+    names test days before they are recorded, and a day without calls cannot have trained)."""
     built = dataset.load_splits(folder / "splits.json")
-    if built["test"] != sorted(set(test_days)):
+    if not set(test_days) <= set(built["test"]):
         raise ScoreError("system %s: %s was built with test days %s, not the splits file's %s: it may have "
                          "trained on the test days" % (name, folder, built["test"], sorted(set(test_days))))
     try:
@@ -296,7 +298,8 @@ def score(corpus_dir, splits: Mapping, systems: Sequence[str], days: str = "not-
     if days not in DAYS:
         raise ScoreError("days is one of %s, not %r" % (", ".join(DAYS), days))
     which = days
-    given = _systems(systems, splits["test"], which)
+    recorded = {dataset.shift_day(c["start"]) for c in bakeoff_corpus.load_manifest(corpus_dir)}
+    given = _systems(systems, sorted(set(splits["test"]) & recorded), which)
     if which == "arms":
         covered = {name: sorted(d for dev in folds for d in dev) for name, folds in given.items() if isinstance(folds, dict)}
         if not covered:

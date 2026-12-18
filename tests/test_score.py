@@ -406,6 +406,22 @@ def test_arm_folders_are_scored_on_their_own_held_out_days_and_folds_are_pooled(
     assert rep["against"]["arm"]["precision"]["diff"] == pytest.approx(-0.125)
 
 
+def test_an_arm_built_before_a_test_day_was_recorded_is_still_scored(tmp_path):
+    """ADR 0015 action 19 names test days ahead of time. A day with no call yet cannot have been
+    trained on, so a build that does not name it is as good as one that does."""
+    d, ids = corpus(tmp_path, per_day=4)
+    dec2 = on_day(ids, 2)
+    older = arm(tmp_path, "older", {c: GOOD for c in dec2}, ["2026-12-02"], 1)
+    later = {"test": ["2026-12-11", "2027-01-22"], "dev": ["2026-12-04"]}
+    rep = score.score(d, later, ["a=" + older], days="arms", boot=50)
+    assert rep["calls"] == 4
+    newer = arm(tmp_path, "newer", {c: GOOD for c in dec2}, ["2026-12-02"], 1, test=("2026-12-11", "2027-01-22"))
+    assert score.score(d, later, ["a=" + newer], days="arms", boot=50)["calls"] == 4
+    leak = arm(tmp_path, "leak", {c: GOOD for c in dec2}, ["2026-12-02"], 1, test=("2027-01-22",))
+    with pytest.raises(score.ScoreError, match="test days"):               # 2026-12-11 has calls, and it trained on them
+        score.score(d, later, ["a=" + leak], days="arms", boot=50)
+
+
 def test_arm_folders_that_do_not_fit_together_are_refused(tmp_path):
     d, ids = corpus(tmp_path, per_day=4)
     dec2, dec4 = on_day(ids, 2), on_day(ids, 4)
