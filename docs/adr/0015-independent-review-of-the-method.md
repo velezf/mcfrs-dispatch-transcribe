@@ -2,7 +2,8 @@
 
 Status: PROPOSED 2026-12-17, amended 2026-12-18 by a second reading. Written by Claude at Frank's
 request, as an outside reviewer rather than the engineer of ADRs 0009, 0013 and 0014. Nothing in
-it is decided. Each item under "Follow-up actions to be taken" waits for Frank's word on its own.
+it is decided. Each item under "Follow-up actions to be taken" waits for Frank's word on its own;
+"The word given, 2026-12-18" there says which have it.
 Where an item would change an accepted ADR, it names the ADR and the item.
 
 **Where the two readings disagreed, the second is what stands** (Frank, 2026-12-18). The text
@@ -1845,6 +1846,33 @@ applied.
 | 14, launcher fixes | action 23 |
 | 15, a paper | action 12 |
 | 16, comment upstream | action 24 |
+
+### The word given, 2026-12-18
+
+Frank gave his word that afternoon for the actions as they were put to him by number, in one
+answer. The ADR stays PROPOSED: section 4 has not run, and each launch still needs his approval.
+By number:
+
+- **Started as code,** each test first on its own branch, each commit and merge his to approve:
+  1, 13, 23; 15 and 16 (the correction page shows no note on a held-out call); 19 (the week
+  joins `config/splits.json`, and a build allows a held-out day that is not recorded yet); 6 (a
+  build leaves the short calls without speech out of training unless told to keep them); and the
+  tool for 4 (`mcfrs_transcribe/blind_check.py`).
+- **Decided as written above, with no code of their own yet:**
+  - 7: the bar is the one section 5 states;
+  - 8: each new held-out day gets about 25 calls drawn at random;
+  - 6: the short empties are left out until the probe of action 5 is read, and arm L3 of section 4
+    then tests keeping them;
+  - 21 and 22;
+  - 24: no comment upstream.
+- **Waiting on Frank's listening,** in this order: 4, 5, 9, 20, then 2 and 3, blind or not as 4
+  turns out.
+- **After those:** 14, then 10, 11, 18 and 17.
+- **Open:** 12, whether a paper is a goal.
+
+What 19 does not do yet: from 2027-01-22 the correction page, the merge and the labeling update
+would treat the block's days like any other test day. Before that date they have to pass over
+it, so that it is "used for nothing" as the action says.
 
 ## Alternatives considered
 
