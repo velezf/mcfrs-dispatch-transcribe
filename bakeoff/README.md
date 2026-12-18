@@ -328,6 +328,12 @@ from the archive (`select corpus/archive/7A2 --tg 4005 --min-s 8 --corpus corpus
    one steady tone before a dispatch, marked the same way. `bakeoff/tones.py` finds both in a
    recording and says what was measured.
 
+   **The blind check of the gold** (ADR 0013 decision 2, ADR 0015 action 4):
+   `uv run python -m mcfrs_transcribe.blind_check draw` copies some dev gold calls into a side
+   corpus with no label, the page served over that folder on another port opens each with an
+   empty box, and `blind_check score` compares what was typed with the corrected gold. The
+   draw, the comparison and the rule it reads are in the module's docstring.
+
    To keep the page up across reboots on the Pi, as a systemd user unit:
 
    ```
