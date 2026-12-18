@@ -22,6 +22,11 @@ The splits name the test and dev shift days; every other day trains.
   text, an open mic or a dispatcher's tone included. The engines are
   run with English forced, so the model is always asked for English text and has to learn to
   end there; Qwen's own "language None" is a prefix it never gets to write.
+- **But not a short one, for now** (ADR 0015 action 6, finding R2): a training call under
+  SHORT_SECONDS without speech is left out and counted, unless `short_empties` is set. Every
+  training call that short had an empty label, so length alone said "write nothing", and
+  short calls with words are what the tactical talkgroups mostly are. This holds until the
+  short-speech probe of ADR 0015 action 5 is read; it amends ADR 0014 decision 4 for as long.
 - Left out and counted: clips with no label, labels with the guide's marker, unsure, no speech
   on a held-out day, and audio already in the set (the held-out copy is the one kept).
 - **Held-out calls a person could not fully hear are still scored** (ADR 0013 decision 4).
@@ -67,6 +72,7 @@ TIMEZONE = "America/New_York"
 QWEN_PREFIX = "language English<asr_text>"     # QwenLM/Qwen3-ASR finetuning/README.md
 SPLITS = ("train", "dev", "test")
 MAX_TRAIN_SECONDS = 60                # ADR 0013 decision 11: longer calls do not train, for memory
+SHORT_SECONDS = 8                     # ADR 0015 action 6: a call without speech under this does not train
 
 UNLABELED = "unlabeled"
 MARKER = "marker " + labels.MARKER
@@ -76,6 +82,7 @@ CHECKS_FAILED = "silver, checks failed"
 SILVER_HELD_OUT = "silver on a held-out day"
 DUPLICATE = "duplicate audio"
 TOO_LONG = "too long to train"
+SHORT_EMPTY = "short, without speech"
 SILVER_OFF = "silver, left out of this build"
 NOT_SHARED = "outside the training share"
 
@@ -178,7 +185,7 @@ def share_of(items, share, draw):
 
 
 def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TRAIN_SECONDS,
-          gold_repeat=1, silver=True, train_share=1, share_draw=1):
+          gold_repeat=1, silver=True, train_share=1, share_draw=1, short_empties=False):
     """Write the dataset into the new folder `out_dir`; returns the stats (also stats.json)."""
     corpus_dir, out_dir = pathlib.Path(corpus_dir), pathlib.Path(out_dir)
     if not (isinstance(gold_repeat, int) and not isinstance(gold_repeat, bool) and gold_repeat >= 1):
@@ -236,6 +243,9 @@ def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TR
             excluded[UNSURE] += 1
         elif split == "train" and clip["duration_s"] > max_train_seconds:
             excluded[TOO_LONG] += 1
+        elif (split == "train" and not short_empties and clip["duration_s"] < SHORT_SECONDS
+              and (fields.get("no_speech") or not label["text"].strip())):
+            excluded[SHORT_EMPTY] += 1
         else:
             if not wav.is_file():
                 raise DatasetError("%s: labeled, but its audio %s is missing" % (clip["id"], clip["wav"]))
@@ -294,7 +304,7 @@ def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TR
         "splits": stats_splits,
         "excluded": dict(excluded),
         "options": {"max_train_seconds": max_train_seconds, "gold_repeat": gold_repeat, "silver": silver,
-                    "train_share": train_share, "share_draw": share_draw},
+                    "train_share": train_share, "share_draw": share_draw, "short_empties": bool(short_empties)},
         "train_texts_also_in_test": sum(1 for i in chosen["train"]
                                         if _without_time(i["label"]["text"]) in held_texts["test"]),
         "train_texts_also_in_dev": sum(1 for i in chosen["train"]

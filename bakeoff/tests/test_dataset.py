@@ -144,7 +144,7 @@ class Build(BuildCase):
         self.gold(self.a, "", no_speech=True)
         self.gold(self.b, "", open_mic=True, no_speech=True)
         self.gold(self.c, "Turn left here.", open_mic=True)
-        stats = self.build(gold_repeat=2)
+        stats = self.build(gold_repeat=2, short_empties=True)
         self.assertEqual([(pathlib.Path(x["audio"]).stem, x["text"]) for x in self.lines("train.jsonl")],
                          [(self.a, "language English<asr_text>")] * 2 + [(self.b, "language English<asr_text>")] * 2
                          + [(self.c, "language English<asr_text>Turn left here.")] * 2)
@@ -155,7 +155,7 @@ class Build(BuildCase):
     def test_a_silver_call_without_speech_trains_when_its_checks_passed(self):
         for clip in (self.a, self.test_clip):
             labels.add_label(self.dir, clip, "", tier="silver", model="rule", checks=True, fields={"no_speech": True})
-        stats = self.build()
+        stats = self.build(short_empties=True)
         self.assertEqual([x["text"] for x in self.lines("train.jsonl")], ["language English<asr_text>"])
         self.assertEqual((self.ids_in("test.jsonl"), stats["splits"]["test"]["calls_to_score"]), ([], 0))
 
@@ -299,6 +299,64 @@ class HeldOutCalls(BuildCase):
             self.build()
 
 
+class ShortCallsWithoutSpeech(BuildCase):
+    """ADR 0015 action 6 (finding R2): every training call under 8 s had an empty target, so
+    length alone told the model to write nothing. Until the short-speech probe is read, a
+    build leaves those calls out of training unless told to keep them."""
+
+    def long_call(self, seconds=9.0):
+        spool = self.root / "spool"
+        add_transmission(spool, utc(2026, 12, 2, 16, 0, 0), TG, seconds)
+        corpus.select(spool, self.dir, {TG})
+        return next(c["id"] for c in corpus.load_manifest(self.dir) if c["id"] not in self.ids)
+
+    def test_the_line_is_eight_seconds(self):
+        self.assertEqual(dataset.SHORT_SECONDS, 8)
+
+    def test_a_short_training_call_without_speech_is_left_out_and_counted(self):
+        self.gold(self.a, "", no_speech=True)                            # 3 s, gold
+        labels.add_label(self.dir, self.b, "", tier="silver", model="rule", checks=True, fields={"no_speech": True})
+        self.gold(self.c, "Engine 714.")                                 # 5 s, with words: stays
+        stats = self.build()
+        self.assertEqual(self.ids_in("train.jsonl"), [self.c])
+        self.assertEqual(stats["excluded"], {"short, without speech": 2, "unlabeled": 2})
+        self.assertEqual((stats["splits"]["train"]["no_speech"], stats["options"]["short_empties"]), (0, False))
+
+    def test_a_call_of_eight_seconds_or_more_without_speech_still_trains(self):
+        long_one = self.long_call(8.0)
+        self.gold(long_one, "", no_speech=True)
+        self.gold(self.a, "", no_speech=True)
+        stats = self.build()
+        self.assertEqual(self.ids_in("train.jsonl"), [long_one])
+        self.assertEqual(stats["splits"]["train"]["no_speech"], 1)
+
+    def test_told_to_keep_them_the_build_does_and_says_so(self):
+        self.gold(self.a, "", no_speech=True)
+        stats = self.build(short_empties=True)
+        self.assertEqual(self.ids_in("train.jsonl"), [self.a])
+        self.assertNotIn("short, without speech", stats["excluded"])
+        self.assertTrue(stats["options"]["short_empties"])
+
+    def test_held_out_calls_are_not_touched_by_it(self):
+        self.gold(self.dev_clip, "", no_speech=True)                     # 7 s on a dev day
+        self.gold(self.a)
+        stats = self.build()
+        self.assertEqual(stats["excluded"].get("no speech"), 1)          # the usual reason, not the new one
+        self.assertEqual(stats["splits"]["dev"]["calls_to_score"], 1)
+
+    def test_the_command_keeps_them_only_when_asked(self):
+        self.gold(self.a, "", no_speech=True)
+        self.gold(self.c, "Engine 714.")
+        splits = self.root / "splits.json"
+        splits.write_text(json.dumps(self.splits))
+        for flag, kept in (([], [self.c]), (["--short-empties"], [self.a, self.c])):
+            out = self.dir / "datasets" / ("kept" if flag else "left")
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = cli.main(["dataset", "--corpus", str(self.dir), "--splits", str(splits), "--out", str(out), *flag])
+            self.assertEqual(rc, 0)
+            self.assertEqual([pathlib.Path(x["audio"]).stem for x in self.lines("train.jsonl", out)], kept)
+
+
 class TrainingOptions(BuildCase):
     """ADR 0013 decision 11."""
 
@@ -318,7 +376,8 @@ class TrainingOptions(BuildCase):
         self.gold(self.a)
         self.assertEqual(dataset.MAX_TRAIN_SECONDS, 60)
         self.assertEqual(self.build()["options"],
-                         {"max_train_seconds": 60, "gold_repeat": 1, "silver": True, "train_share": 1, "share_draw": 1})
+                         {"max_train_seconds": 60, "gold_repeat": 1, "silver": True, "train_share": 1, "share_draw": 1,
+                          "short_empties": False})
 
     def test_gold_can_be_written_more_often_than_silver_in_training_only(self):
         self.gold(self.a)
