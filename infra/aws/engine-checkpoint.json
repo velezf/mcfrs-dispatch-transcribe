@@ -1,5 +1,5 @@
 {
- "about": "One engine for bakeoff.machine_run: a checkpoint written by infra/aws/train_qwen.py, served like qwen3-asr-p25-0.6b in engines-gpu.json, but with room for 512 new tokens, not 256: a transcript in the style guide's form is longer than a raw one, and the baseline arm is served by this same entry. infra/aws/train-job.sh fills in ARM_NAME and CHECKPOINT_DIR on the instance.",
+ "about": "One engine for bakeoff.machine_run: a checkpoint written by infra/aws/train_qwen.py, served like qwen3-asr-p25-0.6b in engines-gpu.json, but with room for 512 new tokens, not 256: a transcript in the style guide's form is longer than a raw one, and the baseline arm is served by this same entry. Token scores are kept beside each transcript, in runs/<engine>/out/<clip>.scores.json (ADR 0015 section 4, \"Held fixed in every arm\"); the transcript files are where and what they were. infra/aws/train-job.sh fills in ARM_NAME and CHECKPOINT_DIR on the instance.",
  "engines": [
   {
    "name": "ARM_NAME",
@@ -21,7 +21,12 @@
     "--language",
     "English",
     "--max-new-tokens",
-    "512"
+    "512",
+    "--token-scores"
+   ],
+   "client": [
+    "--scores",
+    "{out}.scores.json"
    ],
    "notes": "a training arm's checkpoint; qwen-asr, bfloat16"
   }

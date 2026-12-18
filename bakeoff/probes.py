@@ -65,7 +65,30 @@ manifest names the clips. Gold is the label in force when it is a person's.
   unit. Each wrong unit is on the roster (`mcfrs_transcribe/silver_checks.py`, `roster`) or
   not. This reading alone needs the matching code's environment (`uv run`).
 
-Standard library only, apart from that last reading.
+**The context files** of stage 0's S3 are inputs to a run (`bakeoff/client.py` reads them:
+clip ID to that call's words, `"*"` for every clip without an entry). Two commands, neither
+of which decides a call's words:
+
+    uv run python -m bakeoff.probes context roster --form words|dispatch --out FILE
+    python3 -m bakeoff.probes context check FILE --manifest MANIFEST [--at-most 10]
+
+- **`context roster`** writes S3's control, one list for every call: `{"*": [every unit]}`,
+  from the pinned roster the wrong-units reading uses, in the roster's order. `--form` is
+  stated, never assumed, and should be the form the per-call file's words are in, or the
+  control differs from it in more than its size. `dispatch` is the roster's own form
+  ("PE708"). `words` is the style guide's (docs/transcript-style.md): the type's words from
+  the nomenclature table, the number, the letter as its phonetic word ("Ambulance 708
+  Bravo"); a unit whose letters the table has no words for is written the way the guide
+  writes a type said as letters ("SW 710"), and the command says how many those are. It
+  needs the matching code's environment (`uv run`). A file that is there is not replaced.
+- **`context check`** says whether a file gives every clip of a manifest its words: its
+  own entry, the `"*"` entry, or none on purpose (an empty list). It reads the file the
+  way the client does. With `--at-most N` a call whose list is longer fails (ADR 0015
+  section 4: "ten or fewer context units per call"); an entry given as a string is sent
+  as it is and cannot be counted, which the output says. It prints counts, never a word.
+  Run it before a launch, and the job runs it on the instance before a model is loaded.
+
+Standard library only, apart from the wrong-units reading and `context roster`.
 """
 import argparse
 import json
@@ -78,13 +101,14 @@ import struct
 import sys
 import wave
 
-from bakeoff import corpus, dataset, labels
+from bakeoff import client, corpus, dataset, labels
 from bakeoff import wer
 
 SHORT_SECONDS = dataset.SHORT_SECONDS     # "short" is the dataset build's word for it (ADR 0015 R2)
 MARGIN = 0.15            # past the cut: a reach of more than the cut plus this share of the gold's words
 MIN_WORDS = 5            # a gold with fewer words is no reference for the cut probe
 SETS = ("no-speech", "short", "short-speech")
+FORMS = ("words", "dispatch")     # how a context file writes a unit: the style guide's words, or the roster's own form
 
 NOISE_RATE = 8000        # the recorder's rate
 NOISE_SECONDS = (2, 8, 30)
@@ -365,6 +389,110 @@ def read_wrong_units(clips, run_dir, labels_dir, units, roster):
     return out
 
 
+# ------------------------------------------------------ the context files ----
+
+def roster_context(units, form, words):
+    """({"*": [every unit]}, the units without type words) for S3's control: one list for
+    every call. `units` are in dispatch form; `words` gives a unit's (words, whether its
+    type has words in the nomenclature). The command line passes the pinned roster and the
+    style guide's form. The list is in the order of the dispatch forms, whatever the form."""
+    if form not in FORMS:
+        raise ProbeError("a form is one of %s, not %r" % (", ".join(FORMS), form))
+    ordered = sorted(units)
+    if not ordered:
+        raise ProbeError("the roster holds no unit: an empty context is not the control")
+    if form == "dispatch":
+        return {client.EVERY_CLIP: ordered}, []
+    written = [words(u) for u in ordered]
+    return {client.EVERY_CLIP: [text for text, _ in written]}, [u for u, (_, known) in zip(ordered, written) if not known]
+
+
+def write_context(path, table):
+    """Write a context file; one that is there is not replaced: it may be what a run was given."""
+    path = pathlib.Path(path)
+    if path.exists():
+        raise ProbeError("%s is already there: a context file is an input to a run, so it is made once" % path)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(table, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    except OSError as e:
+        raise ProbeError("cannot write %s: %s" % (path, e.strerror or e)) from None
+
+
+def check_context(path, clips, at_most=None):
+    """Counts for a context file over `clips`; refused when a clip gets no words from it and
+    none on purpose, or, with `at_most`, when a call's list is longer than that."""
+    try:
+        table = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except OSError as e:
+        raise ProbeError("cannot read context file %s: %s" % (path, e.strerror or e)) from None
+    except ValueError as e:
+        raise ProbeError("context file %s is not JSON: %s" % (path, e)) from None
+    out = {"clips": len(clips), "own": 0, "every_clip": 0, "none": 0, "strings": 0, "longest": 0}
+    failed, long = [], 0
+    for clip in clips:
+        try:
+            text = client.context_for(path, clip["id"])             # as the client will read it
+        except RuntimeError as e:
+            failed.append(str(e))
+            continue
+        entry = table[clip["id"]] if clip["id"] in table else table[client.EVERY_CLIP]
+        out["own" if clip["id"] in table else "every_clip"] += 1
+        out["none"] += not text
+        if isinstance(entry, list):
+            n = sum(1 for w in entry if w.strip())
+            out["longest"] = max(out["longest"], n)
+            long += at_most is not None and n > at_most
+        else:
+            out["strings"] += 1
+    if failed:
+        raise ProbeError("%s gives no words to %d of %d clips; the first: %s" % (path, len(failed), len(clips), failed[0]))
+    if long:
+        raise ProbeError("%s gives more than %d words to %d of %d clips" % (path, at_most, long, len(clips)))
+    return out
+
+
+def _guide_words():
+    """unit in dispatch form -> (the style guide's words for it, whether its type has words),
+    from the nomenclature table and the phonetic words the checks read units with."""
+    try:
+        from mcfrs_api.parsers.unit import parse_unit
+        from mcfrs_transcribe import silver_checks
+    except ImportError as e:
+        raise ProbeError("context roster needs the matching code's environment (%s): run it with "
+                         "`uv run python -m bakeoff.probes ...`" % e) from None
+    letters = {word[0]: word for word in silver_checks._PHONETIC}
+
+    def words(unit):
+        p = parse_unit(unit)
+        if p.number is None or any(ch not in letters for ch in p.suffix or ""):
+            raise ProbeError("the roster's unit %s cannot be written as words: no number, or a letter "
+                             "without a phonetic word" % unit)
+        said = [p.type if p.known else p.prefix, str(p.number)] + [letters[ch] for ch in p.suffix or ""]
+        return " ".join(said), p.known
+
+    return silver_checks.roster(), words
+
+
+def _context(a):
+    if a.what == "check":
+        r = check_context(a.file, load_clips(a.manifest), a.at_most)
+        return ['context ok: %d clips; %d with their own words, %d by "%s"; %d given none on purpose'
+                % (r["clips"], r["own"], r["every_clip"], client.EVERY_CLIP, r["none"]),
+                "  longest list %d words%s; %d given as a string, which is sent as it is and not counted"
+                % (r["longest"], "" if a.at_most is None else " (at most %d allowed)" % a.at_most, r["strings"])]
+    units, words = _guide_words()
+    table, lacking = roster_context(units, a.form, words)
+    write_context(a.out, table)
+    listed = table[client.EVERY_CLIP]
+    said = ["wrote %d units into %s, one list for every call, in %s form: %d characters when joined"
+            % (len(listed), a.out, a.form, len(client.CONTEXT_JOIN.join(listed)))]
+    if lacking:
+        said.append("  %d have no type words in the nomenclature and are written as letters: %s"
+                    % (len(lacking), " ".join(lacking)))
+    return said
+
+
 # ---------------------------------------------------------- command line ----
 
 def _rate(n, of):
@@ -435,6 +563,16 @@ def main(argv=None):
     r.add_argument("--every-clip", action="store_true", help="read no-speech: every clip is without speech "
                                                               "(a generated corpus), no labels needed")
     r.add_argument("--json", help="also write the counts to this file")
+    x = sub.add_parser("context", help="the context files of stage 0's S3: make the control, check any").add_subparsers(
+        dest="what", required=True)
+    o = x.add_parser("roster", help='{"*": [every unit]} from the pinned roster: one list for every call')
+    o.add_argument("--form", required=True, choices=FORMS, help="how a unit is written: the style guide's words "
+                                                                  "(Paramedic Engine 708) or the roster's own form (PE708)")
+    o.add_argument("--out", required=True, help="the file to write; one that is there is not replaced")
+    k = x.add_parser("check", help="does a context file give every clip of a manifest its words?")
+    k.add_argument("file", help="the context file")
+    k.add_argument("--manifest", required=True, help="a manifest file naming the clips")
+    k.add_argument("--at-most", type=int, help="fail when a call's list has more words than this")
     a = p.parse_args(argv)
     old_umask = os.umask(0o027)          # what is made holds real calls: 0750 and 0640, like the corpus
     try:
@@ -443,6 +581,9 @@ def main(argv=None):
             print("\n".join(_lines(a.kind, result)))
             if a.json:
                 pathlib.Path(a.json).write_text(json.dumps({a.kind: result}, indent=1) + "\n")
+            return 0
+        if a.cmd == "context":
+            print("\n".join(_context(a)))
             return 0
         if a.cmd == "cut":
             made = make_cut(a.corpus, a.out, a.at, a.manifest)

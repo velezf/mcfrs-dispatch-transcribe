@@ -376,15 +376,19 @@ class TestStage0Spec(unittest.TestCase):
 
     def test_it_lists_stage_0_and_the_harness_accepts_it(self):
         self.assertEqual(sorted(self.spec), sorted([
-            "b0-run1", "b0-run2", "b0-context-ten", "b0-context-roster", "b0-language-open",
+            "b0-run1", "b0-run2", "b0-plain", "b0-context-ten", "b0-context-roster", "b0-language-open",
             "s1-qwen3-asr-0.6b", "s2-qwen3-asr-1.7b", "s5-qwen3-asr-0.6b-windows", "s5-qwen3-asr-1.7b-windows"]))
         path = pathlib.Path(self._tmp.name) / "cfg.json"
         path.write_text(json.dumps(machine_run.harness_config(list(self.spec.values()), "m")))
-        self.assertEqual(len(engines.load_config(path)), 9)
+        self.assertEqual(len(engines.load_config(path)), 10)
+
+    PLAIN = "b0-plain"       # the one entry without token scores: it shows that keeping them changes no transcript
 
     def test_every_entry_is_served_as_section_4_holds_fixed(self):
         # bfloat16 on the card is the backend's own; greedy decoding is the library's default
         for name, s in self.spec.items():
+            if name == self.PLAIN:
+                continue
             with self.subTest(engine=name):
                 self.assertEqual(s.server[:3], ("env", "-u", "LD_LIBRARY_PATH"))
                 got = self.options(s)
@@ -393,9 +397,22 @@ class TestStage0Spec(unittest.TestCase):
                 self.assertEqual(got.get("encoder_windows", False), name.startswith("s5-"))
                 self.assertEqual(s.client[:2], ("--scores", "{out}.scores.json"))
 
+    def test_the_plain_entry_is_run1_without_token_scores_and_nothing_else_differs(self):
+        # ADR 0015 section 4 keeps token scores with every transcript; that they change none is shown, not assumed
+        plain, run1 = self.spec[self.PLAIN], self.spec["b0-run1"]
+        self.assertEqual(plain.client, ())
+        self.assertEqual([a for a in run1.server if a not in ("--token-scores", str(run1.port))],
+                         [a for a in plain.server if a != str(plain.port)])
+        self.assertNotIn("--token-scores", plain.server)
+        got, base = self.options(plain), self.options(run1)
+        self.assertFalse(got.get("token_scores", False))
+        self.assertEqual({k: v for k, v in got.items() if k != "token_scores"}, {k: v for k, v in base.items() if k != "token_scores"})
+        self.assertEqual((plain.timeout_s, plain.ready_timeout_s), (run1.timeout_s, run1.ready_timeout_s))
+        self.assertEqual(len({s.port for s in self.spec.values()}), len(self.spec))        # no two entries share a port
+
     def test_the_models(self):
         models = {name: self.options(s)["model"] for name, s in self.spec.items()}
-        for name in ("b0-run1", "b0-run2", "b0-context-ten", "b0-context-roster", "b0-language-open"):
+        for name in ("b0-run1", "b0-run2", "b0-plain", "b0-context-ten", "b0-context-roster", "b0-language-open"):
             self.assertEqual(models[name], self.MODEL)
         self.assertEqual(models["s1-qwen3-asr-0.6b"], models["s5-qwen3-asr-0.6b-windows"])
         self.assertEqual(models["s1-qwen3-asr-0.6b"], "/ASR/models/qwen3-asr-0.6b")
@@ -413,7 +430,7 @@ class TestStage0Spec(unittest.TestCase):
                     self.assertEqual(s.client[2:], ("--context-file", "{corpus}/context/%s.json" % which,
                                                     "--clip", "{clip}"))
                 else:
-                    self.assertEqual(len(s.client), 2)
+                    self.assertEqual(len(s.client), 0 if name == self.PLAIN else 2)
 
     def test_the_two_runs_of_b0_differ_in_nothing_but_name_and_port(self):
         a, b = self.spec["b0-run1"], self.spec["b0-run2"]

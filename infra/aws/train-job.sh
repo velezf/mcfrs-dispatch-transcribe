@@ -10,6 +10,9 @@
 #       [--keep-in-s3] [--audio-from-s3] \
 #       [--terminate INSTANCE_ID]
 #   infra/aws/train-job.sh ... --arm gates-NAME --gates-only
+#   infra/aws/train-job.sh --ip IP --run mcfrs-asr-N --commit COMMIT --build NAME --arm NAME --serve-only \
+#       --engine ENTRY [--model MODEL] [--corpus calls|cutNN|noise] [--context FILE] [--score dev|test] \
+#       [--no-setup] [--audio-from-s3] [--terminate INSTANCE_ID]
 #   infra/aws/train-job.sh --ip IP --commit COMMIT --setup-only
 #
 #   --commit    a commit ID (7 to 40 hex digits) the instance checks out; pushed to GitHub
@@ -55,6 +58,29 @@
 #               it is that model's gate (the 1.7B model must show it fits before M2 trains).
 #   --setup-only set both environments up and stop, before any audio or label reaches the
 #               instance: the state an image may be made from (ADR 0012)
+#   --serve-only steps 1 to 3, then a model is served as it is and transcribes one corpus; nothing
+#               is trained and no weights are written (ADR 0015 section 4, "Stage 0"). What it
+#               serves is one entry of engines-stage0.json, with the step's name (--arm) and
+#               the model filled in. The transcripts, their token scores, the logs and the
+#               corpus's manifest come back to corpus/label/train-runs/RUN/ARM, checked the
+#               way an arm's are, and "JOB OK". An arm's options are not its own: --freeze,
+#               --weights, --steps, --seed, --lr, --keep-weights and --keep-in-s3 are refused
+#   --engine    the entry: run1, run2 (the model as it is), plain (the same without token
+#               scores: what shows that they change no transcript), context-ten,
+#               context-roster (with context words), language-open (the language not
+#               forced), or one that names its own model: s1-qwen3-asr-0.6b,
+#               s2-qwen3-asr-1.7b, s5-qwen3-asr-0.6b-windows, s5-qwen3-asr-1.7b-windows
+#   --model     what the entry serves, unless it names its own: a starting model as for
+#               --start, or ARM/checkpoint-N, a checkpoint an earlier arm of this session
+#               left on the instance with --keep-weights. It stays there
+#   --corpus    calls (default): the build's held-out calls, as --score says. cutNN: the
+#               first NN hundredths of each of those calls' audio (cut50, cut75), made on
+#               the instance by `bakeoff.probes cut`, once for a build. noise: generated
+#               clips without speech, by `bakeoff.probes noise`. Audio never comes back
+#   --context   for the context entries: the file of each call's context words
+#               (bakeoff/client.py), by its path under corpus/label on the Pi. It is copied
+#               to the instance and must give every clip of the corpus its words
+#               (`bakeoff.probes context check`) before the model is loaded
 #
 # The baseline arm is `--steps 1 --save-steps 1`: the first step's learning rate is 0, so
 # its checkpoint is the starting model, saved and served the way every arm's is.
@@ -78,6 +104,10 @@
 # connection or a sleeping Mac delays the job and does not fail it (remote-step.sh).
 # Weights never leave the instance. From step 4 on, a failure first sends whatever logs
 # exist to corpus/label/train-runs/RUN/ARM.failed on the Pi.
+# A --serve-only step replaces steps 4 to 6 with: the corpus made on the instance; the context
+# file, if any, from the Pi and checked; the entry's server on 127.0.0.1 transcribing the corpus;
+# one transcript per clip and one file of token scores per transcript; the count at the token
+# limit; the folder back to the Pi; one transcript per clip there too. Then step 7.
 # Exit 0 and "JOB OK" only when every check held; 1 when a step failed; 2 for a bad command
 # line. With --terminate the instance is ended after JOB OK and only then. Exit 3 when the
 # results are safe but the instance could not be ended. Exit 4 when the results are safe
@@ -99,12 +129,14 @@ PROFILE=${MCFRS_AWS_PROFILE:-mcfrs-transcribe}     # the project's profile on th
 HERE=$(cd "$(dirname "$0")" && pwd)
 IP= RUN= COMMIT= BUILD= ARM= FREEZE= WEIGHTS= STEPS= SEED= LR= BATCH=8 ACCUM=1 SAVE=50 SCORE=dev START=qwen3-asr-p25-0.6b
 SETUP=1 SETUP_ONLY=0 GATES_ONLY=0 KEEP=0 KEEP_S3=0 AUDIO_S3=0 TERMINATE=
-usage() { sed -n '2,85p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+SERVE_ONLY=0 ENGINE= MODEL= CORPUS= CONTEXT= ENTRY_PORT= ENTRY_MODEL= ENTRY_CONTEXT= ENTRY_SCORES=1 MODEL_DIR= SPEC_MODEL=
+usage() { sed -n '2,115p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-setup) SETUP=0; shift; continue ;;
     --setup-only) SETUP_ONLY=1; shift; continue ;;
     --gates-only) GATES_ONLY=1; shift; continue ;;
+    --serve-only) SERVE_ONLY=1; shift; continue ;;
     --keep-weights) KEEP=1; shift; continue ;;
     --keep-in-s3) KEEP_S3=1; shift; continue ;;
     --audio-from-s3) AUDIO_S3=1; shift; continue ;;
@@ -127,24 +159,73 @@ while [ $# -gt 0 ]; do
     --save-steps) SAVE=$2 ;;
     --score) SCORE=$2 ;;
     --terminate) TERMINATE=$2 ;;
+    --engine) ENGINE=$2 ;;
+    --model) MODEL=$2 ;;
+    --corpus) CORPUS=$2 ;;
+    --context) CONTEXT=$2 ;;
     *) usage ;;
   esac
   shift 2
 done
 whole() { [[ "$1" =~ ^[0-9]+$ ]]; }
+# What --serve-only may serve: the entries of engines-stage0.json, by the part of their names after
+# STAGE0_NAME- (or by their whole name, for those that name their own model). For each: the port
+# it answers on, the model it names if it names one, the context file it reads from the corpus
+# if it reads one, and whether it keeps token scores. A test keeps this equal to the file.
+serve_entry() {
+  ENTRY_PORT= ENTRY_MODEL= ENTRY_CONTEXT= ENTRY_SCORES=1
+  case "$1" in
+    run1) ENTRY_PORT=18031 ;;
+    run2) ENTRY_PORT=18032 ;;
+    context-ten) ENTRY_PORT=18033 ENTRY_CONTEXT=ten ;;
+    context-roster) ENTRY_PORT=18034 ENTRY_CONTEXT=roster ;;
+    language-open) ENTRY_PORT=18035 ;;
+    s1-qwen3-asr-0.6b) ENTRY_PORT=18036 ENTRY_MODEL=qwen3-asr-0.6b ;;
+    s2-qwen3-asr-1.7b) ENTRY_PORT=18037 ENTRY_MODEL=qwen3-asr-1.7b ;;
+    s5-qwen3-asr-0.6b-windows) ENTRY_PORT=18038 ENTRY_MODEL=qwen3-asr-0.6b ;;
+    s5-qwen3-asr-1.7b-windows) ENTRY_PORT=18039 ENTRY_MODEL=qwen3-asr-1.7b ;;
+    plain) ENTRY_PORT=18040 ENTRY_SCORES=0 ;;
+    *) return 1 ;;
+  esac
+}
 [[ "$IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || usage
 [[ "$COMMIT" =~ ^[0-9a-f]{7,40}$ ]] || usage
+[ "$SERVE_ONLY$SETUP_ONLY" != 11 ] || usage
 if [ "$SETUP_ONLY" = 0 ]; then
   [[ "$RUN" =~ ^mcfrs-asr-[0-9]+$ ]] || usage
   [[ "$BUILD" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || usage
   [[ "$ARM" =~ ^[a-z0-9][a-z0-9-]*$ ]] || usage
-  [ "$FREEZE" = audio ] || [ "$FREEZE" = audio+projector ] || [ "$FREEZE" = none ] || usage
-  [ "$WEIGHTS" = bf16 ] || [ "$WEIGHTS" = fp32 ] || usage
+  if [ "$SERVE_ONLY" = 1 ]; then                     # no training option, and what is served stated whole
+    [ "$GATES_ONLY$KEEP$KEEP_S3" = 000 ] && [ -z "$FREEZE$WEIGHTS$STEPS$SEED$LR" ] || usage
+    [[ "$ENGINE" =~ ^[a-z0-9][a-z0-9.-]*$ ]] && serve_entry "$ENGINE" || usage
+    if [ -n "$ENTRY_MODEL" ]; then
+      [ -z "$MODEL" ] || usage                       # the entry names its model: a second one would not be served
+      MODEL=$ENTRY_MODEL
+    fi
+    if [[ "$MODEL" =~ ^[a-z0-9][a-z0-9-]*/checkpoint-[0-9]+$ ]]; then
+      MODEL_DIR="~/train/$MODEL" SPEC_MODEL="\$HOME/train/$MODEL"
+    else
+      [[ "$MODEL" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || usage
+      case " $STARTS " in *" $MODEL "*) ;; *) usage ;; esac
+      MODEL_DIR="~/asr/models/$MODEL" SPEC_MODEL="{asr}/models/$MODEL"
+    fi
+    CORPUS=${CORPUS:-calls}
+    [ "$CORPUS" = calls ] || [ "$CORPUS" = noise ] || { [[ "$CORPUS" =~ ^cut[0-9][0-9]$ ]] && [ "$CORPUS" != cut00 ]; } || usage
+    if [ -n "$ENTRY_CONTEXT" ]; then
+      [[ "$CONTEXT" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*\.json$ ]] || usage
+    else
+      [ -z "$CONTEXT" ] || usage                     # words for an entry that sends none
+    fi
+  else
+    [ -z "$ENGINE$MODEL$CORPUS$CONTEXT" ] || usage   # they say what --serve-only serves, and nothing else
+    [ "$FREEZE" = audio ] || [ "$FREEZE" = audio+projector ] || [ "$FREEZE" = none ] || usage
+    [ "$WEIGHTS" = bf16 ] || [ "$WEIGHTS" = fp32 ] || usage
+  fi
   [[ "$START" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || usage
   case " $STARTS " in *" $START "*) ;; *) usage ;; esac
   [ "$SCORE" = dev ] || [ "$SCORE" = test ] || usage
   whole "$BATCH" && [ "$BATCH" -ge 1 ] || usage
-  if [ "$GATES_ONLY" = 0 ]; then                     # the gates use the freeze, the weights and the batch only
+  if [ "$GATES_ONLY" = 0 ] && [ "$SERVE_ONLY" = 0 ]; then   # the gates use the freeze, the weights and the batch only
     [[ "$LR" =~ ^[0-9]+(\.[0-9]+)?(e-?[0-9]+)?$ ]] || usage
     whole "$STEPS" && whole "$SEED" && whole "$ACCUM" && whole "$SAVE" || usage
     [ "$STEPS" -ge 1 ] && [ "$SAVE" -ge 1 ] && [ "$ACCUM" -ge 1 ] && [ $((STEPS % SAVE)) -eq 0 ] || usage
@@ -155,6 +236,10 @@ START_MODEL="~/asr/models/$START"                  # where setup-gpu.sh puts it
 B="$JOB_LABEL/datasets/$BUILD"
 OUT="~/job/out/$RUN/$ARM"
 SC="~/job/score/$ARM"
+ENGINE_NAME=$ARM                                   # the engine in the run folder's name: an arm's own name,
+if [ "$SERVE_ONLY" = 1 ]; then                     # or the entry's as the step's name fills it in
+  if [ -n "$ENTRY_MODEL" ]; then ENGINE_NAME=$ENGINE; else ENGINE_NAME=$ARM-$ENGINE; fi
+fi
 CHECKS="python3 infra/aws/job_checks.py"
 bk() { ssh -i ~/.ssh/mcfrs-bakeoff -o UserKnownHostsFile="$HOME/.ssh/known_hosts.mcfrs-bakeoff" -o BatchMode=yes \
            -o ConnectTimeout=15 -o ServerAliveInterval=30 "ubuntu@$IP" "$@"; }
@@ -163,7 +248,7 @@ step() { echo "=== $(date -u +%Y-%m-%dT%H:%M:%SZ) $*"; }
 die() { echo "JOB FAILED: $*"; exit 1; }
 . "$HERE/remote-step.sh"
 salvage() {   # best effort: whatever logs exist, to the Pi, under a name that blocks no retry
-  bk "mkdir -p $OUT && cd ~/job/out/$RUN && { cp ~/train/$ARM/checkpoint-*/trainer_state.json $ARM/ ; cp -r $SC/logs $ARM/server-logs ; cp $SC/runs/$RUN.$ARM/results.json $ARM/ ; } 2>/dev/null; rm -rf $ARM.failed && cp -r $ARM $ARM.failed && tar -C ~/job/out -cf - $RUN/$ARM.failed" </dev/null \
+  bk "mkdir -p $OUT && cd ~/job/out/$RUN && { cp ~/train/$ARM/checkpoint-*/trainer_state.json $ARM/ ; cp -r $SC/logs $ARM/server-logs ; cp $SC/runs/$RUN.$ENGINE_NAME/results.json $ARM/ ; } 2>/dev/null; rm -rf $ARM.failed && cp -r $ARM $ARM.failed && tar -C ~/job/out -cf - $RUN/$ARM.failed" </dev/null \
     | pi "mkdir -p $PI_LABEL/train-runs && tar -C $PI_LABEL/train-runs -xf - # the logs of a failed arm"
 }
 die_late() {
@@ -176,6 +261,10 @@ if [ "$SETUP_ONLY" = 0 ]; then
   step "on the Pi: build $BUILD is whole, nothing yet for $RUN/$ARM"
   pi "cd $PI_LABEL && [ ! -e train-runs/$RUN/$ARM ] && python3 - build datasets/$BUILD --prefix $JOB_LABEL/ --score $SCORE" < "$HERE/job_checks.py" \
     || die "the build is not ready, or corpus/label/train-runs/$RUN/$ARM already exists on the Pi"
+  if [ -n "$CONTEXT" ]; then
+    pi "cd $PI_LABEL && [ -s $CONTEXT ]" </dev/null \
+      || die "the context file corpus/label/$CONTEXT is not on the Pi, or is empty"
+  fi
 fi
 
 if [ "$SETUP" = 1 ]; then
@@ -230,6 +319,12 @@ fi
 ask "cd ~/mcfrs-dispatch-transcribe && $CHECKS build $B --prefix $JOB_LABEL/ --score $SCORE && [ \$(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) -ge $FREE_GB ]" \
   || die "the build on the instance is not the one on the Pi, or under $FREE_GB GB of disk is free"
 
+# One file of token scores beside every transcript, and at least one transcript (ADR 0015 section 4,
+# "Held fixed in every arm"): the client writes them under the run folder's out/, where nothing
+# counts them as transcripts.
+scored() {   # scored RUN_FOLDER: the test, as a command for the instance
+  echo "[ \$(find $1 -maxdepth 1 -name '*.txt' | wc -l) -gt 0 ] && [ \$(find $1/out -name '*.scores.json' | wc -l) -eq \$(find $1 -maxdepth 1 -name '*.txt' | wc -l) ]"
+}
 verify() {
   step "verify"
   LIST="for r in $RUN/$ARM; do echo \"\$r \$(find \$r -type f | wc -l | tr -d ' ') \$(find \$r -type f | LC_ALL=C sort | xargs cat | md5sum | cut -c1-12)\"; done"
@@ -262,6 +357,57 @@ if [ "$GATES_ONLY" = 1 ]; then
   finish
 fi
 
+if [ "$SERVE_ONLY" = 1 ]; then
+  RUN_DIR="$SC/runs/$RUN.$ENGINE_NAME"
+  ON_PI="datasets/$BUILD/$SCORE.manifest.json"       # a cut keeps its clips' IDs, so the build's manifest names them too
+  case "$CORPUS" in
+    calls) MAKE="cp $B/$SCORE.manifest.json $SC/manifest.json && ln -s $JOB_LABEL/clips $SC/clips" ;;
+    noise) SIDE="~/job/probes/noise"
+           ON_PI="train-runs/$RUN/$ARM/manifest.json"   # generated on the instance: the manifest that came back
+           MAKE="python3 -m bakeoff.probes noise --out $SIDE" ;;
+    *)     SIDE="~/job/probes/$BUILD/$SCORE-$CORPUS"
+           MAKE="python3 -m bakeoff.probes cut --corpus $JOB_LABEL --manifest $B/$SCORE.manifest.json --at 0.${CORPUS#cut} --out $SIDE" ;;
+  esac
+  # A side corpus is made once and then linked: its manifest is written last, so one without it stopped half way.
+  [ "$CORPUS" = calls ] || MAKE="{ [ -f $SIDE/manifest.json ] || { rm -rf $SIDE && $MAKE > $OUT/corpus.log 2>&1; }; } && cp $SIDE/manifest.json $SC/manifest.json && ln -s $SIDE/clips $SC/clips"
+  step "serve $MODEL (entry $ENGINE) on the $CORPUS corpus${CONTEXT:+, context words from $CONTEXT}: nothing is trained"
+  ask "[ -f $MODEL_DIR/config.json ]" \
+    || die "the model to serve, $MODEL_DIR, is not on the instance (a checkpoint is there only if its arm ran with --keep-weights)"
+  long "rm -rf $SC $OUT && mkdir -p $SC $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN serve $ARM commit $COMMIT model $MODEL engine $ENGINE corpus $CORPUS build $BUILD scored $SCORE context ${CONTEXT:-none}' > $OUT/arm.txt && { df -h ~; nvidia-smi; } > $OUT/machine.txt 2>&1; $MAKE" \
+    || die_late "making the $CORPUS corpus on the instance (corpus.log)"
+  if [ -n "$CONTEXT" ]; then
+    step "context words from corpus/label/$CONTEXT on the Pi"
+    copy_context() {
+      pi "cd $PI_LABEL && cat $CONTEXT" </dev/null | bk "mkdir -p $SC/context && cat > $SC/context/$ENTRY_CONTEXT.json"
+    }
+    again copy_context || die_late "copying the context file to the instance"
+    ask "cd ~/mcfrs-dispatch-transcribe && python3 -m bakeoff.probes context check $SC/context/$ENTRY_CONTEXT.json --manifest $SC/manifest.json > $OUT/context.txt 2>&1 && cp $SC/context/$ENTRY_CONTEXT.json $OUT/context.json" \
+      || die_late "the context file does not give every clip of the $CORPUS corpus its words (context.txt)"
+  fi
+  step "transcribe the $CORPUS corpus"
+  long "! curl -s -m 2 -o /dev/null http://127.0.0.1:$ENTRY_PORT/health && cd ~/mcfrs-dispatch-transcribe && sed -e 's|STAGE0_NAME|$ARM|g' -e \"s|STAGE0_MODEL|$SPEC_MODEL|g\" infra/aws/engines-stage0.json > $SC/spec.json && python3 -m bakeoff.machine_run --spec $SC/spec.json --asr ~/asr --corpus $SC --prefix $RUN --engine $ENGINE_NAME > $OUT/transcribe.log 2>&1" \
+    || die_late "transcribing (transcribe.log), or a server was already answering on port $ENTRY_PORT"
+  ask "cd ~/mcfrs-dispatch-transcribe && $CHECKS transcripts $SC/manifest.json $RUN_DIR" \
+    || die_late "not every clip has a transcript"
+  if [ "$ENTRY_SCORES" = 1 ]; then
+    ask "$(scored $RUN_DIR)" \
+      || die_late "not every transcript has its token scores (out/<clip>.scores.json)"
+  fi
+  long "cd ~/mcfrs-dispatch-transcribe && env -u LD_LIBRARY_PATH ~/asr/venv-qwen/bin/python infra/aws/token_ceiling.py $MODEL_DIR $RUN_DIR --limit $MAX_TOKENS > $OUT/ceiling.txt 2>&1" \
+    || die_late "counting transcripts at the token limit (ceiling.txt)"
+  step "results back"
+  copy_back() {
+    bk "rm -rf $OUT/transcripts $OUT/versions $OUT/server-logs && cp -r $RUN_DIR $OUT/transcripts && cp -r $SC/logs $OUT/server-logs && cp -r ~/asr/versions $OUT/versions && cp $SC/manifest.json $SC/spec.json $SC/machine-run.$RUN.json $B/stats.json $B/splits.json $OUT/ && tar -C ~/job/out -cf - $RUN/$ARM" </dev/null \
+      | pi "mkdir -p $PI_LABEL/train-runs && tar -C $PI_LABEL/train-runs -xf -"
+  }
+  again copy_back || die "copy back"
+  pi "cd $PI_LABEL && python3 - transcripts $ON_PI train-runs/$RUN/$ARM/transcripts" < "$HERE/job_checks.py" \
+    || die "the Pi does not hold a transcript for every clip"
+  verify
+  step "JOB OK"
+  finish
+fi
+
 step "train $ARM from $START: freeze $FREEZE, weights $WEIGHTS, $STEPS steps, seed $SEED, lr $LR, batch $BATCH, accumulation $ACCUM"
 long "rm -rf ~/train/$ARM $OUT && mkdir -p ~/train $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN arm $ARM commit $COMMIT start $START build $BUILD freeze $FREEZE weights $WEIGHTS steps $STEPS seed $SEED lr $LR batch $BATCH accum $ACCUM save_steps $SAVE scored $SCORE' > $OUT/arm.txt && { df -h ~; nvidia-smi; } > $OUT/machine.txt 2>&1; env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/train_qwen.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --freeze $FREEZE --weights $WEIGHTS --max_steps $STEPS --seed $SEED --model_path $START_MODEL --train_file $B/train.jsonl --eval_file $B/dev.jsonl --output_dir ~/train/$ARM --batch_size $BATCH --grad_acc $ACCUM --lr $LR --save_steps $SAVE --save_total_limit 2 > $OUT/train.log 2>&1" \
   || die_late "training (train.log)"
@@ -275,6 +421,8 @@ long "! curl -s -m 2 -o /dev/null http://127.0.0.1:$PORT/health && rm -rf $SC &&
   || die_late "transcribing (transcribe.log), or a server was already answering on port $PORT"
 ask "cd ~/mcfrs-dispatch-transcribe && $CHECKS transcripts $SC/manifest.json $SC/runs/$RUN.$ARM" \
   || die_late "not every held-out call has a transcript"
+ask "$(scored $SC/runs/$RUN.$ARM)" \
+  || die_late "not every transcript has its token scores (out/<clip>.scores.json)"
 long "cd ~/mcfrs-dispatch-transcribe && env -u LD_LIBRARY_PATH ~/asr/venv-qwen/bin/python infra/aws/token_ceiling.py ~/train/$ARM/checkpoint-$STEPS $SC/runs/$RUN.$ARM --limit $MAX_TOKENS > $OUT/ceiling.txt 2>&1" \
   || die_late "counting transcripts at the token limit (ceiling.txt)"
 

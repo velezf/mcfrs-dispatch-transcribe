@@ -1,5 +1,5 @@
 {
- "about": "What stage 0 serves, for bakeoff.machine_run (ADR 0015 section 4, \"Stage 0\", and follow-up action 14). A template like engine-checkpoint.json: fill in STAGE0_NAME (b0 for qwen3-asr-p25-0.6B as it is, or an arm's name) and STAGE0_MODEL (a model folder: {asr}/models/qwen3-asr-p25-0.6b, or a checkpoint) with sed, then pick entries with --engine. Every entry is served as section 4 holds fixed: bakeoff.serve on the qwen backend, 512 new tokens, English forced except in the language-open entry, token scores kept beside each transcript in runs/<engine>/out/<clip>.scores.json. The context entries read {corpus}/context/ten.json and {corpus}/context/roster.json, which map clip ID to that call's context words (bakeoff/client.py); the files are inputs, made elsewhere. The windows entries are for the stock models only (ADR 0015 F18). Not in engines-gpu.json, whose every entry a plain run transcribes.",
+ "about": "What stage 0 serves, for bakeoff.machine_run (ADR 0015 section 4, \"Stage 0\", and follow-up action 14). A template like engine-checkpoint.json: fill in STAGE0_NAME (b0 for qwen3-asr-p25-0.6B as it is, or an arm's name) and STAGE0_MODEL (a model folder: {asr}/models/qwen3-asr-p25-0.6b, or a checkpoint) with sed, then pick entries with --engine. infra/aws/train-job.sh --serve-only does that for one entry, with its step's name as STAGE0_NAME, and keeps each entry's port and model in a table a test holds equal to this file. Every entry is served as section 4 holds fixed: bakeoff.serve on the qwen backend, on 127.0.0.1, 512 new tokens, English forced except in the language-open entry, token scores kept beside each transcript in runs/<engine>/out/<clip>.scores.json. The one exception is the plain entry, which keeps no token scores: it exists to show that keeping them changes no transcript, and no result is read from it. The context entries read {corpus}/context/ten.json and {corpus}/context/roster.json, which map clip ID to that call's context words (bakeoff/client.py); the files are inputs, made elsewhere. The windows entries are for the stock models only (ADR 0015 F18). Not in engines-gpu.json, whose every entry a plain run transcribes.",
  "engines": [
   {
    "name": "STAGE0_NAME-run1",
@@ -58,6 +58,30 @@
     "{out}.scores.json"
    ],
    "notes": "the same again: the difference from run1 is the noise between identical models"
+  },
+  {
+   "name": "STAGE0_NAME-plain",
+   "port": 18040,
+   "timeout_s": 120,
+   "server": [
+    "env",
+    "-u",
+    "LD_LIBRARY_PATH",
+    "{asr}/venv-qwen/bin/python",
+    "-m",
+    "bakeoff.serve",
+    "--backend",
+    "qwen",
+    "--model",
+    "STAGE0_MODEL",
+    "--port",
+    "{port}",
+    "--language",
+    "English",
+    "--max-new-tokens",
+    "512"
+   ],
+   "notes": "run1 without token scores, and nothing else changed: its transcripts against run1's show whether keeping the scores changes a transcript"
   },
   {
    "name": "STAGE0_NAME-context-ten",

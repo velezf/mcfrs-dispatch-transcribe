@@ -563,6 +563,37 @@ class TestTrainJob(unittest.TestCase):
             code, out, _ = self.job(*ARGS, "--start", start)
             self.assertEqual(code, 0, (start, out))
 
+    # Token scores with every transcript (ADR 0015 section 4, "Held fixed in every arm"; H5).
+
+    def test_every_arm_is_served_with_token_scores_kept_beside_its_transcripts(self):
+        (entry,) = json.loads((REPO / "infra/aws/engine-checkpoint.json").read_text())["engines"]
+        self.assertIn("--token-scores", entry["server"])
+        self.assertEqual(entry["client"], ["--scores", "{out}.scores.json"])
+        # nothing else about the way an arm is served moved: its name, its port, English, 512 new tokens
+        self.assertEqual((entry["name"], entry["port"]), ("ARM_NAME", 18020))
+        self.assertEqual([a for a in entry["server"] if a != "--token-scores"],
+                         ["env", "-u", "LD_LIBRARY_PATH", "{asr}/venv-qwen/bin/python", "-m", "bakeoff.serve", "--backend", "qwen",
+                          "--model", "CHECKPOINT_DIR", "--port", "{port}", "--language", "English", "--max-new-tokens", "512"])
+
+    def test_the_token_scores_are_counted_against_the_transcripts_before_anything_comes_back(self):
+        code, out, calls = self.job(*ARGS)
+        self.assertEqual(code, 0, out)
+        cmds = [c["cmd"] for c in calls]
+        first = lambda text: next(i for i, c in enumerate(cmds) if text in c)
+        self.assertLess(first("job_checks.py transcripts"), first("*.scores.json"))
+        self.assertLess(first("*.scores.json"), first("train-runs && tar"))
+        self.assertIn("~/job/score/frozen-s1/runs/mcfrs-asr-1.frozen-s1/out", cmds[first("*.scores.json")])
+        self.assertEqual(calls[first("*.scores.json")]["host"], "ubuntu@203.0.113.9")
+
+    def test_a_transcript_without_its_token_scores_fails_the_job_and_nothing_is_called_ok(self):
+        code, out, calls = self.job(*ARGS, FAKE_FAIL="*.scores.json")
+        self.assertEqual(code, 1, out)
+        self.assertIn("JOB FAILED", out)
+        self.assertIn("token scores", out)
+        self.assertNotIn("JOB OK", out)
+        self.assertIn("logs salvaged", out)
+        self.assertEqual([c for c in calls if "train-runs && tar" in c["cmd"] and "failed" not in c["cmd"]], [])
+
 
 class TestRemoteFragments(unittest.TestCase):
     """The remote command strings, run here against temporary folders: the fake ssh never runs them."""
@@ -599,6 +630,54 @@ class TestRemoteFragments(unittest.TestCase):
         self.assertIn("--model %s/train/frozen-s1/checkpoint-300" % self.home, server)
         self.assertNotIn("{", server)
         self.assertIn("runs/mcfrs-asr-1.frozen-s1 ", next(c for c in self.cmds if "cp -r" in c and "transcripts" in c))
+        self.assertIn("--token-scores", spec.server)                    # ADR 0015 section 4: scores with every transcript
+        self.assertEqual(spec.client, ("--scores", "{out}.scores.json"))
+
+    def run_folder(self, scores):
+        """An engine's run folder as the harness leaves it for two clips, with token scores for `scores` of them."""
+        run = self.home / "job/score/frozen-s1/runs/mcfrs-asr-1.frozen-s1"
+        (run / "out").mkdir(parents=True, exist_ok=True)
+        (run / "results.json").write_text("{}")
+        for clip in ("a", "b"):
+            (run / (clip + ".txt")).write_text("medic\n")
+            (run / "out" / (clip + ".stdout")).write_text("medic\n")
+        for clip in scores:
+            (run / "out" / (clip + ".scores.json")).write_text('{"tokens": {}}\n')
+        return run
+
+    def test_the_count_of_token_scores_tells_a_whole_run_from_one_that_lacks_some(self):
+        count = next(c for c in self.cmds if "*.scores.json" in c)
+        self.run_folder(["a", "b"])
+        self.assertEqual(self.sh(count).returncode, 0, count)
+        (self.home / "job/score/frozen-s1/runs/mcfrs-asr-1.frozen-s1/out/b.scores.json").unlink()
+        self.assertNotEqual(self.sh(count).returncode, 0)                # a transcript without its scores
+        import shutil
+        shutil.rmtree(self.home / "job/score/frozen-s1/runs/mcfrs-asr-1.frozen-s1")
+        self.assertNotEqual(self.sh(count).returncode, 0)                # nothing at all is not "every one"
+        (self.home / "job/score/frozen-s1/runs/mcfrs-asr-1.frozen-s1/out").mkdir(parents=True)
+        self.assertNotEqual(self.sh(count).returncode, 0)                # none of either is not a match
+
+    def test_the_token_scores_come_back_with_the_transcripts_and_are_not_counted_as_transcripts(self):
+        self.run_folder(["a", "b"])
+        for folder in ("job/score/frozen-s1/logs", "asr/versions", "train/frozen-s1/checkpoint-300", "job/out/mcfrs-asr-1/frozen-s1",
+                       "job/label/datasets/v3"):
+            (self.home / folder).mkdir(parents=True)
+        for name in ("train/frozen-s1/checkpoint-300/trainer_state.json", "job/score/frozen-s1/machine-run.mcfrs-asr-1.json",
+                     "job/label/datasets/v3/stats.json", "job/label/datasets/v3/splits.json"):
+            (self.home / name).write_text("{}")
+        made = next(c for c in self.cmds if "tar -C ~/job/out -cf -" in c and ".failed" not in c).split(" && tar -C ~/job/out")[0]
+        r = self.sh(made.replace("/home/ubuntu/job/label", str(self.home / "job/label")))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        back = self.home / "job/out/mcfrs-asr-1/frozen-s1/transcripts"
+        self.assertEqual(sorted(p.name for p in back.glob("out/*.scores.json")), ["a.scores.json", "b.scores.json"])
+        self.assertEqual(sorted(p.name for p in back.glob("*.txt")), ["a.txt", "b.txt"])       # the transcript files, as before
+        manifest = self.home / "m.json"
+        manifest.write_text(json.dumps({"format": 1, "clips": [{"id": "a"}, {"id": "b"}]}))
+        check = lambda: subprocess.run(["python3", str(REPO / "infra/aws/job_checks.py"), "transcripts", str(manifest), str(back)],
+                                       capture_output=True, text=True)
+        self.assertEqual(check().returncode, 0)
+        (back / "b.txt").unlink()                                        # its scores are still there, and are no transcript
+        self.assertEqual(check().returncode, 1)
 
     def test_the_listing_tells_equal_folders_from_different_ones(self):
         listing = next(c for c in self.cmds if "md5sum" in c).split(" && ", 1)[1]
@@ -611,6 +690,617 @@ class TestRemoteFragments(unittest.TestCase):
         self.assertEqual(out["a"], out["b"])
         self.assertNotEqual(out["a"], out["c"])
         self.assertRegex(out["a"], r"^mcfrs-asr-1/frozen-s1 1 [0-9a-f]{12}\n$")
+
+
+# ------------------------------------------------------------------ --serve-only ----
+
+STAGE0 = REPO / "infra/aws/engines-stage0.json"
+SERVE = ["--ip", "203.0.113.9", "--run", "mcfrs-asr-1", "--commit", "abc1234", "--build", "v3", "--arm", "b0-1", "--serve-only",
+         "--engine", "run1", "--model", "qwen3-asr-p25-0.6b"]
+SERVE_SUMS = "mcfrs-asr-1/b0-1 55 abc"
+TEN = ["--engine", "context-ten", "--context", "context/ten.json"]
+
+
+def serve(*change, drop=()):
+    """SERVE with some options replaced (name, value pairs) or dropped."""
+    args = list(SERVE)
+    for name in drop:
+        args = without(args, name)
+    for name, value in zip(change[::2], change[1::2]):
+        args = with_value(args, name, value) if name in args else args + [name, value]
+    return args
+
+
+def stage0_entries():
+    """{the name a step gives --engine: the entry of engines-stage0.json}."""
+    entries = json.loads(STAGE0.read_text())["engines"]
+    return {e["name"][len("STAGE0_NAME-"):] if e["name"].startswith("STAGE0_NAME-") else e["name"]: e for e in entries}
+
+
+def model_of(entry):
+    return entry["server"][entry["server"].index("--model") + 1]
+
+
+def inner(cmd):
+    """The command a detached step runs on the instance, out of the envelope remote-step.sh sends it in."""
+    return cmd.split("<<'END_OF_REMOTE_STEP'\n", 1)[1].split("\nEND_OF_REMOTE_STEP", 1)[0]
+
+
+class TestServeOnly(unittest.TestCase):
+    """`--serve-only`: a model served as it is over one corpus, nothing trained (ADR 0015 section 4,
+    "Stage 0"). The same fake ssh; nothing here loads a model."""
+    setUp, tearDown, fake_python, python_calls = (TestTrainJob.setUp, TestTrainJob.tearDown, TestTrainJob.fake_python,
+                                                  TestTrainJob.python_calls)
+
+    def job(self, *args, **env):
+        return TestTrainJob.job(self, *args, **dict({"FAKE_SUM_PI": SERVE_SUMS, "FAKE_SUM_INSTANCE": SERVE_SUMS}, **env))
+
+    STEPS = ["- build", "setup-gpu.sh", "setup-train.sh", "git rev-parse HEAD", "tar -cf - datasets/v3", "job_checks.py build",
+             "/config.json ]", "ln -s", "bakeoff.machine_run", "job_checks.py transcripts", "*.scores.json", "token_ceiling.py",
+             "train-runs && tar", "- transcripts", "md5sum"]
+
+    def test_it_sets_up_makes_the_corpus_serves_checks_copies_back_and_verifies_and_trains_nothing(self):
+        code, out, calls = self.job(*SERVE)
+        self.assertEqual(code, 0, out)
+        self.assertIn("JOB OK", out)
+        cmds = [c["cmd"] for c in calls]
+        first = lambda text: next(i for i, c in enumerate(cmds) if text in c)
+        order = [first(text) for text in self.STEPS]
+        self.assertEqual(order, sorted(order), cmds)
+        self.assertEqual(calls[first("- build")]["host"], "apogee-gs")                     # the preflight is on the Pi
+        self.assertIn("[ ! -e train-runs/mcfrs-asr-1/b0-1 ]", cmds[first("- build")])       # a folder the Pi holds is refused
+        for never in ("train_qwen.py", "rehearsal_gates.py", "weight_movement.py", "rm -rf ~/train", "aws s3"):
+            self.assertEqual([c for c in cmds if never in c], [], never)
+
+    def test_the_step_fills_the_stage_0_template_with_its_own_name_and_the_model_and_runs_one_entry(self):
+        _, _, calls = self.job(*SERVE)
+        run = inner(next(c["cmd"] for c in calls if "bakeoff.machine_run" in c["cmd"]))
+        self.assertIn("sed -e 's|STAGE0_NAME|b0-1|g' -e \"s|STAGE0_MODEL|{asr}/models/qwen3-asr-p25-0.6b|g\" "
+                      "infra/aws/engines-stage0.json > ~/job/score/b0-1/spec.json", run)
+        self.assertIn("python3 -m bakeoff.machine_run --spec ~/job/score/b0-1/spec.json --asr ~/asr --corpus ~/job/score/b0-1 "
+                      "--prefix mcfrs-asr-1 --engine b0-1-run1 > ~/job/out/mcfrs-asr-1/b0-1/transcribe.log", run)
+        self.assertTrue(run.startswith("! curl -s -m 2 -o /dev/null http://127.0.0.1:18031/health && "), run)
+        self.assertEqual(len([c for c in calls if "bakeoff.machine_run" in c["cmd"]]), 1)   # one model load, one corpus
+
+    def test_the_corpus_is_the_builds_held_out_calls_unless_another_is_named(self):
+        _, _, calls = self.job(*SERVE)
+        made = next(c["cmd"] for c in calls if "ln -s" in c["cmd"])
+        self.assertIn("rm -rf ~/job/score/b0-1 ~/job/out/mcfrs-asr-1/b0-1 && mkdir -p ~/job/score/b0-1 ~/job/out/mcfrs-asr-1/b0-1", made)
+        self.assertIn("cp /home/ubuntu/job/label/datasets/v3/dev.manifest.json ~/job/score/b0-1/manifest.json && "
+                      "ln -s /home/ubuntu/job/label/clips ~/job/score/b0-1/clips", made)
+        self.assertNotIn("bakeoff.probes", made)
+        self.assertIn("echo 'run mcfrs-asr-1 serve b0-1 commit abc1234 model qwen3-asr-p25-0.6b engine run1 corpus calls build v3 "
+                      "scored dev context none' > ~/job/out/mcfrs-asr-1/b0-1/arm.txt", made)
+        self.log.unlink()
+        _, _, calls = self.job(*SERVE, "--score", "test", "--corpus", "calls")
+        self.assertIn("datasets/v3/test.manifest.json", next(c["cmd"] for c in calls if "ln -s" in c["cmd"]))
+
+    def test_a_cut_corpus_is_made_once_on_the_instance_from_the_builds_calls(self):
+        for name, at in (("cut50", "0.50"), ("cut75", "0.75")):
+            if self.log.exists():
+                self.log.unlink()
+            code, out, calls = self.job(*serve("--corpus", name))
+            self.assertEqual(code, 0, out)
+            made = next(c["cmd"] for c in calls if "ln -s" in c["cmd"])
+            side = "~/job/probes/v3/dev-%s" % name
+            self.assertIn("[ -f %s/manifest.json ] || " % side, made)
+            self.assertIn("python3 -m bakeoff.probes cut --corpus /home/ubuntu/job/label --manifest "
+                          "/home/ubuntu/job/label/datasets/v3/dev.manifest.json --at %s --out %s" % (at, side), made)
+            self.assertIn("cp %s/manifest.json ~/job/score/b0-1/manifest.json && ln -s %s/clips ~/job/score/b0-1/clips" % (side, side), made)
+            self.assertIn(" corpus %s build v3 " % name, made)                           # arm.txt
+            on_pi = next(c["cmd"] for c in calls if "- transcripts" in c["cmd"])          # a cut keeps its clips' IDs
+            self.assertIn("- transcripts datasets/v3/dev.manifest.json train-runs/mcfrs-asr-1/b0-1/transcripts", on_pi)
+
+    def test_the_noise_corpus_is_generated_on_the_instance_and_checked_on_the_pi_by_its_own_manifest(self):
+        code, out, calls = self.job(*serve("--corpus", "noise"))
+        self.assertEqual(code, 0, out)
+        made = next(c["cmd"] for c in calls if "ln -s" in c["cmd"])
+        self.assertIn("[ -f ~/job/probes/noise/manifest.json ] || ", made)
+        self.assertIn("python3 -m bakeoff.probes noise --out ~/job/probes/noise", made)
+        self.assertIn("ln -s ~/job/probes/noise/clips ~/job/score/b0-1/clips", made)
+        on_pi = next(c for c in calls if "- transcripts" in c["cmd"])
+        self.assertEqual(on_pi["host"], "apogee-gs")
+        self.assertIn("- transcripts train-runs/mcfrs-asr-1/b0-1/manifest.json train-runs/mcfrs-asr-1/b0-1/transcripts", on_pi["cmd"])
+
+    def test_a_kept_checkpoint_is_served_from_where_its_arm_left_it_and_stays_there(self):
+        code, out, calls = self.job(*serve("--model", "a0-s1/checkpoint-300", "--arm", "probe-noise-a0", "--corpus", "noise"),
+                                    FAKE_SUM_PI="mcfrs-asr-1/probe-noise-a0 9 abc", FAKE_SUM_INSTANCE="mcfrs-asr-1/probe-noise-a0 9 abc")
+        self.assertEqual(code, 0, out)
+        cmds = [c["cmd"] for c in calls]
+        run = next(c for c in cmds if "bakeoff.machine_run" in c)
+        self.assertIn("-e \"s|STAGE0_MODEL|$HOME/train/a0-s1/checkpoint-300|g\"", run)
+        self.assertIn("--engine probe-noise-a0-run1 ", run)
+        self.assertIn("token_ceiling.py ~/train/a0-s1/checkpoint-300 ~/job/score/probe-noise-a0/runs/mcfrs-asr-1.probe-noise-a0-run1 "
+                      "--limit 512", next(c for c in cmds if "token_ceiling.py" in c))
+        self.assertEqual([c for c in cmds if "rm -rf ~/train" in c], [])
+        self.assertIn(" model a0-s1/checkpoint-300 engine run1 corpus noise ", next(c for c in cmds if "arm.txt" in c))
+
+    def test_a_model_that_is_not_on_the_instance_fails_before_anything_is_made_and_says_which(self):
+        # a checkpoint is there only if its arm ran in this session with --keep-weights
+        for model, folder in (("a0-s1/checkpoint-300", "~/train/a0-s1/checkpoint-300"),
+                              ("qwen3-asr-p25-0.6b", "~/asr/models/qwen3-asr-p25-0.6b")):
+            if self.log.exists():
+                self.log.unlink()
+            code, out, calls = self.job(*serve("--model", model))
+            asked = next(c for c in calls if "/config.json ]" in c["cmd"])
+            self.assertEqual((asked["cmd"], asked["host"]), ("[ -f %s/config.json ]" % folder, "ubuntu@203.0.113.9"))
+            self.log.unlink()
+            code, out, calls = self.job(*serve("--model", model), FAKE_FAIL="/config.json ]")
+            self.assertEqual(code, 1, out)
+            self.assertIn("JOB FAILED: the model to serve, %s, is not on the instance" % folder, out)
+            self.assertEqual([c for c in calls if "rm -rf" in c["cmd"] or "bakeoff.machine_run" in c["cmd"]], [])
+
+    def test_an_entry_that_names_its_own_model_takes_none_and_records_which(self):
+        for engine, model in (("s1-qwen3-asr-0.6b", "qwen3-asr-0.6b"), ("s5-qwen3-asr-1.7b-windows", "qwen3-asr-1.7b")):
+            if self.log.exists():
+                self.log.unlink()
+            code, out, calls = self.job(*serve("--engine", engine, drop=["--model"]))
+            self.assertEqual(code, 0, (engine, out))
+            cmds = [c["cmd"] for c in calls]
+            self.assertIn("--engine %s > " % engine, next(c for c in cmds if "bakeoff.machine_run" in c))
+            self.assertIn(" model %s engine %s corpus calls " % (model, engine), next(c for c in cmds if "arm.txt" in c))
+            self.assertIn("token_ceiling.py ~/asr/models/%s ~/job/score/b0-1/runs/mcfrs-asr-1.%s " % (model, engine),
+                          next(c for c in cmds if "token_ceiling.py" in c))
+            self.log.unlink()
+            code, out, calls = self.job(*serve("--engine", engine))                       # --model with it: which would be served?
+            self.assertEqual((code, calls), (2, []), engine)
+
+    def test_what_the_script_knows_of_each_entry_is_what_the_template_says(self):
+        import re
+        known = {name: fields for name, fields in re.findall(r"^    ([a-z0-9.-]+)\) (ENTRY_[^;]*) ;;$", JOB.read_text(), re.M)}
+        entries = stage0_entries()
+        self.assertEqual(sorted(known), sorted(entries))
+        for name, e in entries.items():
+            fields = dict(f.split("=") for f in known[name].split())
+            self.assertEqual(int(fields["ENTRY_PORT"]), e["port"], name)
+            model = model_of(e)
+            self.assertEqual(fields.get("ENTRY_MODEL"), None if model == "STAGE0_MODEL" else model.replace("{asr}/models/", ""), name)
+            client = e.get("client", [])
+            wants = client[client.index("--context-file") + 1] if "--context-file" in client else None
+            self.assertEqual("{corpus}/context/%s.json" % fields["ENTRY_CONTEXT"] if "ENTRY_CONTEXT" in fields else None, wants, name)
+            self.assertEqual(fields.get("ENTRY_SCORES", "1") == "1", "--scores" in client, name)
+            self.assertEqual("--scores" in client, "--token-scores" in e["server"], name)
+            self.assertNotIn("--host", e["server"], name)                                 # bakeoff.serve stays on 127.0.0.1
+            if self.log.exists():
+                self.log.unlink()
+            args = serve("--engine", name, drop=[] if model == "STAGE0_MODEL" else ["--model"])
+            code, out, calls = self.job(*(args + (["--context", "context/x.json"] if wants else [])))
+            self.assertEqual(code, 0, (name, out))
+            run = next(c["cmd"] for c in calls if "bakeoff.machine_run" in c["cmd"])
+            self.assertIn("http://127.0.0.1:%d/health" % e["port"], run, name)
+            self.assertEqual(any("*.scores.json" in c["cmd"] for c in calls), "--scores" in client, name)
+
+    def test_the_one_entry_without_token_scores_is_not_asked_for_any(self):
+        code, out, calls = self.job(*serve("--engine", "plain"))
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c for c in calls if "scores.json" in c["cmd"]], [])
+        self.assertIn("--engine b0-1-plain ", next(c["cmd"] for c in calls if "bakeoff.machine_run" in c["cmd"]))
+
+    def test_context_words_come_from_the_pi_to_the_instance_and_are_checked_before_the_model_loads(self):
+        for engine, name in (("context-ten", "ten"), ("context-roster", "roster")):
+            if self.log.exists():
+                self.log.unlink()
+            code, out, calls = self.job(*serve("--engine", engine, "--context", "context/%s-v1.json" % name))
+            self.assertEqual(code, 0, (engine, out))
+            cmds = [c["cmd"] for c in calls]
+            first = lambda text: next(i for i, c in enumerate(cmds) if text in c)
+            there = first("[ -s context/%s-v1.json ]" % name)
+            self.assertEqual(calls[there]["host"], "apogee-gs")
+            self.assertLess(there, first("git rev-parse HEAD"))                           # asked before anything is set up
+            sent = first("cat context/%s-v1.json" % name)
+            self.assertEqual(calls[sent]["host"], "apogee-gs")
+            got = first("cat > ~/job/score/b0-1/context/%s.json" % name)                  # where the entry reads it
+            self.assertEqual(calls[got]["host"], "ubuntu@203.0.113.9")
+            check = first("python3 -m bakeoff.probes context check ~/job/score/b0-1/context/%s.json "
+                          "--manifest ~/job/score/b0-1/manifest.json" % name)
+            self.assertLess(first("ln -s"), sent)
+            self.assertLess(got, check)
+            self.assertLess(check, first("bakeoff.machine_run"))
+            self.assertIn(" context context/%s-v1.json' > " % name, cmds[first("arm.txt")])
+            self.assertIn("--engine b0-1-%s " % engine, cmds[first("bakeoff.machine_run")])
+            packed = next(c for c in cmds if "tar -C ~/job/out -cf -" in c and ".failed" not in c)
+            self.assertIn("context.json", cmds[check] + packed)                           # the words that were sent come back
+
+    def test_a_context_file_that_is_missing_or_does_not_cover_the_corpus_fails_before_any_model_loads(self):
+        for failing in ("[ -s context/ten.json ]", "cat context/ten.json", "bakeoff.probes context check"):
+            if self.log.exists():
+                self.log.unlink()
+            code, out, calls = self.job(*serve(*TEN), FAKE_FAIL=failing)
+            self.assertEqual(code, 1, (failing, out))
+            self.assertIn("JOB FAILED", out)
+            self.assertIn("context", out)
+            self.assertEqual([c for c in calls if "bakeoff.machine_run" in c["cmd"]], [], failing)
+
+    def test_what_comes_back_is_the_steps_own_folder_with_transcripts_scores_logs_and_the_corpus_manifest(self):
+        _, _, calls = self.job(*SERVE)
+        back = [c["cmd"] for c in calls if c["host"] == "apogee-gs" and "-xf -" in c["cmd"]]
+        self.assertEqual(len(back), 1, back)
+        self.assertIn("corpus/label/train-runs", back[0])
+        packed = next(c["cmd"] for c in calls if c["host"] != "apogee-gs" and "tar -C ~/job/out -cf -" in c["cmd"])
+        self.assertEqual(packed.split("tar -C ~/job/out -cf - ")[1].split(), ["mcfrs-asr-1/b0-1"])
+        made = packed.split("tar -C ~/job/out")[0]
+        self.assertIn("cp -r ~/job/score/b0-1/runs/mcfrs-asr-1.b0-1-run1 ~/job/out/mcfrs-asr-1/b0-1/transcripts", made)
+        for piece in ("server-logs", "versions", "~/job/score/b0-1/manifest.json", "spec.json", "machine-run.mcfrs-asr-1.json",
+                      "stats.json", "splits.json"):
+            self.assertIn(piece, made)
+        self.assertNotIn("~/train", packed)
+        self.assertNotIn("clips", packed)                                                # audio never comes back
+        listings = [c for c in calls if "md5sum" in c["cmd"]]
+        self.assertEqual([c["host"] for c in listings], ["ubuntu@203.0.113.9", "apogee-gs"])
+        self.assertTrue(listings[0]["cmd"].startswith("cd ~/job/out && for r in mcfrs-asr-1/b0-1;"))
+
+    def test_a_failure_at_any_step_stops_there_and_never_says_ok(self):
+        for n, failing in enumerate(self.STEPS):
+            if self.log.exists():
+                self.log.unlink()
+            code, out, calls = self.job(*SERVE, FAKE_FAIL=failing)
+            self.assertEqual(code, 1, (failing, out))
+            self.assertIn("JOB FAILED", out)
+            self.assertNotIn("JOB OK", out)
+            cmds = [c["cmd"] for c in calls]
+            for later in self.STEPS[n + 1:]:
+                if later not in failing and failing not in later:
+                    self.assertEqual([c for c in cmds if later in c and "failed" not in c], [], (failing, later))
+
+    def test_a_failure_once_serving_started_sends_the_logs_home_under_another_name(self):
+        for failing in ("ln -s", "bakeoff.machine_run", "job_checks.py transcripts", "*.scores.json"):
+            if self.log.exists():
+                self.log.unlink()
+            code, out, calls = self.job(*SERVE, FAKE_FAIL=failing)
+            self.assertIn("logs salvaged", out, failing)
+            packed = next(c["cmd"] for c in calls if "b0-1.failed" in c["cmd"] and c["host"] != "apogee-gs")
+            self.assertIn("runs/mcfrs-asr-1.b0-1-run1/results.json", packed)             # the engine's own run folder
+            self.assertNotIn(".txt", packed)
+
+    def test_results_that_differ_on_the_pi_or_a_listing_that_fails_exit_1(self):
+        for env in ({"FAKE_SUM_PI": "mcfrs-asr-1/b0-1 54 abc"}, {"FAKE_SUM_PI": "", "FAKE_SUM_INSTANCE": ""},
+                    {"FAKE_FAIL": "md5sum", "FAKE_FAIL_HOST": "apogee-gs"}):
+            code, out, _ = self.job(*SERVE, **env)
+            self.assertEqual(code, 1, (env, out))
+            self.assertNotIn("JOB OK", out)
+
+    def test_refused_before_any_call(self):
+        bad = [serve(drop=["--engine"]), serve("--engine", "run9"), serve("--engine", "b0-run1"), serve("--engine", "STAGE0_NAME-run1"),
+               serve(drop=["--model"]),                                  # an entry that serves --model, and none given
+               serve("--model", "Qwen/Qwen3-ASR-1.7B"), serve("--model", "../qwen3-asr-1.7b"), serve("--model", "qwen3-asr-9b"),
+               serve("--model", "a0-s1/checkpoint-"), serve("--model", "a0-s1/checkpoint-300/x"), serve("--model", "A0/checkpoint-3"),
+               serve("--corpus", "cut00"), serve("--corpus", "cut5"), serve("--corpus", "cut100"), serve("--corpus", "test"),
+               serve("--engine", "context-ten"),                         # context words, and no file of them
+               serve("--context", "context/ten.json"),                   # a file of them, and an entry that sends none
+               serve(*TEN[:2], "--context", "../ten.json"), serve(*TEN[:2], "--context", "/home/x/ten.json"),
+               serve(*TEN[:2], "--context", "context/ten.txt"), serve(*TEN[:2], "--context", "context/te n.json"),
+               SERVE + ["--steps", "300"], SERVE + ["--freeze", "none"], SERVE + ["--weights", "fp32"], SERVE + ["--seed", "1"],
+               SERVE + ["--lr", "2e-5"], SERVE + ["--keep-weights"], SERVE + ["--keep-in-s3"], SERVE + ["--gates-only"],
+               SERVE + ["--setup-only"], serve("--arm", "B0 1"), serve("--run", "label-9"), serve(drop=["--build"]),
+               serve("--score", "train"),
+               ARGS + ["--engine", "run1"], ARGS + ["--model", "qwen3-asr-0.6b"], ARGS + ["--corpus", "noise"],     # a training step
+               ARGS + ["--context", "context/ten.json"]]
+        for args in bad:
+            code, out, calls = self.job(*args)
+            self.assertEqual(code, 2, (args, out))
+            self.assertEqual(calls, [], args)
+            if self.log.exists():
+                self.log.unlink()
+
+    def test_terminate_ends_the_instance_only_after_the_results_are_verified(self):
+        code, out, _ = self.job(*SERVE, "--terminate", "i-0abc", PYTHON=self.fake_python())
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.python_calls(), ["-m bakeoff.aws terminate i-0abc"])
+        self.assertLess(out.index("JOB OK"), out.index("terminate i-0abc"))
+        pathlib.Path(str(self.log) + ".python").unlink()
+        code, out, _ = self.job(*SERVE, "--terminate", "i-0abc", PYTHON=self.fake_python(), FAKE_FAIL="bakeoff.machine_run")
+        self.assertEqual((code, self.python_calls()), (1, []), out)
+
+    def test_no_setup_and_inputs_already_there_are_as_for_any_step(self):
+        same = "111 22\n333 44"
+        code, out, calls = self.job(*SERVE, "--no-setup", FAKE_INPUTS_PI=same, FAKE_INPUTS_INSTANCE=same)
+        self.assertEqual(code, 0, out)
+        cmds = [c["cmd"] for c in calls]
+        self.assertEqual([c for c in cmds if "setup-" in c or "tar -cf - datasets/v3" in c], [])
+        self.assertTrue(any("job_checks.py build" in c for c in cmds))
+
+
+class ServeHome(unittest.TestCase):
+    """A stand-in for the instance's home folder: the checkout, and a build of two generated calls."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.home = pathlib.Path(self._tmp.name).resolve()
+        (self.home / "bin").mkdir()
+        fake = self.home / "bin/ssh"
+        fake.write_text(FAKE_SSH)
+        fake.chmod(0o755)
+        (self.home / "mcfrs-dispatch-transcribe").symlink_to(REPO)       # the instance's checkout
+        from bakeoff import corpus
+        from bakeoff.tests.helpers import add_transmission, utc
+        self.label = self.home / "job/label"
+        for n, seconds in enumerate((20.0, 12.0)):
+            add_transmission(self.home / "spool", utc(2026, 12, 4, 15, n, 0), 4005, seconds)
+        self.ids = [c["id"] for c in corpus.select(self.home / "spool", self.label, {4005}).selected]
+        build = self.label / "datasets/v3"
+        build.mkdir(parents=True)
+        (build / "dev.manifest.json").write_text((self.label / "manifest.json").read_text())
+
+    def cmds(self, *args):
+        log = self.home / "log.jsonl"
+        if log.exists():
+            log.unlink()
+        env = dict(os.environ, PATH="%s:%s" % (self.home / "bin", os.environ["PATH"]), FAKE_LOG=str(log),
+                   FAKE_SUM_PI=SERVE_SUMS, FAKE_SUM_INSTANCE=SERVE_SUMS, STEP_POLL="0")
+        p = subprocess.run(["bash", str(JOB)] + list(args), input="", capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        return [json.loads(line)["cmd"] for line in log.read_text().splitlines()]
+
+    def sh(self, script):
+        return subprocess.run(["bash", "-c", script.replace("/home/ubuntu/job/label", str(self.label))], capture_output=True,
+                              text=True, timeout=60, env=dict(os.environ, HOME=str(self.home)))
+
+    def frames(self, path):
+        import wave
+        with wave.open(str(path), "rb") as w:
+            return w.getnframes()
+
+
+class TestServeFragments(ServeHome):
+    """The serve step's remote commands, run here against temporary folders with generated audio."""
+
+    def test_the_spec_written_on_the_instance_holds_the_steps_entry_with_the_model_filled_in(self):
+        from bakeoff import machine_run
+        for model, folder in (("qwen3-asr-p25-0.6b", self.home / "asr/models/qwen3-asr-p25-0.6b"),
+                              ("a0-s1/checkpoint-300", self.home / "train/a0-s1/checkpoint-300")):
+            run = inner(next(c for c in self.cmds(*serve("--model", model)) if "bakeoff.machine_run" in c))
+            sed = next(part for part in run.split(" && ") if part.startswith("sed "))
+            (self.home / "job/score/b0-1").mkdir(parents=True, exist_ok=True)
+            r = self.sh("cd %s && %s" % (REPO, sed))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            spec = {s.name: s for s in machine_run.load_spec(self.home / "job/score/b0-1/spec.json", self.home / "asr")}
+            self.assertEqual(len(spec), len(stage0_entries()))
+            entry = spec["b0-1-run1"]                                     # the name the step asks machine_run for
+            self.assertEqual(entry.server[entry.server.index("--model") + 1], str(folder))
+            self.assertNotIn("STAGE0", " ".join(" ".join(s.server) for s in spec.values()))
+            self.assertEqual(spec["s1-qwen3-asr-0.6b"].server[spec["s1-qwen3-asr-0.6b"].server.index("--model") + 1],
+                             str(self.home / "asr/models/qwen3-asr-0.6b"))
+
+    def test_the_calls_corpus_is_the_builds_manifest_over_the_instances_audio(self):
+        r = self.sh(inner(next(c for c in self.cmds(*SERVE) if "ln -s" in c)))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        from bakeoff import corpus
+        side = self.home / "job/score/b0-1"
+        self.assertEqual([c["id"] for c in corpus.load_manifest(side)], self.ids)
+        for c in corpus.load_manifest(side):
+            self.assertEqual(self.frames(side / c["wav"]), self.frames(self.label / c["wav"]))
+        self.assertIn("serve b0-1", (self.home / "job/out/mcfrs-asr-1/b0-1/arm.txt").read_text())
+
+    def test_a_cut_corpus_holds_the_first_share_of_each_call_and_a_second_step_does_not_make_it_again(self):
+        from bakeoff import corpus
+        r = self.sh(inner(next(c for c in self.cmds(*serve("--corpus", "cut75")) if "ln -s" in c)))
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        side = self.home / "job/score/b0-1"
+        clips = corpus.load_manifest(side)
+        self.assertEqual([c["id"] for c in clips], self.ids)             # the IDs of the calls, so one context file serves both
+        self.assertEqual(json.loads((side / "manifest.json").read_text())["probe"], {"kind": "cut", "at": 0.75})
+        for c in clips:
+            self.assertEqual(self.frames(side / c["wav"]), int(self.frames(self.label / c["wav"]) * 0.75))
+        kept = self.home / "job/probes/v3/dev-cut75"
+        stamp = (kept / "manifest.json").stat().st_mtime_ns
+        r = self.sh(inner(next(c for c in self.cmds(*serve("--corpus", "cut75", "--arm", "probe-cut75-s3", *TEN)) if "ln -s" in c)))
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertEqual((kept / "manifest.json").stat().st_mtime_ns, stamp)
+        self.assertEqual(len(corpus.load_manifest(self.home / "job/score/probe-cut75-s3")), 2)
+        self.assertEqual(self.frames(self.home / "job/score/probe-cut75-s3/clips" / (self.ids[0] + ".wav")),
+                         int(20.0 * 8000 * 0.75))
+        for c in corpus.load_manifest(self.label):                       # the calls themselves are untouched
+            self.assertEqual(self.frames(self.label / c["wav"]), int(c["duration_s"] * 8000))
+
+    def test_a_cut_that_stopped_half_way_is_made_again(self):
+        half = self.home / "job/probes/v3/dev-cut50"
+        (half / "clips").mkdir(parents=True)                             # clips written, no manifest: the step died
+        (half / "clips/stale.wav").write_text("x")
+        r = self.sh(inner(next(c for c in self.cmds(*serve("--corpus", "cut50")) if "ln -s" in c)))
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertFalse((half / "clips/stale.wav").exists())
+        self.assertTrue((half / "manifest.json").is_file())
+
+    def test_the_noise_corpus_is_generated_once_and_its_manifest_is_the_steps(self):
+        from bakeoff import corpus, probes
+        r = self.sh(inner(next(c for c in self.cmds(*serve("--corpus", "noise")) if "ln -s" in c)))
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        side = self.home / "job/score/b0-1"
+        clips = corpus.load_manifest(side)
+        self.assertEqual(len(clips), len(probes.NOISE_KINDS) * len(probes.NOISE_SECONDS))
+        self.assertTrue(all((side / c["wav"]).is_file() for c in clips))
+
+    def test_the_context_check_on_the_instance_passes_a_file_that_covers_the_corpus_and_fails_one_that_does_not(self):
+        cmds = self.cmds(*serve(*TEN))
+        self.assertEqual(self.sh(inner(next(c for c in cmds if "ln -s" in c))).returncode, 0)
+        check = next(c for c in cmds if "bakeoff.probes context check" in c)
+        context = self.home / "job/score/b0-1/context"
+        context.mkdir()
+        (context / "ten.json").write_text(json.dumps({c: ["Medic 799"] for c in self.ids}))
+        r = self.sh(check)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        out = self.home / "job/out/mcfrs-asr-1/b0-1"
+        self.assertIn("2 clips", (out / "context.txt").read_text())
+        self.assertEqual(json.loads((out / "context.json").read_text()), {c: ["Medic 799"] for c in self.ids})
+        (context / "ten.json").write_text(json.dumps({self.ids[0]: ["Medic 799"]}))
+        self.assertNotEqual(self.sh(check).returncode, 0)
+        self.assertIn("1 of 2 clips", (out / "context.txt").read_text())
+
+    def test_what_is_packed_for_the_pi_holds_the_transcripts_their_scores_and_the_manifest_and_no_audio(self):
+        cmds = self.cmds(*SERVE)
+        self.assertEqual(self.sh(inner(next(c for c in cmds if "ln -s" in c))).returncode, 0)
+        side = self.home / "job/score/b0-1"
+        run = side / "runs/mcfrs-asr-1.b0-1-run1"
+        (run / "out").mkdir(parents=True)
+        for clip in self.ids:
+            (run / (clip + ".txt")).write_text("medic\n")
+            (run / "out" / (clip + ".scores.json")).write_text("{}\n")
+        for folder in (side / "logs", self.home / "asr/versions"):
+            folder.mkdir(parents=True)
+        for path in (side / "spec.json", side / "machine-run.mcfrs-asr-1.json", self.label / "datasets/v3/stats.json",
+                     self.label / "datasets/v3/splits.json"):
+            path.write_text("{}")
+        self.assertEqual(self.sh(next(c for c in cmds if "*.scores.json" in c)).returncode, 0)
+        packed = next(c for c in cmds if "tar -C ~/job/out -cf -" in c and ".failed" not in c)
+        r = self.sh(packed.replace("tar -C ~/job/out -cf - mcfrs-asr-1/b0-1", "tar -C ~/job/out -cf ~/back.tar mcfrs-asr-1/b0-1"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        import tarfile
+        with tarfile.open(self.home / "back.tar") as tar:
+            names = tar.getnames()
+        got = sorted(n[len("mcfrs-asr-1/b0-1/"):] for n in names if "." in n.rsplit("/", 1)[-1])
+        self.assertEqual(got, sorted(["arm.txt", "machine.txt", "manifest.json", "spec.json", "machine-run.mcfrs-asr-1.json", "stats.json", "splits.json"]
+                                     + ["transcripts/%s.txt" % c for c in self.ids]
+                                     + ["transcripts/out/%s.scores.json" % c for c in self.ids]))
+        self.assertEqual([n for n in names if n.endswith(".wav")], [])
+        manifest = self.home / "job/out/mcfrs-asr-1/b0-1/manifest.json"
+        check = subprocess.run(["python3", str(REPO / "infra/aws/job_checks.py"), "transcripts", str(manifest),
+                                str(self.home / "job/out/mcfrs-asr-1/b0-1/transcripts")], capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stderr)
+
+
+# A stand-in for ~/asr/venv-qwen/bin/python on the instance: started as the template's entries start
+# bakeoff.serve, it answers the way that server does for the options it was given, and loads nothing.
+STAND_IN_PYTHON = r"""#!PYTHON
+import argparse, http.server, json, os, sys
+assert sys.argv[1:3] == ["-m", "bakeoff.serve"], sys.argv
+p = argparse.ArgumentParser()
+p.add_argument("--backend", required=True)
+p.add_argument("--model", required=True)
+p.add_argument("--port", type=int, required=True)
+p.add_argument("--language")
+p.add_argument("--max-new-tokens", type=int)
+p.add_argument("--token-scores", action="store_true")
+p.add_argument("--encoder-windows", action="store_true")
+a = p.parse_args(sys.argv[3:])
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200 if self.path == "/health" else 404)
+        self.end_headers()
+        self.wfile.write(b"{}")
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        context = raw.split(b'name="context"\r\n\r\n')[1].split(b"\r\n")[0].decode() if b'name="context"' in raw else ""
+        reply = {"text": "served %s language %s%s" % (os.path.basename(a.model), a.language, " heard " + context if context else "")}
+        if a.token_scores:
+            reply.update(language=a.language or "", tokens={"id": [5], "piece": ["served"], "logprob": [-0.1], "entropy": [0.3]})
+        if context:
+            reply["context_chars"] = len(context)
+        body = json.dumps(reply).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def log_message(self, format, *args):
+        pass
+http.server.HTTPServer(("127.0.0.1", a.port), H).serve_forever()
+"""
+
+
+@unittest.skipUnless(__import__("shutil").which("curl"), "the step asks the port with curl")
+class TestServeStepOnOneMachine(ServeHome):
+    """A serve step's own commands for the instance, run here in their order against the real
+    template, the real harness and client, and a stand-in for the server: what the fake ssh
+    cannot show, that the pieces the script names fit each other."""
+
+    def setUp(self):
+        super().setUp()
+        import sys
+        fake = self.home / "asr/venv-qwen/bin/python"
+        fake.parent.mkdir(parents=True)
+        fake.write_text(STAND_IN_PYTHON.replace("PYTHON", sys.executable, 1))
+        fake.chmod(0o755)
+        for model in ("asr/models/qwen3-asr-p25-0.6b", "asr/models/qwen3-asr-0.6b", "train/a0-s1/checkpoint-300"):
+            (self.home / model).mkdir(parents=True)
+            (self.home / model / "config.json").write_text("{}")
+
+    def step(self, *args, context=None, name="b0-1"):
+        """Run the step's commands for the instance up to the checks; return (its folder there, the commands)."""
+        cmds = self.cmds(*args)
+        pick = lambda text: next(c for c in cmds if text in c)
+        self.assertEqual(self.sh(pick("/config.json ]")).returncode, 0)
+        r = self.sh(inner(pick("ln -s")))
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        side = self.home / "job/score" / name
+        if context is not None:                                          # what the copy from the Pi leaves there
+            sent = pick("cat > ~/job/score/%s/context/" % name)
+            target = self.home / sent.split("cat > ~/")[1]
+            target.parent.mkdir(parents=True)
+            target.write_text(json.dumps(context))
+            r = self.sh(pick("bakeoff.probes context check"))
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        return side, cmds
+
+    def transcribe(self, cmds):
+        return self.sh(inner(next(c for c in cmds if "bakeoff.machine_run" in c)).replace("~/mcfrs-dispatch-transcribe", str(REPO)))
+
+    def checks(self, cmds):
+        """(one transcript per clip?, one file of token scores per transcript?) as the step asks them."""
+        transcripts = self.sh(next(c for c in cmds if "job_checks.py transcripts" in c))
+        scores = [c for c in cmds if "*.scores.json" in c]
+        return transcripts.returncode == 0, self.sh(scores[0]).returncode == 0 if scores else None
+
+    def test_the_model_as_it_is_leaves_a_transcript_and_its_token_scores_for_every_call(self):
+        side, cmds = self.step(*SERVE)
+        r = self.transcribe(cmds)
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout + (self.home / "job/out/mcfrs-asr-1/b0-1/transcribe.log").read_text())
+        run = side / "runs/mcfrs-asr-1.b0-1-run1"                         # where the step looks, and what it copies back
+        for clip in self.ids:
+            self.assertEqual((run / (clip + ".txt")).read_text(), "served qwen3-asr-p25-0.6b language English\n")
+            scores = json.loads((run / "out" / (clip + ".scores.json")).read_text())
+            self.assertEqual(scores["tokens"]["piece"], ["served"])
+            self.assertNotIn("text", scores)
+        self.assertEqual(self.checks(cmds), (True, True))
+        summary = json.loads((side / "machine-run.mcfrs-asr-1.json").read_text())
+        self.assertEqual([(e["name"], e["status"]) for e in summary["engines"]], [("b0-1-run1", "ok")])     # one entry, one load
+        (run / "out" / (self.ids[0] + ".scores.json")).unlink()
+        self.assertEqual(self.checks(cmds), (True, False))                # a transcript without its scores is caught
+
+    def test_the_plain_entry_leaves_the_same_transcripts_and_no_token_scores(self):
+        side, cmds = self.step(*serve("--engine", "plain"))
+        self.assertEqual(self.transcribe(cmds).returncode, 0)
+        run = side / "runs/mcfrs-asr-1.b0-1-plain"
+        self.assertEqual([(run / (c + ".txt")).read_text() for c in self.ids], ["served qwen3-asr-p25-0.6b language English\n"] * 2)
+        self.assertEqual(list(run.glob("out/*.scores.json")), [])
+        self.assertEqual(self.checks(cmds), (True, None))                 # and it is asked for none
+
+    def test_each_call_gets_its_own_context_words_and_the_server_says_it_used_them(self):
+        words = {self.ids[0]: ["Medic 799", "Paramedic Engine 799"], self.ids[1]: []}
+        side, cmds = self.step(*serve(*TEN), context=words)
+        self.assertEqual(self.transcribe(cmds).returncode, 0, (self.home / "job/out/mcfrs-asr-1/b0-1/transcribe.log").read_text())
+        run = side / "runs/mcfrs-asr-1.b0-1-context-ten"
+        self.assertEqual((run / (self.ids[0] + ".txt")).read_text(),
+                         "served qwen3-asr-p25-0.6b language English heard Medic 799, Paramedic Engine 799\n")
+        self.assertEqual((run / (self.ids[1] + ".txt")).read_text(), "served qwen3-asr-p25-0.6b language English\n")   # none, on purpose
+        self.assertEqual(self.checks(cmds), (True, True))
+
+    def test_a_context_file_that_lost_a_call_after_the_check_fails_that_call_and_so_the_step(self):
+        side, cmds = self.step(*serve(*TEN), context={c: ["Medic 799"] for c in self.ids})
+        (side / "context/ten.json").write_text(json.dumps({self.ids[0]: ["Medic 799"]}))
+        self.transcribe(cmds)                                             # the harness records a failed clip and goes on
+        run = side / "runs/mcfrs-asr-1.b0-1-context-ten"
+        self.assertEqual(sorted(p.name for p in run.glob("*.txt")), [self.ids[0] + ".txt"])      # no transcript without its words
+        self.assertEqual(self.checks(cmds)[0], False)                     # which the count of transcripts catches
+
+    def test_a_kept_checkpoint_and_an_entry_with_its_own_model_are_what_the_server_is_started_on(self):
+        side, cmds = self.step(*serve("--model", "a0-s1/checkpoint-300", "--corpus", "noise"))
+        self.assertEqual(self.transcribe(cmds).returncode, 0, (self.home / "job/out/mcfrs-asr-1/b0-1/transcribe.log").read_text())
+        run = side / "runs/mcfrs-asr-1.b0-1-run1"
+        texts = {p.read_text() for p in run.glob("*.txt")}
+        self.assertEqual(texts, {"served checkpoint-300 language English\n"})
+        self.assertEqual(len(list(run.glob("*.txt"))), 12)                # every noise clip
+        self.assertEqual(self.checks(cmds), (True, True))
+        side, cmds = self.step(*serve("--engine", "s1-qwen3-asr-0.6b", drop=["--model"]))
+        self.assertEqual(self.transcribe(cmds).returncode, 0)
+        self.assertEqual({p.read_text() for p in (side / "runs/mcfrs-asr-1.s1-qwen3-asr-0.6b").glob("*.txt")},
+                         {"served qwen3-asr-0.6b language English\n"})
+
+    def test_the_language_is_not_forced_in_the_entry_that_leaves_it_open(self):
+        side, cmds = self.step(*serve("--engine", "language-open"))
+        self.assertEqual(self.transcribe(cmds).returncode, 0)
+        self.assertEqual({p.read_text() for p in (side / "runs/mcfrs-asr-1.b0-1-language-open").glob("*.txt")},
+                         {"served qwen3-asr-p25-0.6b language None\n"})
 
 
 if __name__ == "__main__":
