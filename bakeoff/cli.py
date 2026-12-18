@@ -84,6 +84,9 @@ def parse_args(argv):
     d.add_argument("--gold-repeat", type=int, default=1,
                    help="write each gold training line this many times (default: %(default)s)")
     d.add_argument("--no-silver", action="store_true", help="train on gold only")
+    d.add_argument("--failed-drafts", action="store_true",
+                   help="also train on silver whose checks failed, on training days only, never one with the "
+                        "guide's marker or marked unsure (ADR 0015 section 4, arm L2)")
     d.add_argument("--short-empties", action="store_true",
                    help="keep the training calls under %d s without speech, which a build leaves out "
                         "(ADR 0015 action 6)" % dataset.SHORT_SECONDS)
@@ -194,7 +197,7 @@ def cmd_dataset(a):
             raise dataset.DatasetError("%s is a test day: a fold never scores or trains on one" % a.fold_day)
         splits = dataset.load_splits_value({"test": splits["test"], "dev": [a.fold_day]})
     stats = dataset.build(a.corpus, splits, a.out, a.audio_prefix,
-                          max_train_seconds=a.max_train_seconds, gold_repeat=a.gold_repeat,
+                          max_train_seconds=a.max_train_seconds, gold_repeat=a.gold_repeat, failed_drafts=a.failed_drafts,
                           silver=not a.no_silver, train_share=a.train_share, share_draw=a.share_draw,
                           short_empties=a.short_empties)
     for split in dataset.SPLITS:

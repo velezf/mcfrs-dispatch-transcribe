@@ -357,6 +357,81 @@ class ShortCallsWithoutSpeech(BuildCase):
             self.assertEqual([pathlib.Path(x["audio"]).stem for x in self.lines("train.jsonl", out)], kept)
 
 
+class DraftsThatFailedTheirChecks(BuildCase):
+    """ADR 0015 section 4, arm L2: "every draft without a marker, plus gold". Asked for, a build
+    also trains on silver whose checks failed, on training days only."""
+
+    def failed(self, clip, text="Truck 708.", **fields):
+        labels.add_label(self.dir, clip, text, tier="silver", model="opus", checks=False, fields=fields)
+
+    def test_a_draft_that_failed_its_checks_trains_when_asked_and_is_counted(self):
+        self.silver(self.a)
+        self.failed(self.b)
+        self.gold(self.c)
+        stats = self.build(failed_drafts=True)
+        self.assertEqual(self.ids_in("train.jsonl"), [self.a, self.b, self.c])
+        self.assertNotIn("silver, checks failed", stats["excluded"])
+        train = stats["splits"]["train"]
+        self.assertEqual((train["tiers"], train["checks_failed"]), ({"gold": 1, "silver": 2}, 1))
+        self.assertTrue(stats["options"]["failed_drafts"])
+
+    def test_not_asked_it_stays_out_as_before(self):
+        self.silver(self.a)
+        self.failed(self.b)
+        stats = self.build()
+        self.assertEqual(self.ids_in("train.jsonl"), [self.a])
+        self.assertEqual(stats["excluded"]["silver, checks failed"], 1)
+        self.assertEqual((stats["splits"]["train"]["checks_failed"], stats["options"]["failed_drafts"]), (0, False))
+
+    def test_one_with_the_guides_marker_or_marked_unsure_stays_out(self):
+        self.failed(self.a, "Engine [?], Truck 708.")
+        self.failed(self.b, unsure=True)
+        self.failed(self.c)
+        stats = self.build(failed_drafts=True)
+        self.assertEqual(self.ids_in("train.jsonl"), [self.c])
+        self.assertEqual(stats["excluded"], {"marker [?]": 1, "unsure": 1, "unlabeled": 2})
+
+    def test_one_on_a_held_out_day_never_trains_and_is_never_scored(self):
+        self.failed(self.a)
+        self.failed(self.test_clip)
+        self.failed(self.dev_clip)
+        stats = self.build(failed_drafts=True)
+        self.assertEqual(self.ids_in("train.jsonl"), [self.a])
+        self.assertEqual((self.ids_in("dev.jsonl"), self.ids_in("test.jsonl")), ([], []))
+        self.assertEqual(stats["excluded"]["silver on a held-out day"], 2)
+        self.assertEqual((stats["splits"]["dev"]["calls_to_score"], stats["splits"]["test"]["calls_to_score"]), (0, 0))
+
+    def test_the_other_training_rules_still_hold_for_it(self):
+        self.failed(self.a, "", no_speech=True)                          # 3 s, without speech: short
+        self.failed(self.b)                                              # 4 s
+        self.failed(self.c)                                              # 5 s: over the limit below
+        stats = self.build(failed_drafts=True, max_train_seconds=4.5)
+        self.assertEqual(self.ids_in("train.jsonl"), [self.b])
+        self.assertEqual(stats["excluded"], {"short, without speech": 1, "too long to train": 1, "unlabeled": 2})
+
+    def test_it_is_refused_with_silver_left_out(self):
+        self.gold(self.a)
+        with self.assertRaises(dataset.DatasetError):
+            self.build(silver=False, failed_drafts=True)
+        self.assertFalse(self.out.exists())
+
+    def test_the_command_takes_it(self):
+        self.gold(self.a)
+        self.failed(self.b)
+        splits = self.root / "splits.json"
+        splits.write_text(json.dumps(self.splits))
+        for flags, code, kept in (([], 0, [self.a]), (["--failed-drafts"], 0, [self.a, self.b]),
+                                  (["--failed-drafts", "--no-silver"], 2, None)):
+            out = self.dir / "datasets" / ("b%d" % len(flags))
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc = cli.main(["dataset", "--corpus", str(self.dir), "--splits", str(splits), "--out", str(out), *flags])
+            self.assertEqual(rc, code, flags)
+            if kept is None:
+                self.assertFalse(out.exists())
+            else:
+                self.assertEqual([pathlib.Path(x["audio"]).stem for x in self.lines("train.jsonl", out)], kept)
+
+
 class TrainingOptions(BuildCase):
     """ADR 0013 decision 11."""
 
@@ -376,8 +451,8 @@ class TrainingOptions(BuildCase):
         self.gold(self.a)
         self.assertEqual(dataset.MAX_TRAIN_SECONDS, 60)
         self.assertEqual(self.build()["options"],
-                         {"max_train_seconds": 60, "gold_repeat": 1, "silver": True, "train_share": 1, "share_draw": 1,
-                          "short_empties": False})
+                         {"max_train_seconds": 60, "gold_repeat": 1, "silver": True, "failed_drafts": False,
+                          "train_share": 1, "share_draw": 1, "short_empties": False})
 
     def test_gold_can_be_written_more_often_than_silver_in_training_only(self):
         self.gold(self.a)

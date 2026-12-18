@@ -158,3 +158,81 @@ class TestTrainRun(unittest.TestCase):
         code, out, jobs, python, notes = self.run_it()
         self.assertEqual(code, 0, out)
         self.assertIn("FINISHED", (self.out / "DONE").read_text())
+
+
+GATED = """gates-ref --gates-only --freeze none --weights fp32
+gates-m2 --optional --gates-only --start qwen3-asr-1.7b --freeze none --weights fp32
+a0-s1 --freeze none --weights fp32 --steps 300 --seed 1 --lr 2e-5
+m2-s1 --needs gates-m2 --takes 30 --start qwen3-asr-1.7b --freeze none --weights fp32 --steps 300 --seed 1 --lr 2e-5
+a0-s2 --freeze none --weights fp32 --steps 300 --seed 2 --lr 2e-5
+"""
+
+
+class TestStepsThatDependOnAGate(unittest.TestCase):
+    """ADR 0015 section 4: M2 trains only if the 1.7B model's own gate passes, and that gate
+    failing does not stop the session. A plan line says so with words meant for this driver,
+    which train-job.sh never sees: --optional, --needs STEP, --takes MINUTES."""
+    args, run_it, tearDown = TestTrainRun.args, TestTrainRun.run_it, TestTrainRun.tearDown
+
+    def setUp(self):
+        TestTrainRun.setUp(self)
+        self.plan.write_text(GATED)
+
+    def arms(self, jobs):
+        return [j.split("--arm ")[1].split()[0] for j in jobs]
+
+    def test_a_step_runs_when_the_step_it_needs_passed_and_the_drivers_words_stay_here(self):
+        code, out, jobs, python, notes = self.run_it()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.arms(jobs), ["gates-ref", "gates-m2", "a0-s1", "m2-s1", "a0-s2"])
+        for j in jobs:
+            for word in ("--optional", "--needs", "--takes"):
+                self.assertNotIn(word, j)
+        self.assertIn("--start qwen3-asr-1.7b --freeze none --weights fp32 --steps 300", jobs[3])
+        self.assertNotIn(" 30 ", jobs[3])
+        self.assertNotIn("gates-m2", jobs[3])
+        self.assertIn("FINISHED", notes[0])
+
+    def test_an_optional_step_that_fails_is_said_and_only_the_steps_that_need_it_are_left_out(self):
+        code, out, jobs, python, notes = self.run_it(FAKE_JOB_FAILS="gates-m2")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.arms(jobs), ["gates-ref", "gates-m2", "a0-s1", "a0-s2"])       # m2-s1 never started
+        self.assertEqual(python, ["-m bakeoff.aws terminate i-0abc"])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("FINISHED", notes[0])
+        self.assertIn("failed and passed over: gates-m2", notes[0])
+        self.assertIn("not run: m2-s1 (needs gates-m2)", notes[0])
+        self.assertIn("done: gates-ref a0-s1 a0-s2", notes[0])
+        state = (self.out / "state.log").read_text()
+        self.assertIn("gates-m2: exit 1", state)
+        self.assertIn("SKIP m2-s1: it needs gates-m2", state)
+
+    def test_a_step_that_is_not_optional_still_stops_the_run_when_it_fails(self):
+        code, out, jobs, python, notes = self.run_it(FAKE_JOB_FAILS="gates-ref")
+        self.assertEqual((code, len(jobs), python), (1, 1, []), out)
+        self.assertIn("FAILED at gates-ref", notes[0])
+
+    def test_an_optional_step_whose_checkpoint_was_not_kept_still_stops_the_run(self):
+        self.plan.write_text(GATED.replace("a0-s1 ", "a0-s1 --optional "))
+        code, out, jobs, python, notes = self.run_it(FAKE_JOB_FAILS="a0-s1", FAKE_JOB_CODE="4")
+        self.assertEqual((code, python), (1, []), out)                         # its weights are still on the instance
+        self.assertIn("checkpoint", notes[0])
+
+    def test_a_step_is_left_out_with_the_rest_unless_the_minutes_it_takes_are_left(self):
+        code, out, jobs, python, notes = self.run_it(self.args(cap_min=25))    # m2-s1 takes 30
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.arms(jobs), ["gates-ref", "gates-m2", "a0-s1"])
+        self.assertIn("skipped for time: m2-s1 a0-s2", notes[0])
+        self.assertEqual(python, ["-m bakeoff.aws terminate i-0abc"])
+
+    def test_a_plan_whose_words_for_the_driver_do_not_hold_is_refused_before_anything_runs(self):
+        for bad in (GATED.replace("--needs gates-m2", "--needs gates-m3"),                 # no such step
+                    GATED.replace("a0-s1 ", "a0-s1 --needs m2-s1 "),                       # a later step
+                    GATED.replace("--needs gates-m2 ", "--needs "),                        # no name
+                    GATED.replace("--takes 30", "--takes soon"),
+                    GATED.replace("--takes 30 --start qwen3-asr-1.7b --freeze none --weights fp32 --steps 300 --seed 1 --lr 2e-5", "--takes"),
+                    GATED.replace("gates-ref ", "gates-ref --optional ")):                 # the first step sets the instance up
+            self.plan.write_text(bad)
+            code, out, jobs, python, notes = self.run_it()
+            self.assertEqual((code, jobs, python, notes), (2, [], [], []), (bad, out))
+            self.assertIn("plan:", out)

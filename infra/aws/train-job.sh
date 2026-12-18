@@ -6,7 +6,7 @@
 #
 #   infra/aws/train-job.sh --ip IP --run mcfrs-asr-N --commit COMMIT --build NAME \
 #       --arm NAME --freeze audio|audio+projector|none --weights bf16|fp32 --steps N --seed N --lr RATE \
-#       [--batch 8] [--accum 1] [--save-steps 50] [--score dev|test] [--no-setup] [--keep-weights] \
+#       [--start MODEL] [--batch 8] [--accum 1] [--save-steps 50] [--score dev|test] [--no-setup] [--keep-weights] \
 #       [--keep-in-s3] [--audio-from-s3] \
 #       [--terminate INSTANCE_ID]
 #   infra/aws/train-job.sh ... --arm gates-NAME --gates-only
@@ -21,6 +21,12 @@
 #   --freeze    audio: the audio encoder frozen, its projector left to train. audio+projector:
 #               the whole audio part frozen, which is what audio meant before ADR 0015 (F20).
 #               none: nothing frozen. train_qwen.py is the authority (FREEZES)
+#   --start     the model the arm starts from, by its folder under ~/asr/models on the
+#               instance (default qwen3-asr-p25-0.6b). One of the Qwen models setup-gpu.sh
+#               fetches at the revisions pinned in versions.env: qwen3-asr-p25-0.6b,
+#               qwen3-asr-0.6b (stock Qwen/Qwen3-ASR-0.6B) or qwen3-asr-1.7b (stock
+#               Qwen/Qwen3-ASR-1.7B) (ADR 0015 section 4, arms M1 and M2). It is what trains,
+#               what the gates load, what the weights are compared with, and it is in arm.txt
 #   --accum     batches added up before one optimizer step (default 1): the effective
 #               batch is --batch times this, and --steps counts optimizer steps. The
 #               launcher has the trainer divide the loss over them (ADR 0015 F19)
@@ -45,7 +51,8 @@
 #               with this arm's freeze, weights and batch (padding invariance, the longest
 #               batch through a few optimizer steps with room left on the card, ten calls learned by heart), their
 #               numbers back to the Pi, and "GATES OK". Nothing is trained. Run it before
-#               the first arm of each precision.
+#               the first arm of each precision and of each starting model: with --start
+#               it is that model's gate (the 1.7B model must show it fits before M2 trains).
 #   --setup-only set both environments up and stop, before any audio or label reaches the
 #               instance: the state an image may be made from (ADR 0012)
 #
@@ -58,7 +65,7 @@
 #   2. setup at COMMIT (setup-gpu.sh, setup-train.sh); the checkout is at COMMIT
 #   3. the build and the audio from the Pi, unless this instance already holds the same
 #      (an earlier arm copied them); the build checked again on the instance; disk
-#   4. training through train_qwen.py from qwen3-asr-p25-0.6b, into an empty folder; its
+#   4. training through train_qwen.py from the starting model, into an empty folder; its
 #      log says this arm, its freeze by name, the loss setting, the attention path the
 #      model reported (ADR 0015 F18 to F20) and a whole checkpoint of the last step; how
 #      far the weights moved from the starting model (weight_movement.py)
@@ -81,7 +88,7 @@ set -uo pipefail
 PI=apogee-gs
 PI_LABEL='~/mcfrs-dispatch-transcribe/corpus/label'
 CLONE=https://github.com/velezf/mcfrs-dispatch-transcribe
-START_MODEL='~/asr/models/qwen3-asr-p25-0.6b'      # where setup-gpu.sh puts it
+STARTS='qwen3-asr-p25-0.6b qwen3-asr-0.6b qwen3-asr-1.7b'    # the Qwen models setup-gpu.sh fetches; a test keeps them equal
 JOB_LABEL=/home/ubuntu/job/label                   # the build's --audio-prefix, less the last slash
 FREE_GB=15                                         # least free disk before training
 PORT=18020                                         # engine-checkpoint.json
@@ -90,9 +97,9 @@ BUCKET=mcfrs-transcribe-labels                     # as LABELS_BUCKET in infra/p
 RAW_BUCKET=mcfrs-transcribe-raw-data               # as RAW_BUCKET in infra/pi/backup.sh
 PROFILE=${MCFRS_AWS_PROFILE:-mcfrs-transcribe}     # the project's profile on the Mac
 HERE=$(cd "$(dirname "$0")" && pwd)
-IP= RUN= COMMIT= BUILD= ARM= FREEZE= WEIGHTS= STEPS= SEED= LR= BATCH=8 ACCUM=1 SAVE=50 SCORE=dev
+IP= RUN= COMMIT= BUILD= ARM= FREEZE= WEIGHTS= STEPS= SEED= LR= BATCH=8 ACCUM=1 SAVE=50 SCORE=dev START=qwen3-asr-p25-0.6b
 SETUP=1 SETUP_ONLY=0 GATES_ONLY=0 KEEP=0 KEEP_S3=0 AUDIO_S3=0 TERMINATE=
-usage() { sed -n '2,78p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,85p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-setup) SETUP=0; shift; continue ;;
@@ -114,6 +121,7 @@ while [ $# -gt 0 ]; do
     --steps) STEPS=$2 ;;
     --seed) SEED=$2 ;;
     --lr) LR=$2 ;;
+    --start) START=$2 ;;
     --batch) BATCH=$2 ;;
     --accum) ACCUM=$2 ;;
     --save-steps) SAVE=$2 ;;
@@ -132,6 +140,8 @@ if [ "$SETUP_ONLY" = 0 ]; then
   [[ "$ARM" =~ ^[a-z0-9][a-z0-9-]*$ ]] || usage
   [ "$FREEZE" = audio ] || [ "$FREEZE" = audio+projector ] || [ "$FREEZE" = none ] || usage
   [ "$WEIGHTS" = bf16 ] || [ "$WEIGHTS" = fp32 ] || usage
+  [[ "$START" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || usage
+  case " $STARTS " in *" $START "*) ;; *) usage ;; esac
   [ "$SCORE" = dev ] || [ "$SCORE" = test ] || usage
   whole "$BATCH" && [ "$BATCH" -ge 1 ] || usage
   if [ "$GATES_ONLY" = 0 ]; then                     # the gates use the freeze, the weights and the batch only
@@ -141,6 +151,7 @@ if [ "$SETUP_ONLY" = 0 ]; then
   fi
 fi
 
+START_MODEL="~/asr/models/$START"                  # where setup-gpu.sh puts it
 B="$JOB_LABEL/datasets/$BUILD"
 OUT="~/job/out/$RUN/$ARM"
 SC="~/job/score/$ARM"
@@ -237,8 +248,8 @@ finish() {
 }
 
 if [ "$GATES_ONLY" = 1 ]; then
-  step "gates on the real model: freeze $FREEZE, weights $WEIGHTS, batch $BATCH"
-  long "rm -rf $OUT && mkdir -p $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN gates $ARM commit $COMMIT build $BUILD freeze $FREEZE weights $WEIGHTS batch $BATCH' > $OUT/arm.txt && env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/rehearsal_gates.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --model $START_MODEL --train $B/train.jsonl --freeze $FREEZE --weights $WEIGHTS --batch $BATCH --json $OUT/gates.json > $OUT/gates.log 2>&1" \
+  step "gates on the real model $START: freeze $FREEZE, weights $WEIGHTS, batch $BATCH"
+  long "rm -rf $OUT && mkdir -p $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN gates $ARM commit $COMMIT start $START build $BUILD freeze $FREEZE weights $WEIGHTS batch $BATCH' > $OUT/arm.txt && env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/rehearsal_gates.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --model $START_MODEL --train $B/train.jsonl --freeze $FREEZE --weights $WEIGHTS --batch $BATCH --json $OUT/gates.json > $OUT/gates.log 2>&1" \
     || die_late "a gate failed, or could not run (gates.log)"
   step "the gates' numbers back"
   copy_back() {
@@ -251,8 +262,8 @@ if [ "$GATES_ONLY" = 1 ]; then
   finish
 fi
 
-step "train $ARM: freeze $FREEZE, weights $WEIGHTS, $STEPS steps, seed $SEED, lr $LR, batch $BATCH, accumulation $ACCUM"
-long "rm -rf ~/train/$ARM $OUT && mkdir -p ~/train $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN arm $ARM commit $COMMIT build $BUILD freeze $FREEZE weights $WEIGHTS steps $STEPS seed $SEED lr $LR batch $BATCH accum $ACCUM save_steps $SAVE scored $SCORE' > $OUT/arm.txt && { df -h ~; nvidia-smi; } > $OUT/machine.txt 2>&1; env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/train_qwen.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --freeze $FREEZE --weights $WEIGHTS --max_steps $STEPS --seed $SEED --model_path $START_MODEL --train_file $B/train.jsonl --eval_file $B/dev.jsonl --output_dir ~/train/$ARM --batch_size $BATCH --grad_acc $ACCUM --lr $LR --save_steps $SAVE --save_total_limit 2 > $OUT/train.log 2>&1" \
+step "train $ARM from $START: freeze $FREEZE, weights $WEIGHTS, $STEPS steps, seed $SEED, lr $LR, batch $BATCH, accumulation $ACCUM"
+long "rm -rf ~/train/$ARM $OUT && mkdir -p ~/train $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN arm $ARM commit $COMMIT start $START build $BUILD freeze $FREEZE weights $WEIGHTS steps $STEPS seed $SEED lr $LR batch $BATCH accum $ACCUM save_steps $SAVE scored $SCORE' > $OUT/arm.txt && { df -h ~; nvidia-smi; } > $OUT/machine.txt 2>&1; env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/train_qwen.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --freeze $FREEZE --weights $WEIGHTS --max_steps $STEPS --seed $SEED --model_path $START_MODEL --train_file $B/train.jsonl --eval_file $B/dev.jsonl --output_dir ~/train/$ARM --batch_size $BATCH --grad_acc $ACCUM --lr $LR --save_steps $SAVE --save_total_limit 2 > $OUT/train.log 2>&1" \
   || die_late "training (train.log)"
 # job_checks.py knows a freeze as frozen or not. Which freeze it was, that the trainer divides the
 # loss, and the attention path are the launcher's own lines (ADR 0015 F18 to F20; apply_freeze).
