@@ -28,6 +28,35 @@ fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
 - **2026-12-18 (dev) is in `config/splits.json`** since that morning, before any of its calls
   was labeled.
 
+**2026-12-18: ADR 0015 amended by a second reading** (PROPOSED; on `main`). Where the two
+readings disagreed the second stands (Frank), and the ADR's "What the second reading changed"
+lists every change. Nothing in it has started. What bears on the next steps, each measured that
+morning on dev and training days only (the ADR has the counts and how they were made):
+- **Held-out gold covers two windows of the day** (R1). The correction queue serves a day's calls
+  oldest first, so 136 of the 144 dev gold calls lie between 07:00 and 10:00 or between 19:00 and
+  22:00 Eastern. Every held-out score so far is for those hours. Not measured on the test days;
+  the code is the same.
+- **Every training call under 8 s has an empty target** (R2), 198 of 198. A model may learn that
+  short means silent, and no held-out measure would show it.
+- **The 99 % bar is restated** (R3; section 5), as a proposal: units counted by call with a
+  coverage floor, the time taken from the clock, the talkgroup reported only, the address given
+  its own measure.
+- **Units on the dev days:** the rehearsal's arms made 1, 3 and 1 wrong units in 122 to 126, too
+  few to choose an abstention signal there (R5).
+- **`mcfrs-asr-3` as now proposed is section 4:** a stage without training, then nine runs, about
+  2.6 hours and $5. `infra/aws/recipe_plan.py` is unchanged and still makes ADR 0013's plan.
+- **24 follow-up actions wait for Frank's word, by number** ("Follow-up actions to be taken").
+  Those that come before any launch:
+  - random draws for held-out calls (1), and the top-ups of the dev and test days (2, 3);
+  - the blind check (4);
+  - the short-speech probe set (5), and whether short empty calls stay in builds (6);
+  - the bar (7);
+  - new held-out gold on new days (8);
+  - the box area's written form (9);
+  - the scorer and launcher fixes (13, 23).
+- **Working files,** untracked on the Mac: `corpus/review-2026-12-18/` (the scripts and their
+  arithmetic).
+
 **2026-12-17: calls without speech, open mics and the tones** (ADR 0014, ACCEPTED; all on `main`):
 - **The page marks "open mic", "box alarm tone" and "attention tone"** beside "no speech"
   (`bakeoff/labels.py`, `bakeoff/label_page.py`). An open mic is not a call without speech;
@@ -47,7 +76,8 @@ fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
   calls without speech during a labeling update.
 - **Held-out calls without speech were picked because that model fails on them:** say so
   beside any score that includes them.
-- **ADR 0015 (PROPOSED)** reviews the bake-off plan; its 16 decisions wait for Frank.
+- **ADR 0015 (PROPOSED)** reviews the bake-off plan; it was amended the next day ("2026-12-18"
+  above).
 
 **Offered to Frank 2026-12-17, not asked for:** putting the 7 goldens whose street the
 county lacks on the "check again" list and checking goldens' streets each day; 20 rule-marked
@@ -74,7 +104,8 @@ the week's collecting, about 2026-12-19 (Frank); its plan is now made by
    bucket (`infra/aws/README.md`, "Backup").
 2. **Frank corrects from the top of the page's list.** 2026-12-15 (dev) and
    2026-12-16 (test) joined `config/splits.json` on 2026-12-16, 2026-12-18 (dev)
-   on 2026-12-18.
+   on 2026-12-18. ADR 0015's actions 1 to 3 would change which held-out calls the
+   list serves (at random within the day, not oldest first); not decided.
 3. **Owed before the bake-off,** each test first on its own branch:
    - Done 2026-12-15: a dropped connection no longer fails a job
      (`infra/aws/remote-step.sh`). `train-job.sh` had the same fault as
@@ -92,14 +123,19 @@ the week's collecting, about 2026-12-19 (Frank); its plan is now made by
      that day. In order: labeling update, merge, checks, the last corrections, the
      builds, the bake-off. The checks put the short calls without speech back into the
      manifest, which the update drops, so no build before them (ADR 0014, "Order matters").
+   - Proposed 2026-12-18 and waiting for Frank (ADR 0015, actions 13, 14 and 23, and section
+     4, "What the arms need"): the scorer fixes, the launcher fixes, the options and probes
+     for the stage without training, two dataset options and a starting-model option. None is
+     started.
 4. **The bake-off of training recipes, run `mcfrs-asr-3`,** about 2026-12-19
    (ADR 0013, "Decided 2026-12-14, after the rehearsal"): the reference recipe
    against each departure, three seeds, three folds (2026-12-03, 2026-12-04,
    2026-12-09, more if new dev days have gold), everything kept, on
    `g6e.xlarge` in the morning, driven by `infra/aws/train-run.sh`. Fresh fold
    builds first. Each launch needs Frank's approval.
-   **ADR 0015 (PROPOSED 2026-12-17)** reviews this plan and proposes a smaller one in its
-   place (section 4), with 16 numbered decisions for Frank; nothing in it is decided yet.
+   **ADR 0015 (PROPOSED 2026-12-17, amended 2026-12-18)** reviews this plan and proposes a
+   smaller one in its place (its section 4; action 10), with 24 numbered follow-up actions;
+   none starts before Frank's word for its number.
 5. **More gold on training days,** where 189 are usable.
 
 **Built 2026-12-14 and 2026-12-15, all run for real on 2026-12-15:**
@@ -397,9 +433,10 @@ ADR index:
   earlier decisions it changes. Nothing in it has run on a GPU.
 - `docs/adr/0014-calls-without-speech-and-tones.md` (ACCEPTED 2026-12-17): open mics, the box
   alarm and attention tones, and calls without speech training on writing nothing.
-- `docs/adr/0015-independent-review-of-the-method.md` (PROPOSED 2026-12-17): an outside review
-  of ADRs 0009, 0013 and 0014 and their code, with measurements, a smaller `mcfrs-asr-3`, and
-  16 decisions waiting for Frank.
+- `docs/adr/0015-independent-review-of-the-method.md` (PROPOSED 2026-12-17, amended 2026-12-18
+  by a second reading, whose corrections stand): an outside review of ADRs 0009, 0013 and 0014
+  and their code, with measurements, a smaller `mcfrs-asr-3`, and 24 follow-up actions waiting
+  for Frank's word.
 - `docs/adr/0009-train-qwen3-asr-mcfrs.md` (ACCEPTED 2026-12-04): train
   qwen3-asr-p25-0.6B-mcfrs from qwen3-asr-p25-0.6B. Covers the 99 % bar, the archive,
   the style guide, gold and silver labels, the correction app and GPU
