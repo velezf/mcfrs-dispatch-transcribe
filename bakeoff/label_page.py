@@ -9,6 +9,12 @@ dataset build's, bakeoff/dataset.py), the test and dev shift days are served fir
 are the labels the 99 % bar is measured on (ADR 0009 decision 2). The file is read on every
 listing, so a day added to it needs no restart.
 
+**A held-out day from DRAWN_FROM on is drawn at random** (ADR 0015 action 1): its calls take
+turns across the eight three-hour bins of the shift day, and within a bin they come in an
+order fixed by a hash of DRAW_SEED and the call's ID, not by the clock. A bin's gold calls
+count as its first turns, so the bins with less gold are served first. Oldest first, the
+earlier held-out days got their gold from the first hours of each band only.
+
 `--first FILE` names a list of clip IDs, one per line, to serve before all of that, in the
 file's order: the calls whose correction is worth most now, by whatever count made the
 list. Lines that are empty, start with # or name no clip are passed over, a call already
@@ -44,6 +50,7 @@ fields it was saved with, so a rule can tick a box for a person to confirm.
 The manifest is read on every listing, so clips selected while the page is up appear on
 the next reload.
 """
+import hashlib
 import http.server
 import json
 import pathlib
@@ -54,30 +61,58 @@ from bakeoff import corpus, dataset, labels, refs_page, tactical
 
 DEFAULT_PORT = refs_page.DEFAULT_PORT
 _BANDS = {"day": 0, "night": 1}
+DRAWN_FROM = "2026-12-18"       # the first held-out shift day drawn at random (ADR 0015 action 1)
+BIN_HOURS = 3                   # the draw is within each three-hour bin of the shift day
+DRAW_SEED = "adr-0015-action-1"
 
 
-def _turns(clips):
+def _by_start(c):
+    return (c["start"], c["id"])
+
+
+def _turns(clips, done=(), drawn_from=None):
+    """One clip from each group in turn. A group is a shift day's day or night, oldest call
+    first. On the shift days from `drawn_from` on it is one three-hour bin of the day
+    instead (ADR 0015 action 1): the calls in `done` first, then the rest in the draw's
+    order, so a bin that has gold waits until the others have as much."""
     groups = {}
-    for c in sorted(clips, key=lambda c: (c["start"], c["id"])):
-        key = (dataset.shift_day(c["start"]), _BANDS[dataset.band(c["start"])])
+    for c in clips:
+        day = dataset.shift_day(c["start"])
+        if drawn_from is not None and day >= drawn_from:
+            key = (day, dataset.shift_hour(c["start"]) // BIN_HOURS, True)
+        else:
+            key = (day, _BANDS[dataset.band(c["start"])], False)
         groups.setdefault(key, []).append(c)
-    ordered = [groups[k] for k in sorted(groups)]
+    ordered = []
+    for key in sorted(groups):
+        if key[2]:
+            ordered.append(sorted(groups[key], key=lambda c: (c["id"] not in done, _draw(c["id"]))))
+        else:
+            ordered.append(sorted(groups[key], key=_by_start))
     out = []
     for n in range(max((len(g) for g in ordered), default=0)):
         out.extend(g[n] for g in ordered if n < len(g))
     return out
 
 
-def queue(clips, first=(), ahead=()):
+def _draw(clip_id):
+    """A call's place in the random draw: fixed by DRAW_SEED and its ID, so the order is
+    the same on every machine and a call that arrives later moves no other."""
+    return hashlib.sha256(("%s:%s" % (DRAW_SEED, clip_id)).encode()).hexdigest()
+
+
+def queue(clips, first=(), ahead=(), done=()):
     """The clips in labeling order: one from each (shift day, band) in turn, oldest first.
     Clips on the shift days in `first` (the held-out days) come before all others, and the
-    clips whose IDs are in `ahead` before those, in that order."""
+    clips whose IDs are in `ahead` before those, in that order. A held-out day from
+    DRAWN_FROM on is drawn at random within each three-hour bin instead, and `done`, the IDs
+    of the calls already gold, says which bins have had their turn."""
     clips, first = list(clips), set(first)
     by_id = {c["id"]: c for c in clips}
     front = [by_id[i] for i in dict.fromkeys(ahead) if i in by_id]
     taken = {c["id"] for c in front}
     clips = [c for c in clips if c["id"] not in taken]
-    return front + _queue(clips, first)
+    return front + _queue(clips, first, set(done))
 
 
 def _spread(*lists):
@@ -86,10 +121,10 @@ def _spread(*lists):
     return [item for _, _, _, item in sorted(placed)]
 
 
-def _queue(clips, first):
+def _queue(clips, first, done=()):
     held = [c for c in clips if dataset.shift_day(c["start"]) in first]
     rest = [c for c in clips if dataset.shift_day(c["start"]) not in first]
-    return _turns(held) + _turns(rest)
+    return _turns(held, done, DRAWN_FROM) + _turns(rest)
 
 
 class Store:
@@ -180,7 +215,8 @@ class Store:
         questions, hints = self.questions(), self._notes(self.hints_path)
         entries = {i: self.entry(c, questions, hints) for i, c in self.by_id.items()}
         again = [i for i in questions if i in entries and entries[i]["review"] is not None]
-        order = queue(self.by_id.values(), first=self.split_of, ahead=_spread(self.ahead(), again))
+        order = queue(self.by_id.values(), first=self.split_of, ahead=_spread(self.ahead(), again),
+                      done={i for i, e in entries.items() if e["gold"]})
         return [entries[c["id"]] for c in order]
 
     def wav(self, clip_id):

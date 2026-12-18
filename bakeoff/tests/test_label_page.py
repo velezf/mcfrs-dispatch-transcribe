@@ -2,6 +2,7 @@
 label record. A real server on a free loopback port, over a corpus selected from a synthetic
 spool. Labels here are invented."""
 import contextlib
+import datetime
 import io
 import json
 import pathlib
@@ -9,7 +10,7 @@ import tempfile
 import threading
 import unittest
 
-from bakeoff import cli, corpus, label_page, labels
+from bakeoff import cli, corpus, dataset, label_page, labels
 from bakeoff.tests.helpers import add_transmission, utc
 from bakeoff.tests.test_refs_page import PageCase as _RefsCase
 
@@ -89,6 +90,124 @@ class Listing(PageCase):
         self.assertEqual(len(self.clips()), 5)
         status, ctype, _ = self.request("GET", "/clips/20261204T150000000Z_%d.wav" % TG)
         self.assertEqual((status, ctype), (200, "audio/wav"))
+
+
+def _call(day, hour, minute=0, second=0):
+    """A manifest entry for a call starting at that Eastern Standard Time on that date."""
+    start = utc(*day, hour, minute, second) + datetime.timedelta(hours=5)
+    return {"id": start.strftime("%Y%m%dT%H%M%S000Z") + "_%d" % TG,
+            "start": start.isoformat(timespec="milliseconds").replace("+00:00", "Z")}
+
+
+def _bin(clip):
+    """The three-hour bin of the shift day a call falls in, 0 for 07:00 to 10:00."""
+    return dataset.shift_hour(clip["start"]) // 3
+
+
+class RandomDraw(unittest.TestCase):
+    """ADR 0015 action 1: from DRAWN_FROM on, held-out calls are drawn at random within the
+    day, a seeded shuffle within each three-hour bin, the empty bins served first."""
+
+    NEW = (2026, 12, 18)                       # a held-out shift day drawn at random
+    OLD = (2026, 12, 15)                       # one from before, left as it was
+
+    def day(self, day, per_bin=6):
+        """per_bin calls in each of the day's eight three-hour bins, ten minutes apart."""
+        first = utc(*day, 7) + datetime.timedelta(hours=5)
+        out = []
+        for b in range(8):
+            for k in range(per_bin):
+                t = first + datetime.timedelta(hours=3 * b, minutes=10 * k)
+                out.append({"id": t.strftime("%Y%m%dT%H%M%S000Z") + "_%d" % TG,
+                            "start": t.isoformat(timespec="milliseconds").replace("+00:00", "Z")})
+        return out
+
+    def queue(self, clips, held=("2026-12-15", "2026-12-18"), done=()):
+        return label_page.queue(clips, first=held, done=done)
+
+    def test_the_day_it_starts_is_the_one_the_adr_names(self):
+        self.assertEqual(label_page.DRAWN_FROM, "2026-12-18")
+
+    def test_the_first_eight_calls_are_one_from_each_three_hour_bin(self):
+        order = self.queue(self.day(self.NEW))
+        self.assertEqual(sorted(_bin(c) for c in order[:8]), list(range(8)))
+        self.assertEqual(sorted(_bin(c) for c in order[8:16]), list(range(8)))
+
+    def test_within_a_bin_the_order_is_not_oldest_first(self):
+        clips = [_call(self.NEW, 7, m) for m in range(40)]         # forty calls, one bin
+        order = self.queue(clips)
+        self.assertEqual(sorted(c["id"] for c in order), sorted(c["id"] for c in clips))
+        self.assertNotEqual([c["id"] for c in order], sorted(c["id"] for c in clips))
+        self.assertNotEqual([c["id"] for c in order], sorted((c["id"] for c in clips), reverse=True))
+
+    def test_the_draw_is_the_same_every_time_and_whatever_order_the_manifest_is_in(self):
+        clips = self.day(self.NEW)
+        self.assertEqual(self.queue(clips), self.queue(clips))
+        self.assertEqual(self.queue(clips), self.queue(list(reversed(clips))))
+
+    def test_a_call_that_arrives_later_does_not_reorder_the_others(self):
+        clips = [_call(self.NEW, 7, m) for m in range(40)]
+        before = [c["id"] for c in self.queue(clips)]
+        late = _call(self.NEW, 9, 59)
+        after = [c["id"] for c in self.queue(clips + [late]) if c["id"] != late["id"]]
+        self.assertEqual(after, before)
+
+    def test_bins_without_gold_are_served_before_a_bin_that_has_some(self):
+        clips = self.day(self.NEW)
+        morning = [c for c in clips if _bin(c) == 0]
+        done = {morning[0]["id"], morning[3]["id"]}                 # two gold, 07:00 to 10:00
+        waiting = [c for c in self.queue(clips, done=done) if c["id"] not in done]
+        self.assertNotIn(0, [_bin(c) for c in waiting[:14]])        # two rounds of the other seven
+        self.assertEqual(sorted(_bin(c) for c in waiting[14:22]), list(range(8)))
+
+    def test_a_bin_with_no_calls_is_passed_over(self):
+        clips = [c for c in self.day(self.NEW) if _bin(c) != 5]
+        order = self.queue(clips)
+        self.assertEqual(sorted(_bin(c) for c in order[:7]), [0, 1, 2, 3, 4, 6, 7])
+
+    def test_a_held_out_day_from_before_keeps_its_order(self):
+        clips = self.day(self.OLD)
+        day = sorted((c for c in clips if _bin(c) < 4), key=lambda c: c["start"])
+        night = sorted((c for c in clips if _bin(c) >= 4), key=lambda c: c["start"])
+        turns = [c for pair in zip(day, night) for c in pair]
+        self.assertEqual(self.queue(clips), turns)
+        self.assertEqual(self.queue(clips, done={day[5]["id"]}), turns)
+
+    def test_a_training_day_keeps_its_order_whatever_its_date(self):
+        clips = self.day((2026, 12, 19))
+        day = sorted((c for c in clips if _bin(c) < 4), key=lambda c: c["start"])
+        night = sorted((c for c in clips if _bin(c) >= 4), key=lambda c: c["start"])
+        self.assertEqual(self.queue(clips), [c for pair in zip(day, night) for c in pair])
+
+    def test_held_out_days_still_come_before_the_rest(self):
+        clips = self.day((2026, 12, 19), per_bin=1) + self.day(self.NEW, per_bin=1)
+        self.assertEqual({dataset.shift_day(c["start"]) for c in self.queue(clips)[:8]}, {"2026-12-18"})
+
+
+class RandomDrawOnThePage(PageCase):
+    """The page tells the queue which calls are gold, so a bin with gold waits its turn."""
+
+    def setUp(self):
+        self._calls = [utc(2026, 12, 18, 12, 0, 0), utc(2026, 12, 18, 12, 30, 0),     # 07:00, 07:30 EST
+                       utc(2026, 12, 18, 13, 0, 0), utc(2026, 12, 18, 16, 0, 0)]      # 08:00, 11:00 EST
+        super().setUp()
+
+    def make_server(self):
+        for start in self._calls:
+            add_transmission(self.spool, start, TG, 2.0, tag="Test Disp")
+        corpus.select(self.spool, self.corpus, {TG})
+        self.splits.write_text(json.dumps({"test": [], "dev": ["2026-12-18"]}))
+        return label_page.make_server(self.corpus, port=0, by="frank", splits=self.splits)
+
+    def test_once_a_bin_has_gold_the_other_bin_is_served_next(self):
+        held = [c for c in self.clips() if c["split"] == "dev"]
+        early = [c["id"] for c in held if c["start"] < "2026-12-18T15:00"]
+        late = [c["id"] for c in held if c["start"] >= "2026-12-18T15:00"]
+        self.assertEqual((len(early), len(late)), (3, 1))
+        self.assertEqual(self.save(early[-1], "Engine 714.")[0], 200)
+        waiting = [c["id"] for c in self.clips() if c["split"] == "dev" and not c["gold"]]
+        self.assertEqual(waiting[0], late[0])
+        self.assertEqual(self.clips()[0]["id"], early[-1])            # the gold call holds the bin's first turn
 
 
 class HeldOutDaysFirst(PageCase):

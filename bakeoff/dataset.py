@@ -95,9 +95,14 @@ def shift_day(start):
     return _shift_time(start).date().isoformat()
 
 
+def shift_hour(start):
+    """The hour of the shift day a clip starts in: 0 for its first hour, 23 for its last."""
+    return _shift_time(start).hour
+
+
 def band(start):
     """"day" for the first DAY_BAND_HOURS of the shift day, else "night"."""
-    return "day" if _shift_time(start).hour < DAY_BAND_HOURS else "night"
+    return "day" if shift_hour(start) < DAY_BAND_HOURS else "night"
 
 
 def _check_splits(splits):
