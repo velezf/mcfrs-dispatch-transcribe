@@ -4,6 +4,7 @@ Transcripts here are invented."""
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -19,7 +20,7 @@ SPLITS = {"test": ["2026-12-11"], "dev": ["2026-12-04"]}
 def test_a_transcript_equal_to_the_gold_is_right_on_everything():
     s = score.score_call(GOOD, {}, GOOD)
     assert (s.right, s.wrong, s.missed, s.unjudged) == (2, 0, 0, 0)
-    assert (s.errors, s.words) == (0, 17)
+    assert (s.errors, s.words) == (0, 19)          # 708 and 7, 0812 and 1000: two words each (ADR 0015 F7)
     assert (s.box, s.time, s.false_report) == (True, True, False)
 
 
@@ -44,7 +45,7 @@ def test_nothing_reported_is_no_error_but_no_coverage():
     s = score.score_call(GOOD, {}, "")
     assert (s.right, s.wrong, s.missed) == (0, 0, 2)
     assert (s.box, s.time) == (False, False)
-    assert s.errors == s.words == 17
+    assert s.errors == s.words == 19
 
 
 def test_a_marked_gold_still_scores_its_units_but_cannot_call_an_extra_one_wrong():
@@ -81,6 +82,96 @@ def test_box_area_and_time_are_judged_only_where_the_gold_has_them():
     assert score.score_call(dash, {}, dash.replace(" dash 1", "")).box is False
 
 
+# --- a box area or a time the gold does not have (ADR 0015 R6) -----------------------------
+
+RETURN = "Medic 708, you can return"
+
+
+def test_a_box_area_or_a_time_written_where_the_gold_has_none_is_counted():
+    s = score.score_call(RETURN, {}, RETURN + ", box area 0812, 1000")
+    assert (s.box, s.time) == (None, None)                       # nothing to be right about
+    assert (s.false_box, s.false_time) == (True, True)
+    s = score.score_call(RETURN, {}, RETURN)
+    assert (s.false_box, s.false_time) == (False, False)
+    s = score.score_call(RETURN, {}, "medic seven oh eight you can return, box area eight twelve, ten hundred")
+    assert (s.false_box, s.false_time) == (True, True)
+
+
+def test_where_the_gold_has_a_box_area_and_a_time_none_can_be_false():
+    s = score.score_call(GOOD, {}, GOOD.replace("box area 0812", "box area 0813"))
+    assert (s.box, s.time) == (False, True)
+    assert (s.false_box, s.false_time) == (None, None)
+
+
+def test_a_time_added_after_a_gold_that_stops_at_the_box_area_is_a_false_time():
+    gold = "Medic 708 respond, box area 12"
+    s = score.score_call(gold, {}, gold + ", 1000")
+    assert (s.box, s.time) == (True, None)
+    assert (s.false_box, s.false_time) == (None, True)
+
+
+def test_a_box_area_of_four_digits_at_the_end_is_not_a_false_time():
+    gold = "Medic 708 respond, box area 812"
+    s = score.score_call(gold, {}, "Medic 708 respond, box area 0812")
+    assert (s.box, s.false_time) == (False, False)               # it is counted once, as a box area
+    s = score.score_call(gold, {}, "Medic 708 respond. Box area, 0812.")
+    assert (s.box, s.false_time) == (False, False)
+    s = score.score_call(RETURN, {}, RETURN + ", box area 0812")
+    assert (s.false_box, s.false_time) == (True, False)
+
+
+def test_on_a_gold_not_fully_heard_an_extra_box_area_or_time_is_unjudged_not_false():
+    for gold, fields in ((RETURN + " [?]", {}), (RETURN, {"unsure": True})):
+        s = score.score_call(gold, fields, RETURN + ", box area 0812, 1000")
+        assert (s.false_box, s.false_time) == (None, None)
+        assert (s.unjudged_box, s.unjudged_time) == (True, True)
+        s = score.score_call(gold, fields, RETURN)
+        assert (s.unjudged_box, s.unjudged_time) == (False, False)
+
+
+def test_a_box_area_and_a_time_written_for_a_no_speech_call_are_false():
+    s = score.score_call("", {"no_speech": True}, "Medic 708 respond, box area 0812, 1000")
+    assert (s.box, s.time) == (None, None)
+    assert (s.false_box, s.false_time) == (True, True)
+    quiet = score.score_call("", {"no_speech": True}, "")
+    assert (quiet.false_box, quiet.false_time) == (False, False)
+
+
+def test_totals_count_false_box_areas_and_times_and_the_calls_that_could_have_one():
+    scores = [score.score_call(GOOD, {}, GOOD),                                        # the gold has both
+              score.score_call(RETURN, {}, RETURN + ", box area 0812, 1000"),          # both false
+              score.score_call(RETURN, {}, RETURN),                                    # neither
+              score.score_call("Medic 708 respond, box area 12", {}, "Medic 708 respond, box area 12, 1000"),
+              score.score_call(RETURN + " [?]", {}, RETURN + ", box area 0812, 1000"),  # unjudged
+              score.score_call("", {"no_speech": True}, "")]
+    t = score.totals(scores)
+    assert (t["false_boxes"], t["no_box_calls"], t["unjudged_boxes"]) == (1, 3, 1)
+    assert (t["false_times"], t["no_time_calls"], t["unjudged_times"]) == (2, 4, 1)
+    assert (t["box_right"], t["box_of"], t["time_right"], t["time_of"]) == (2, 2, 1, 1)      # as before
+
+
+# --- precision with unjudged units counted wrong (ADR 0015 F8) -----------------------------
+
+def test_precision_is_also_given_with_unjudged_units_counted_wrong():
+    scores = [score.score_call(GOOD, {}, GOOD),
+              score.score_call(GOOD.replace("Medic 708", "[?]"), {}, GOOD)]            # 1 right, 1 unjudged
+    t = score.totals(scores)
+    assert (t["right"], t["reported"], t["unjudged"]) == (3, 3, 1)
+    assert t["precision"] == 1.0                                 # unjudged left out, as before
+    assert t["precision_lower"] == pytest.approx(3 / 4)          # unjudged counted wrong
+
+
+def test_the_lower_bound_equals_precision_when_nothing_is_unjudged():
+    t = score.totals([score.score_call(GOOD, {}, GOOD.replace("Medic 708", "Medic 709"))])
+    assert t["precision"] == t["precision_lower"] == pytest.approx(1 / 2)
+
+
+def test_the_lower_bound_exists_when_every_reported_unit_is_unjudged_and_not_when_none_is_reported():
+    t = score.totals([score.score_call("[?] respond", {}, "Medic 708 respond")])
+    assert t["precision"] is None and t["precision_lower"] == 0.0
+    assert score.totals([score.score_call(GOOD, {}, "")])["precision_lower"] is None
+
+
 # --- totals -----------------------------------------------------------------------------
 
 def test_totals_give_precision_coverage_and_what_they_rest_on():
@@ -91,7 +182,7 @@ def test_totals_give_precision_coverage_and_what_they_rest_on():
     assert (t["calls"], t["reported"], t["gold_units"], t["right"]) == (3, 5, 4, 3)
     assert t["precision"] == pytest.approx(3 / 5)
     assert t["coverage"] == pytest.approx(3 / 4)
-    assert t["wer"] == pytest.approx(1 / 34)
+    assert t["wer"] == pytest.approx(1 / 38)
     assert (t["wer_calls"], t["no_speech_calls"], t["false_reports"]) == (2, 1, 1)
     assert (t["box_right"], t["box_of"], t["time_right"], t["time_of"]) == (2, 2, 2, 2)
 
@@ -438,3 +529,206 @@ def test_the_report_shows_each_seed_and_says_what_three_seeds_can_tell(tmp_path,
     assert "seed 1:" in out and "seed 2:" in out
     assert "word errors" in out.split("arm, mean of 2 seeds")[1].split("seed 1:")[0]
     assert "few seeds" in out
+
+
+# --- the lower bound, false box areas and times in a report (ADR 0015 F8, R6) ---------------
+
+def partly(tmp_path, per_day=4):
+    """A corpus whose first call each day has a gold with the marker where GOOD has Medic 708."""
+    d, ids = corpus(tmp_path, per_day=per_day)
+    for c in ids:
+        if c[11:13] == "00":
+            labels.add_label(d, c, GOOD.replace("Medic 708", "[?]"), "gold", by="frank")
+    return d, ids
+
+
+def test_a_report_gives_the_lower_bound_with_its_interval_and_its_difference(tmp_path):
+    d, ids = partly(tmp_path)
+    guess = system(tmp_path, "guess", {c: GOOD for c in ids})                   # names Medic 708 on the marked calls too
+    quiet = system(tmp_path, "quiet", {c: GOOD if c[11:13] != "00" else GOOD.replace("Medic 708, ", "") for c in ids})
+    rep = score.score(d, SPLITS, [guess, quiet], boot=100)
+    pooled = rep["systems"]["guess"]["pooled"]
+    assert (pooled["precision"], pooled["unjudged"]) == (1.0, 2)
+    assert pooled["precision_lower"] == pytest.approx(14 / 16)
+    lo, hi = pooled["precision_lower_ci"]
+    assert lo <= pooled["precision_lower"] <= hi
+    assert rep["systems"]["guess"]["days"]["2026-12-04"]["precision_lower"] == pytest.approx(7 / 8)
+    assert rep["systems"]["quiet"]["pooled"]["precision_lower"] == 1.0
+    assert rep["against"]["quiet"]["precision"]["diff"] == 0.0                  # the present figure cannot tell them apart
+    assert rep["against"]["quiet"]["precision_lower"]["diff"] == pytest.approx(2 / 16)
+    lo, hi = rep["against"]["quiet"]["precision_lower"]["ci"]
+    assert 0 <= lo and 0 < hi                                                   # a resample can miss the marked calls
+
+
+def test_seeds_get_the_lower_bound_too(tmp_path):
+    d, ids = partly(tmp_path)
+    folders = ",".join(system(tmp_path, n, {c: GOOD for c in ids}).split("=")[1] for n in ("s1", "s2"))
+    pooled = score.score(d, SPLITS, ["arm=" + folders], boot=50)["systems"]["arm"]["pooled"]
+    assert pooled["precision_lower"] == pytest.approx(14 / 16)
+    assert [s["precision_lower"] for s in pooled["per_seed"]] == [pytest.approx(14 / 16)] * 2
+    assert pooled["precision_lower_ci"] is not None
+
+
+def test_the_command_prints_the_lower_bound_and_the_false_box_areas_and_times(tmp_path, capsys):
+    d, ids = partly(tmp_path)
+    labels.add_label(d, ids[1], RETURN, "gold", by="frank")
+    texts = {**{c: GOOD for c in ids}, ids[1]: RETURN + ", box area 0812, 1000"}
+    assert run(tmp_path, d, system(tmp_path, "a", texts), system(tmp_path, "b", texts)) == 0
+    out = capsys.readouterr().out
+    assert "with the 2 unjudged units counted wrong: 86.7" in out and "lower bound" in out        # 13 of 15
+    assert "box area where the gold has none: 1 of 1 call (0 more unjudged)" in out
+    assert "time where the gold has none: 1 of 1 call (0 more unjudged)" in out
+    assert "unit precision, lower bound +0.0" in out
+    assert "Main Street" not in out
+
+
+# --- the gold in force: its hash, and what changed since a report (ADR 0015 action 13) ------
+
+def test_every_report_carries_a_hash_of_the_gold_it_scored_and_each_calls_revision(tmp_path):
+    d, ids = corpus(tmp_path)
+    a = system(tmp_path, "a", {c: GOOD for c in ids})
+    rep = score.score(d, SPLITS, [a], days="dev", boot=20)
+    dev = on_day(ids, 4)
+    assert re.fullmatch(r"[0-9a-f]{64}", rep["gold"]["hash"])
+    assert rep["gold"]["revisions"] == {c: 1 for c in dev}
+    assert score.score(d, SPLITS, [a], days="dev", boot=20, seed=5)["gold"] == rep["gold"]
+    assert score.score(d, SPLITS, [a], boot=20)["gold"]["hash"] != rep["gold"]["hash"]     # other calls
+
+
+def test_the_hash_follows_the_gold_text_and_fields_and_nothing_else(tmp_path):
+    d, ids = corpus(tmp_path)
+    a = system(tmp_path, "a", {c: GOOD for c in ids})
+    dev = on_day(ids, 4)
+
+    def now():
+        return score.score(d, SPLITS, [a], days="dev", boot=20)["gold"]
+
+    first = now()
+    labels.add_transcript(d, dev[0], "engine-x", GOOD)                        # not a label
+    labels.add_label(d, ids[0], RETURN, "gold", by="frank")                   # a day that is not scored
+    labels.add_label(d, dev[1], RETURN, "silver", model="m", checks=True)     # silver never replaces gold
+    assert now() == first
+    manifest = json.loads((d / "manifest.json").read_text())
+    manifest["clips"].reverse()                                               # the order of the manifest
+    (d / "manifest.json").write_text(json.dumps(manifest))
+    assert now() == first
+    labels.add_label(d, dev[0], GOOD, "gold", by="frank")                     # saved again, the same
+    again = now()
+    assert again["hash"] == first["hash"] and again["revisions"][dev[0]] == 3
+    labels.add_label(d, dev[0], GOOD, "gold", fields={"quality": "rough"}, by="frank")
+    fields = now()
+    assert fields["hash"] != first["hash"]
+    labels.add_label(d, dev[0], GOOD.replace("Medic 708", "Medic 709"), "gold", fields={"quality": "rough"}, by="frank")
+    assert now()["hash"] not in (first["hash"], fields["hash"])
+
+
+def test_the_hash_is_not_moved_by_which_call_holds_which_gold_being_swapped_silently(tmp_path):
+    d, ids = corpus(tmp_path)
+    a = system(tmp_path, "a", {c: GOOD for c in ids})
+    dev = on_day(ids, 4)
+    labels.add_label(d, dev[0], RETURN, "gold", by="frank")
+    one = score.score(d, SPLITS, [a], days="dev", boot=20)["gold"]["hash"]
+    labels.add_label(d, dev[0], GOOD, "gold", by="frank")
+    labels.add_label(d, dev[1], RETURN, "gold", by="frank")                   # the same texts, on other calls
+    assert score.score(d, SPLITS, [a], days="dev", boot=20)["gold"]["hash"] != one
+
+
+def test_gold_changed_since_a_report_is_listed_by_call_and_revision_never_by_text(tmp_path):
+    d, ids = corpus(tmp_path, days=(4, 2, 11))                               # the silver-only call is on the dev day
+    a = system(tmp_path, "a", {c: GOOD for c in ids})
+    before = score.score(d, SPLITS, [a], days="dev", boot=20)
+    same = score.gold_changes(d, before)
+    assert same == {"since": before["gold"]["hash"], "hash": before["gold"]["hash"], "days": ["2026-12-04"],
+                    "changed": [], "added": [], "removed": []}
+    dev = on_day(ids, 4)
+    silver_only = clip_id(4, 59)
+    labels.add_label(d, dev[0], GOOD.replace("Medic 708", "Medic 709"), "gold", by="frank")      # corrected
+    labels.add_label(d, dev[1], GOOD, "gold", by="frank")                                        # saved again
+    labels.add_label(d, silver_only, RETURN, "gold", by="frank")                                 # new gold
+    labels.add_label(d, on_day(ids, 2)[0], RETURN, "gold", by="frank")                           # not a day it scored
+    ch = score.gold_changes(d, before)
+    assert ch["changed"] == [{"id": dev[0], "was": 1, "now": 2, "differs": True},
+                             {"id": dev[1], "was": 1, "now": 2, "differs": False}]
+    assert ch["added"] == [{"id": silver_only, "now": 2}]
+    assert ch["removed"] == []
+    assert ch["since"] == before["gold"]["hash"] != ch["hash"]
+    assert "Main Street" not in json.dumps(ch) and "return" not in json.dumps(ch)
+    after = score.score(d, SPLITS, [system(tmp_path, "b", {**{c: GOOD for c in ids}, silver_only: GOOD})],
+                        days="dev", boot=20)
+    assert ch["hash"] == after["gold"]["hash"]                               # the hash a report made now carries
+
+
+def test_a_change_of_fields_alone_differs_and_a_call_gone_from_the_manifest_is_listed(tmp_path):
+    d, ids = corpus(tmp_path)
+    before = score.score(d, SPLITS, [system(tmp_path, "a", {c: GOOD for c in ids})], days="dev", boot=20)
+    dev = on_day(ids, 4)
+    labels.add_label(d, dev[0], GOOD, "gold", fields={"unsure": True}, by="frank")
+    manifest = json.loads((d / "manifest.json").read_text())
+    manifest["clips"] = [c for c in manifest["clips"] if c["id"] != dev[2]]
+    (d / "manifest.json").write_text(json.dumps(manifest))
+    ch = score.gold_changes(d, before)
+    assert ch["changed"] == [{"id": dev[0], "was": 1, "now": 2, "differs": True}]
+    assert ch["removed"] == [dev[2]]
+
+
+def test_a_report_from_before_the_hash_cannot_be_compared(tmp_path):
+    d, ids = corpus(tmp_path)
+    rep = score.score(d, SPLITS, [system(tmp_path, "a", {c: GOOD for c in ids})], boot=20)
+    del rep["gold"]
+    with pytest.raises(score.ScoreError, match="no gold hash"):
+        score.gold_changes(d, rep)
+
+
+def test_the_command_prints_the_hash_and_with_since_what_changed(tmp_path, capsys):
+    d, ids = corpus(tmp_path)
+    a = system(tmp_path, "a", {c: GOOD for c in ids})
+    first, second = tmp_path / "first.json", tmp_path / "second.json"
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--json", str(first)]) == 0
+    out = capsys.readouterr().out
+    saved = json.loads(first.read_text())
+    assert "gold in force: sha256 " + saved["gold"]["hash"] in out
+    assert "gold_changes" not in saved
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--since", str(first)]) == 0
+    assert "no gold changed" in capsys.readouterr().out
+    dev = on_day(ids, 4)
+    labels.add_label(d, dev[0], GOOD.replace("Medic 708", "Medic 709"), "gold", by="frank")
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--since", str(first), "--json", str(second)]) == 0
+    out = capsys.readouterr().out
+    assert "1 call with a newer gold (1 with other text or fields), 0 new gold calls, 0 no longer scored" in out
+    assert "%s: revision 1 -> 2, other text or fields" % dev[0] in out
+    assert "Main Street" not in out and "Medic 709" not in out
+    logged = json.loads(second.read_text())
+    assert logged["gold_changes"]["changed"] == [{"id": dev[0], "was": 1, "now": 2, "differs": True}]
+    assert logged["gold_changes"]["since"] == saved["gold"]["hash"]
+    assert logged["gold"]["hash"] == logged["gold_changes"]["hash"] != saved["gold"]["hash"]
+
+
+def test_since_without_a_system_lists_the_changes_and_scores_nothing(tmp_path, capsys):
+    d, ids = corpus(tmp_path)
+    first, log = tmp_path / "first.json", tmp_path / "log.json"
+    assert run(tmp_path, d, system(tmp_path, "a", {c: GOOD for c in ids}), extra=["--days", "dev", "--json", str(first)]) == 0
+    capsys.readouterr()
+    labels.add_label(d, on_day(ids, 4)[1], GOOD, "gold", by="frank")
+    assert run(tmp_path, d, extra=["--since", str(first), "--json", str(log)]) == 0
+    out = capsys.readouterr().out
+    assert "1 call with a newer gold (0 with other text or fields)" in out
+    assert "the same text and fields" in out
+    assert "unit precision" not in out
+    assert json.loads(log.read_text())["changed"][0]["differs"] is False
+
+
+def test_since_a_file_that_is_no_report_fails(tmp_path, capsys):
+    d, ids = corpus(tmp_path)
+    a = system(tmp_path, "a", {c: GOOD for c in ids})
+    bad = tmp_path / "bad.json"
+    bad.write_text("{}")
+    assert run(tmp_path, d, a, extra=["--since", str(bad)]) == 1
+    assert "no gold hash" in capsys.readouterr().err
+    bad.write_text(json.dumps({"days": ["2026-12-04"], "gold": {"hash": "0" * 64, "revisions": {ids[0]: "one"}}}))
+    assert run(tmp_path, d, a, extra=["--since", str(bad)]) == 1
+    assert "no gold hash" in capsys.readouterr().err
+    bad.write_text("not json")
+    assert run(tmp_path, d, a, extra=["--since", str(bad)]) == 1
+    assert run(tmp_path, d, a, extra=["--since", str(tmp_path / "nowhere.json")]) == 1
+    captured = capsys.readouterr()
+    assert "precision" not in captured.out and "nowhere.json" in captured.err

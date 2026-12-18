@@ -211,7 +211,10 @@ Applied to both sides before WER, so every rule is symmetric. The word lists are
 1. Unicode NFKC and case folding.
 2. Apostrophes removed (`don't` → `dont`); thousands separators removed (`1,234` →
    `1234`).
-3. Every other non-alphanumeric character becomes a space (hyphens, periods, commas).
+3. The text is cut at its pause marks (`PAUSE` in `bakeoff/wer.py`: comma, period,
+   semicolon, colon, exclamation and question mark). Rules 4 to 6 work inside one piece, so
+   no number runs across a mark (ADR 0015 F7). Every other non-alphanumeric character
+   becomes a space (hyphens, slashes).
 4. Letters and digits split (`E708` → `e 708`, `21st` → `21 st`).
 5. Fillers dropped (`uh`, `um`, ...).
 6. Numbers: a run of number words and numerals becomes one digit string.
@@ -221,14 +224,19 @@ Applied to both sides before WER, so every rule is symmetric. The word lists are
      `twenty oh four` → `2004`; tens take a following unit (`seventy five` → `75`).
    - `hundred` and `thousand` compose: `seven hundred eight` → `708`,
      `two thousand four hundred` → `2400`.
-   - Adjacent numerals join too (`7 0 8` → `708`), so `708, 712` and
-     `seven oh eight seven twelve` both become `708712`. A wrong digit makes the
-     whole run one substitution.
+   - Adjacent numerals join too (`7 0 8` → `708`), but only with nothing but spaces or
+     hyphens between them: `708, 712` is `708` `712`, two words, and a wrong digit in
+     each is two errors. Before ADR 0015 F7 the comma was dropped first and both became
+     `708712`, one word; word error rates from before and after are not comparable.
+   - A transcript without the comma still joins: `seven oh eight seven twelve` →
+     `708712`, which is two errors against `708, 712` (one substitution, one deletion).
    - Ordinals become digits and suffix: `twenty first`, `21st` → `21st`.
 7. Street types expanded: `st` → `street`, `rd` → `road`, `ave` → `avenue`, ...
 
 Known quirks, all symmetric: `seven hundred oh eight` → `70008`; `one second` →
-`12th`.
+`12th`; a time written with a colon is two words (`10:00` → `10` `00`), as is a decimal
+(`7.5` → `7` `5`); a comma with no space before exactly three digits is still a thousands
+separator (`708,712` → `708712`).
 
 ## Archive
 

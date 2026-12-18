@@ -2,7 +2,7 @@
 
     uv run python -m mcfrs_transcribe.score --corpus corpus/label --splits config/splits.json \\
         --system NAME[=FOLDER[,FOLDER...]] [--system ...] [--days not-test|dev|test|arms] \\
-        [--json FILE] [--boot N] [--seed N]
+        [--json FILE] [--since REPORT.json] [--boot N] [--seed N]
 
 A system is an engine named in the label records (`NAME`), or folders (`NAME=FOLDER,...`).
 A folder is either plain, `<clip>.txt` files for every scored call, or an *arm folder* as
@@ -39,6 +39,10 @@ lose a number that runs into the next one ("708 7 alpha 1"): that costs raw engi
 coverage and costs a model that writes the guide's commas nothing. Word error rate (`bakeoff/wer.py`), box
 area right and time right are reported beside it. All of it is before matching.
 
+The word error rate cuts numbers at punctuation in the same way (ADR 0015 F7), so a wrong
+unit number and a wrong number after it are two errors, and so are a wrong box area and a
+wrong time. Rates from before that cut are not comparable with rates after it.
+
 **Calls a person could not fully hear** are still scored (decision 4):
 
 - a gold with the guide's marker, or marked unsure: its units count as right or missed, but
@@ -47,17 +51,42 @@ area right and time right are reported beside it. All of it is before matching.
 - a no-speech gold: any text the system writes is a false report, and any unit in it is
   wrong.
 
+**Precision is given twice** (ADR 0015 F8): with unjudged units left out, and with them
+counted wrong. The second is a lower bound: partly heard calls are where a model is most
+tempted to guess, and the first figure cannot see a guess there.
+
+**A box area or a time the gold does not have** (ADR 0015 R6). Where the gold has one, the
+system's is right or not, as before. Where a fully heard gold has none, or the gold is no
+speech, one the system writes is counted as false, out of the calls that could have had
+one. On a gold not fully heard it is unjudged. A four-digit box area that ends a transcript
+is not also counted as a false time. Two written forms of one box area ("812", "0812") are
+not made equal here: the guide decides the form.
+
+**The gold in force.** Every report carries a SHA-256 hash of the gold it scored: each
+scored call's ID, text and fields, in ID order (`gold_hash`). Its JSON also keeps the
+revision number of each call's gold. `--since REPORT.json` compares an earlier report's
+JSON with the gold now in force on the days that report scored, and lists the calls whose
+gold has a newer revision (and whether its text or fields differ from the revision scored
+then, which the label records still hold), the calls that are gold now and were not, and
+the calls no longer there. Only IDs and revision numbers are listed. With `--json` the list
+is kept in the new report (`gold_changes`), which is the log of what changed (ADR 0015
+action 13). `--since` with no `--system` lists the changes and scores nothing; `--days` is
+not used then, and `--json` gets the list alone. A day that was not scored then is not
+compared: new days show in the report's own list of days.
+
 **Intervals** are 95 % percentile intervals from a bootstrap over calls, resampled within
 each shift day. Every system is scored on the same resamples, so the difference between a
 system and the first one named is paired call by call. With few days, an interval over
 calls says nothing about how much days differ: the per-day rows are there for that.
 
-It prints counts and rates only, never a transcript.
+It prints counts and rates only, never a transcript. With `--since` it also prints call IDs
+and revision numbers.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import random
 import re
@@ -75,9 +104,10 @@ SEED = 13
 STAGE = "before matching"
 DAYS = {"not-test": "outside the test days", "dev": "on the dev days", "test": "on the test days",
         "arms": "on the arms' own held-out days"}
-RATES = ("precision", "coverage", "wer")
+RATES = ("precision", "precision_lower", "coverage", "wer")
+_RATE_NAMES = {"precision": "unit precision", "precision_lower": "unit precision, lower bound",
+               "coverage": "unit coverage", "wer": "word errors"}
 
-_PAUSE = re.compile(r"[,.;:!?]+")
 _NAMES = {tuple(wer.normalize(name)): prefix for name, prefix in silver_checks._BY_NAME.items()}
 _LONGEST = max(len(name) for name in _NAMES)
 _DISPATCH_FORM = re.compile(      # "PE708", "A708B", "M 708": capitals only, small letters are words
@@ -102,12 +132,16 @@ class CallScore:
     time: bool | None = None     # None: the gold does not end with a time
     no_speech: bool = False
     false_report: bool = False   # text written for a no-speech call
+    false_box: bool | None = None    # a box area written where the gold has none; None: not such a call
+    false_time: bool | None = None   # a time written where the gold has none; None: not such a call
+    unjudged_box: bool = False   # a box area written where a gold not fully heard has none
+    unjudged_time: bool = False  # the same for a time
 
 
 def _phrases(text: str) -> list[list[str]]:
     """The text cut at its punctuation, each piece as `wer.normalize` tokens. Cutting first
     keeps "Medic 708, 7 Alpha 1" from becoming the number 7087."""
-    return [toks for piece in _PAUSE.split(text) if (toks := wer.normalize(piece))]
+    return [toks for piece in wer.PAUSE.split(text) if (toks := wer.normalize(piece))]
 
 
 def _flat(text: str) -> tuple[list[str], list[int]]:
@@ -152,21 +186,34 @@ def _time(text: str) -> str | None:
     return last if last.isdigit() and len(last) == 4 else None
 
 
+def _writes_time(text: str) -> bool:
+    """The text ends with a time that is not the number of its own box area: a transcript
+    that stops at "box area 0812" wrote a box area, not a time."""
+    return _time(text) is not None and _flat(text)[0][-3:-1] != ["box", "area"]
+
+
 def score_call(gold: str, fields: Mapping, hyp: str) -> CallScore:
     """Score one system's transcript of one call against its gold label."""
     named = units(hyp)
+    writes_box, writes_time = _box(hyp) is not None, _writes_time(hyp)
     if fields.get("no_speech"):
-        return CallScore(wrong=len(named), no_speech=True, false_report=bool(hyp.strip()))
+        return CallScore(wrong=len(named), no_speech=True, false_report=bool(hyp.strip()),
+                         false_box=writes_box, false_time=writes_time)
     truth = units(gold)
     partial = labels.MARKER in gold or bool(fields.get("unsure"))
     extra = len(named - truth)
     edits = None if partial else wer.score_text(gold, hyp)
+    no_box, no_time = _box(gold) is None, _time(gold) is None
     return CallScore(
         right=len(named & truth), missed=len(truth - named),
         wrong=0 if partial else extra, unjudged=extra if partial else 0,
         errors=edits.errors if edits else 0, words=edits.ref_words if edits else 0,
-        box=None if _box(gold) is None else _box(hyp) == _box(gold),
-        time=None if _time(gold) is None else _time(hyp) == _time(gold))
+        box=None if no_box else _box(hyp) == _box(gold),
+        time=None if no_time else _time(hyp) == _time(gold),
+        false_box=writes_box if no_box and not partial else None,
+        false_time=writes_time if no_time and not partial else None,
+        unjudged_box=no_box and partial and writes_box,
+        unjudged_time=no_time and partial and writes_time)
 
 
 def _ratio(num: int, den: int) -> float | None:
@@ -175,7 +222,10 @@ def _ratio(num: int, den: int) -> float | None:
 
 def _rates(scores: Sequence[CallScore]) -> dict[str, float | None]:
     right = sum(s.right for s in scores)
-    return {"precision": _ratio(right, right + sum(s.wrong for s in scores)),
+    reported = right + sum(s.wrong for s in scores)
+    return {"precision": _ratio(right, reported),
+            # unjudged units counted wrong: a lower bound (ADR 0015 F8)
+            "precision_lower": _ratio(right, reported + sum(s.unjudged for s in scores)),
             "coverage": _ratio(right, right + sum(s.missed for s in scores)),
             "wer": _ratio(sum(s.errors for s in scores), sum(s.words for s in scores))}
 
@@ -185,6 +235,8 @@ def totals(scores: Sequence[CallScore]) -> dict:
     right, wrong = sum(s.right for s in scores), sum(s.wrong for s in scores)
     boxes = [s.box for s in scores if s.box is not None]
     times = [s.time for s in scores if s.time is not None]
+    no_box = [s.false_box for s in scores if s.false_box is not None]
+    no_time = [s.false_time for s in scores if s.false_time is not None]
     return {"calls": len(scores), **_rates(scores),
             "right": right, "reported": right + wrong,
             "gold_units": right + sum(s.missed for s in scores),
@@ -193,6 +245,10 @@ def totals(scores: Sequence[CallScore]) -> dict:
             "wer_calls": sum(1 for s in scores if s.words),
             "box_right": sum(boxes), "box_of": len(boxes),
             "time_right": sum(times), "time_of": len(times),
+            "false_boxes": sum(no_box), "no_box_calls": len(no_box),
+            "unjudged_boxes": sum(1 for s in scores if s.unjudged_box),
+            "false_times": sum(no_time), "no_time_calls": len(no_time),
+            "unjudged_times": sum(1 for s in scores if s.unjudged_time),
             "no_speech_calls": sum(1 for s in scores if s.no_speech),
             "false_reports": sum(1 for s in scores if s.false_report)}
 
@@ -285,6 +341,66 @@ def _systems(specs: Sequence[str], test_days: Sequence[str], days: str) -> dict:
     return out
 
 
+def _gold(corpus_dir: Path, wanted) -> list[tuple[str, str, dict]]:
+    """(clip ID, shift day, label) of every call on a day `wanted` accepts whose label in
+    force is gold, in ID order."""
+    calls = []
+    for clip in sorted(bakeoff_corpus.load_manifest(corpus_dir), key=lambda c: c["id"]):
+        day = dataset.shift_day(clip["start"])
+        if not wanted(day):
+            continue
+        label = labels.current(corpus_dir, clip["id"])
+        if label is not None and label["tier"] == "gold":
+            calls.append((clip["id"], day, label))
+    return calls
+
+
+def _content(label: Mapping) -> list:
+    """What of a gold label a score depends on: its text and its fields."""
+    return [label["text"], label.get("fields") or {}]
+
+
+def gold_hash(calls: Sequence[tuple[str, str, Mapping]]) -> str:
+    """SHA-256 of the gold of these calls: [ID, text, fields] of each, in ID order, as compact
+    JSON with sorted keys, in UTF-8. Who wrote a gold and when are not part of it."""
+    rows = [[c, *_content(label)] for c, _, label in sorted(calls, key=lambda call: call[0])]
+    packed = json.dumps(rows, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(packed.encode("utf-8")).hexdigest()
+
+
+def gold_changes(corpus_dir, previous: Mapping) -> dict:
+    """What changed in the gold since an earlier report (its JSON), on the days it scored.
+
+    `changed`: calls whose gold in force has another revision number than the one scored
+    then; `differs` says whether its text or fields are other than that revision's, which
+    the label records still hold (true also when that revision cannot be found). `added`:
+    calls that are gold now and were not scored then. `removed`: calls scored then that are
+    not gold calls of the corpus now. IDs and revision numbers only, never text.
+    """
+    corpus_dir = Path(corpus_dir)
+    was = previous.get("gold") if isinstance(previous, Mapping) else None
+    if not (isinstance(was, Mapping) and isinstance(was.get("hash"), str)
+            and isinstance(was.get("revisions"), Mapping)
+            and all(isinstance(rev, int) for rev in was["revisions"].values())
+            and isinstance(previous.get("days"), list) and all(isinstance(day, str) for day in previous["days"])):
+        raise ScoreError("the earlier report has no gold hash and revisions: it is not a report's JSON, "
+                         "or it was written before reports carried them (ADR 0015 action 13)")
+    then, days = was["revisions"], set(previous["days"])
+    calls = _gold(corpus_dir, lambda day: day in days)
+    now = {c: label for c, _, label in calls}
+    changed = []
+    for c in sorted(set(then) & set(now)):
+        if now[c]["rev"] == then[c]:
+            continue
+        scored = next((h for h in labels.history(corpus_dir, c)
+                       if h["kind"] == "label" and h["rev"] == then[c]), None)
+        changed.append({"id": c, "was": then[c], "now": now[c]["rev"],
+                        "differs": scored is None or _content(scored) != _content(now[c])})
+    return {"since": was["hash"], "hash": gold_hash(calls), "days": sorted(days), "changed": changed,
+            "added": [{"id": c, "now": now[c]["rev"]} for c in sorted(set(now) - set(then))],
+            "removed": sorted(set(then) - set(now))}
+
+
 def _mean(values: Sequence[float | None]) -> float | None:
     return None if any(v is None for v in values) else sum(values) / len(values)
 
@@ -307,21 +423,16 @@ def score(corpus_dir, splits: Mapping, systems: Sequence[str], days: str = "not-
         named = set(next(iter(covered.values())))
     else:
         named = set(splits["dev" if which == "dev" else "test"])
-    calls = []
-    for clip in sorted(bakeoff_corpus.load_manifest(corpus_dir), key=lambda c: c["id"]):
-        day = dataset.shift_day(clip["start"])
-        if (day in named) == (which == "not-test"):
-            continue
-        label = labels.current(corpus_dir, clip["id"])
-        if label is not None and label["tier"] == "gold":
-            calls.append((clip["id"], day, label))
+    calls = _gold(corpus_dir, lambda day: (day in named) != (which == "not-test"))
     if not calls:
         raise ScoreError("no gold calls %s" % DAYS[which])
     ids, days = [c[0] for c in calls], [c[1] for c in calls]
     draws = resamples(days, boot, seed)
 
     report = {"stage": STAGE, "days": sorted(set(days)), "calls": len(calls), "boot": boot, "seed": seed,
-              "scored": which, "systems": {}, "against": {}}
+              "scored": which,
+              "gold": {"hash": gold_hash(calls), "revisions": {c: label["rev"] for c, _, label in calls}},
+              "systems": {}, "against": {}}
     sampled: dict[str, list[dict]] = {}
     for name, source in given.items():
         if source is None:                                   # an engine in the label records
@@ -381,23 +492,51 @@ def _span(ci: list[float] | None, signed: bool = False) -> str:
     return "n/a" if ci is None else "%s to %s" % (_pct(ci[0], signed), _pct(ci[1], signed))
 
 
+def _count(n: int, what: str) -> str:
+    return "%d %s%s" % (n, what, "" if n == 1 else "s")
+
+
+def render_changes(changes: Mapping) -> str:
+    """`gold_changes` as text: call IDs and revision numbers, never a transcript."""
+    lines = ["gold on %s, since the report with gold hash %s:" % (", ".join(changes["days"]), changes["since"])]
+    changed, added, removed = changes["changed"], changes["added"], changes["removed"]
+    if not (changed or added or removed):
+        return "\n".join(lines + ["  no gold changed"]) + "\n"
+    lines.append("  %s with a newer gold (%d with other text or fields), %s, %d no longer scored"
+                 % (_count(len(changed), "call"), sum(1 for c in changed if c["differs"]),
+                    _count(len(added), "new gold call"), len(removed)))
+    lines += ["    %s: revision %d -> %d, %s" % (c["id"], c["was"], c["now"],
+                                               "other text or fields" if c["differs"] else "the same text and fields")
+              for c in changed]
+    lines += ["    %s: new gold, revision %d" % (c["id"], c["now"]) for c in added]
+    lines += ["    %s: no longer scored" % c for c in removed]
+    lines.append("  gold hash now: %s" % changes["hash"])
+    return "\n".join(lines) + "\n"
+
+
 def render(report: Mapping) -> str:
     """The report as text: rates in percent, intervals at 95 %."""
     lines = ["%s; gold calls %s: %d calls on %d shift days (%s); %d resamples, seed %d"
              % (report["stage"], DAYS[report["scored"]], report["calls"],
-                len(report["days"]), ", ".join(report["days"]), report["boot"], report["seed"]), ""]
+                len(report["days"]), ", ".join(report["days"]), report["boot"], report["seed"]),
+             "gold in force: sha256 %s" % report["gold"]["hash"], ""]
     for name, system in report["systems"].items():
         p = system["pooled"]
         if "seeds" in p:
             lines += ["%s, mean of %d seeds" % (name, p["seeds"]),
                       "  word errors    %s (%s)" % (_pct(p["wer"]), _span(p["wer_ci"])),
                       "  unit precision %s (%s)" % (_pct(p["precision"]), _span(p["precision_ci"])),
+                      "    with unjudged units counted wrong: %s (%s), a lower bound"
+                      % (_pct(p["precision_lower"]), _span(p["precision_lower_ci"])),
                       "  unit coverage  %s (%s)" % (_pct(p["coverage"]), _span(p["coverage_ci"]))]
             for k, t in enumerate(p["per_seed"], 1):
-                lines.append("    seed %d: word errors %s, precision %s of %d reported, coverage %s of %d; "
-                             "text on %d of %d no-speech calls"
-                             % (k, _pct(t["wer"]), _pct(t["precision"]), t["reported"], _pct(t["coverage"]),
-                                t["gold_units"], t["false_reports"], t["no_speech_calls"]))
+                lines.append("    seed %d: word errors %s, precision %s of %d reported (%s with %d unjudged counted "
+                             "wrong), coverage %s of %d; text on %d of %d no-speech calls; "
+                             "box area where the gold has none %d of %d, time %d of %d"
+                             % (k, _pct(t["wer"]), _pct(t["precision"]), t["reported"], _pct(t["precision_lower"]),
+                                t["unjudged"], _pct(t["coverage"]), t["gold_units"], t["false_reports"],
+                                t["no_speech_calls"], t["false_boxes"], t["no_box_calls"],
+                                t["false_times"], t["no_time_calls"]))
             for day, t in system["days"].items():
                 lines.append("    %s: %d calls, word errors %s, precision %s, coverage %s"
                              % (day, t["calls"], _pct(t["wer"]), _pct(t["precision"]), _pct(t["coverage"])))
@@ -406,13 +545,20 @@ def render(report: Mapping) -> str:
         lines += [name,
                   "  unit precision %s (%s), %d of %d reported units right"
                   % (_pct(p["precision"]), _span(p["precision_ci"]), p["right"], p["reported"]),
+                  "    with the %s counted wrong: %s (%s), a lower bound"
+                  % (_count(p["unjudged"], "unjudged unit"), _pct(p["precision_lower"]),
+                     _span(p["precision_lower_ci"])),
                   "  unit coverage  %s (%s), %d of %d gold units; %d extra units unjudged"
                   % (_pct(p["coverage"]), _span(p["coverage_ci"]), p["right"], p["gold_units"], p["unjudged"]),
                   "  word errors    %s (%s), %d of %d words on %d fully heard calls"
                   % (_pct(p["wer"]), _span(p["wer_ci"]), p["word_errors"], p["words"], p["wer_calls"]),
                   "  box area right %d of %d; time right %d of %d; text on %d of %d no-speech calls"
                   % (p["box_right"], p["box_of"], p["time_right"], p["time_of"],
-                     p["false_reports"], p["no_speech_calls"])]
+                     p["false_reports"], p["no_speech_calls"]),
+                  "  box area where the gold has none: %d of %s (%d more unjudged); "
+                  "time where the gold has none: %d of %s (%d more unjudged)"
+                  % (p["false_boxes"], _count(p["no_box_calls"], "call"), p["unjudged_boxes"],
+                     p["false_times"], _count(p["no_time_calls"], "call"), p["unjudged_times"])]
         for day, t in system["days"].items():
             lines.append("    %s: %d calls, precision %s of %d reported, coverage %s of %d, word errors %s"
                          % (day, t["calls"], _pct(t["precision"]), t["reported"], _pct(t["coverage"]),
@@ -423,11 +569,22 @@ def render(report: Mapping) -> str:
         if name == "baseline":
             continue
         lines.append("%s - %s, in points, paired by call: " % (name, base) + "; ".join(
-            "%s %s (%s)" % ("unit " + r if r != "wer" else "word errors", _pct(diffs[r]["diff"], True),
-                            _span(diffs[r]["ci"], True)) for r in RATES))
+            "%s %s (%s)" % (_RATE_NAMES[r], _pct(diffs[r]["diff"], True), _span(diffs[r]["ci"], True))
+            for r in RATES))
     if any("seeds" in system["pooled"] for system in report["systems"].values()):
         lines += ["", "With few seeds an interval understates what another seed could do; read the per-seed lines."]
-    return "\n".join(lines).rstrip() + "\n"
+    text = "\n".join(lines).rstrip() + "\n"
+    if "gold_changes" in report:
+        text += "\n" + render_changes(report["gold_changes"])
+    return text
+
+
+def _earlier(path: Path) -> Mapping:
+    """An earlier report's JSON, for `--since`."""
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        raise ScoreError("--since %s cannot be read as a report's JSON: %s" % (path, e)) from e
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -440,18 +597,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--days", choices=sorted(DAYS), default="not-test",
                         help="which gold to score (default: %(default)s); dev for a trained model")
     parser.add_argument("--json", type=Path, help="also write the report here as JSON")
+    parser.add_argument("--since", type=Path, metavar="REPORT.json",
+                        help="an earlier report's JSON: also list the calls whose gold changed since it, by ID "
+                             "and revision number; with no --system, list them and score nothing")
     parser.add_argument("--boot", type=int, default=BOOT)
     parser.add_argument("--seed", type=int, default=SEED)
     args = parser.parse_args(argv)
     try:
-        report = score(args.corpus, dataset.load_splits(args.splits), args.system,
-                       days=args.days, boot=args.boot, seed=args.seed)
+        changes = gold_changes(args.corpus, _earlier(args.since)) if args.since else None
+        if changes is not None and not args.system:
+            report, text = changes, render_changes(changes)
+        else:
+            report = score(args.corpus, dataset.load_splits(args.splits), args.system,
+                           days=args.days, boot=args.boot, seed=args.seed)
+            if changes is not None:
+                report["gold_changes"] = changes
+            text = render(report)
     except (ScoreError, dataset.DatasetError, labels.LabelError, bakeoff_corpus.SelectionError) as e:
         print("score: %s" % e, file=sys.stderr)
         return 1
     if args.json:
         args.json.write_text(json.dumps(report, indent=1) + "\n")
-    print(render(report), end="")
+    print(text, end="")
     return 0
 
 
