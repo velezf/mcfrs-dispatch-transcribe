@@ -8,25 +8,104 @@ this checkout, AWS and the Pi now: labels by shift day, gold saved in the last
 Frank corrects calls while a session runs; a count from an hour ago is not a
 fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
 
-**As measured 2026-12-18, 07:00 Eastern** (re-measure, do not quote):
-- **Gold:** train 239, dev 144 (2026-12-04: 70, 2026-12-09: 56, 2026-12-15: 18), test 254
-  (2026-12-06: 103, 2026-12-11: 124, 2026-12-16: 27). Usable: dev 114 of the 100 wanted,
-  test 213 of 200, train 189. Both targets are met.
-- **Silver that may train,** on training days: 1,560 calls, 182 of them short calls without
-  speech marked by rule (ADR 0014). Every one passed its checks.
-- **The label corpus ends 2026-12-17 07:15 Eastern** (labeling update 8): 5,128 calls in the
-  manifest, 293 of them short calls (2 to 8 s) without speech or with a dispatcher's tone.
-  The archive holds 2026-12-17 and 2026-12-18 beyond that.
-- **Backed up 2026-12-18 in the morning:** see `infra/status.sh` for the time and what changed since.
+**As measured 2026-12-18, 13:38 Eastern** (re-measure, do not quote):
+- **Gold:** train 239, dev 144 (2026-12-04: 70, 2026-12-09: 56, 2026-12-15: 18, 2026-12-18: 0),
+  test 254 (2026-12-06: 103, 2026-12-11: 124, 2026-12-16: 27). Usable: dev 114 of the 100
+  wanted, test 213 of 200, train 189.
+- **Checked silver on training days:** 1,782 calls, 198 of them short calls without speech
+  marked by rule (ADR 0014). Since that afternoon a build leaves those short ones out unless
+  told to keep them (ADR 0015 action 6).
+- **The label corpus ends 2026-12-18 07:14 Eastern** (labeling update 9): 5,466 calls in the
+  manifest, 312 of them short calls (2 to 8 s) without speech or with a dispatcher's tone.
+- **Backed up 2026-12-18 09:01 Eastern.** Labels were written after it that afternoon (509
+  held-out drafts, below): the next backup carries them.
 - **AWS:** nothing alive; one kept image, which serves `g6.xlarge` and
   `g6e.xlarge`. Checkpoints in the labels bucket: four under
   `checkpoints/mcfrs-asr-1/`, two under `checkpoints/mcfrs-asr-2/`.
 - **The correction page serves a list first** (`--first corpus/label/first.txt`), brings back
-  saved calls to check again (`--review`; 21 still waiting, 13 on test days) and shows notes
-  on drafts (`--hints`); `bakeoff/README.md`, "Labeling". Left for Frank: those 21, then the
-  calls of 2026-12-15 (dev, 18 gold) and 2026-12-16 (test, 27 gold).
+  saved calls to check again (`--review`; 21 were waiting that morning, 13 on test days) and
+  shows notes on drafts (`--hints`), on training days only since that afternoon;
+  `bakeoff/README.md`, "Labeling".
 - **2026-12-18 (dev) is in `config/splits.json`** since that morning, before any of its calls
-  was labeled.
+  was labeled. It is the first held-out day drawn at random within the day.
+
+**2026-12-18, afternoon: Frank's word on ADR 0015, and eight branches merged.** The ADR's "The
+word given, 2026-12-18" says which of the 24 actions have it. The ADR stays PROPOSED: section 4
+has not run. What is on `main` since then, each written test first:
+
+| Action | Branch | What it does |
+|---|---|---|
+| 1 | `feat/held-out-random-draw` | A held-out day from `DRAWN_FROM` (`bakeoff/label_page.py`) on is served at random within each three-hour bin, the bins with less gold first |
+| 15, 16 | `feat/held-out-unmarked` | On a test or dev day the page shows no hint, and gold in the `--review` file comes back without its note |
+| 4 | `feat/blind-check` | `mcfrs_transcribe/blind_check.py`: draws dev gold calls into a side corpus with no label, then compares what was typed with the gold |
+| 19 | `feat/prospective-test-block` | 2027-01-22 to 2027-01-28 are test days in `config/splits.json`; a build and the scorer accept a test day with no calls yet |
+| 6 | `feat/short-empties-out` | A build leaves training calls under 8 s without speech out; `--short-empties` keeps them |
+| 13 | `fix/scorer-adr-0015` | Numbers cut at punctuation in the word error rate, precision's lower bound, false box areas and times, a hash of the gold and `--since` |
+| 23 | `fix/launcher-adr-0015` | The trainer divides the loss, the attention path is logged, `--freeze audio` leaves the projector trainable |
+| record | `docs/adr-0015-word-given` | The ADR's record of the word, and this section |
+
+- **Streams:** the scorer and the launcher were written by two worker agents in their own
+  worktrees and read and re-tested before merging; the rest in the main thread. All eight are
+  COMPLETED and merged; their worktrees are removed and the branches kept.
+- **Checked on the merged `main`:** `uv run pytest -q` 254 passed;
+  `python3 -m unittest discover -s bakeoff/tests -t .` 694 tests, OK, 3 skipped (they need
+  torch).
+- **Word error rates from before 2026-12-18 are not comparable with later ones** (F7). A
+  transcript without commas now pays two errors where two numbers run together. The rehearsals'
+  arms are to be re-scored on the same gold with `--json`, which also gives the first gold
+  hashes: keep those files, `--since` reads them. Not done yet.
+- **The launcher fixes have not run on a GPU.** Before the first arm, on the instance:
+  `~/asr/venv-train/bin/python -m unittest bakeoff.tests.test_weight_movement bakeoff.tests.test_gate_tools`
+  (the weight-movement report has three parts now and was not executed on the Mac). Only a
+  GPU can show: that `proj1` and `proj2` sit right under the audio part (a `--gates-only
+  --freeze audio` step stops at the hook if not), that the loss is the same size with
+  `--accum 1` and `--accum 2`, what the attention line reads, and memory with the projector
+  training.
+  - **`--freeze audio` changed meaning:** it leaves the projector trainable. What it meant in
+    run `mcfrs-asr-1` is now `--freeze audio+projector`; that run's `arm.txt` says `audio`.
+    `infra/aws/recipe_plan.py` is unchanged, so its `frozen` arm now gets the new meaning.
+  - **The `--commit` given to `train-job.sh` must hold this change,** or an arm trains the old
+    way and fails the log check after its training time.
+  - Left for later: `infra/aws/job_checks.py` still knows a freeze as `audio` or `none`, so
+    `train-job.sh` checks the three new log lines with `grep` beside it.
+- **The January week is named and nothing protects it yet.** From 2027-01-22 the page, the
+  merge and the labeling update would treat it like any other test day; before then they have
+  to pass over it (ADR 0015 action 19: "used for nothing").
+- **Held-out drafts:** 509 held-out calls whose draft in force was not the plain merge of the
+  three engines got that merge back as their draft, as a new silver revision (action 15). 114
+  more have no plain merge in their record (2026-12-15: 67, 2026-12-16: 41, 2026-12-18: 2,
+  2026-12-11: 4): they need the merge run again for them, which `corpus_merge` cannot yet do
+  for chosen calls.
+- **A random draw of a held-out day includes its short calls without speech,** which the
+  checks after each update put in the manifest.
+
+**Waiting on Frank's listening,** in this order (ADR 0015):
+1. the blind check (4): `blind_check draw` on the Pi, a second page over the side corpus,
+   40 calls, about 2 hours;
+2. the short-speech probe set (5): no list drawn yet;
+3. the box area (9): six dev calls where a trained arm of the rehearsals ends with a
+   four-digit box area and the gold has two or three digits. The county's list writes every
+   box with four digits (738 of them). Dev gold has 36 box areas of four digits, 35 of
+   three, 15 of two and 1 of one. The written form is his to decide after hearing them;
+4. 40 of the empty silvers that train (20);
+5. the top-ups of the dev and test days (2, 3), blind or not as the blind check turns out.
+
+**Not started:** what stage 0 needs (14); the Holm correction and the margin in the
+scorer's readout (21); the run plan for `mcfrs-asr-3` in place of `infra/aws/recipe_plan.py`
+(10); merging chosen calls again; passing over the January week.
+
+**Labeling update 9** (`mcfrs-asr-label-9`, 2026-12-18 07:24 to 08:24 Eastern, one
+`g6.xlarge` from the kept image, ended by itself):
+- 319 new calls of 8 s or more and 343 new short ones, three engines each.
+- 53 minutes from launch to verified transcripts on the Pi: setup 10, audio copy 2, engines 32
+  for the long corpus and 8 for the short one. The whole corpus is transcribed each time.
+- GPU use: mean 11 %, busy in 35 % of samples, peak memory 5,248 MiB (Parakeet). The first
+  load of each model took 5 to 8 minutes (466 s, 337 s, 294 s) because the restored volume
+  reads slowly the first time; the second load 21 s or less. Frank decided against a warm-up
+  step and against a smaller card that day.
+- Merge: 319 drafts, none failed. Free checks: 148 passed.
+- A labeling update drops the short calls from the manifest and the checks after it put
+  them back: the gold counts dip in between (220, 136, 246 that morning). Measure after both.
 
 **2026-12-18: ADR 0015 amended by a second reading** (PROPOSED; on `main`). Where the two
 readings disagreed the second stands (Frank), and the ADR's "What the second reading changed"
@@ -45,15 +124,8 @@ morning on dev and training days only (the ADR has the counts and how they were 
   few to choose an abstention signal there (R5).
 - **`mcfrs-asr-3` as now proposed is section 4:** a stage without training, then nine runs, about
   2.6 hours and $5. `infra/aws/recipe_plan.py` is unchanged and still makes ADR 0013's plan.
-- **24 follow-up actions wait for Frank's word, by number** ("Follow-up actions to be taken").
-  Those that come before any launch:
-  - random draws for held-out calls (1), and the top-ups of the dev and test days (2, 3);
-  - the blind check (4);
-  - the short-speech probe set (5), and whether short empty calls stay in builds (6);
-  - the bar (7);
-  - new held-out gold on new days (8);
-  - the box area's written form (9);
-  - the scorer and launcher fixes (13, 23).
+- **The 24 follow-up actions** start on Frank's word, by number; the section above says where
+  each stands.
 - **Working files,** untracked on the Mac: `corpus/review-2026-12-18/` (the scripts and their
   arithmetic).
 
@@ -94,9 +166,11 @@ card at batch 8.
 
 **The second rehearsal ran on 2026-12-15** (run `mcfrs-asr-2`,
 `docs/rehearsal-2026-12-15.md`): the reference recipe on a `g6e.xlarge`, every
-step clean, 28 minutes from launch. The bake-off (run `mcfrs-asr-3`) waits for
-the week's collecting, about 2026-12-19 (Frank); its plan is now made by
-`infra/aws/recipe_plan.py` (the 51-step draft, never tracked, was lost).
+step clean, 28 minutes from launch. The bake-off (run `mcfrs-asr-3`) was to run
+about 2026-12-19 on the plan `infra/aws/recipe_plan.py` makes. Since 2026-12-18
+it is ADR 0015's section 4 instead (action 10), after the listening and the code
+listed above; no date is set, and the items below that speak of 2026-12-19 and
+of folds describe the plan it replaces.
 
 **Next, in order:**
 1. **Each day until then:** a labeling update (archive, select, engines,
@@ -104,8 +178,8 @@ the week's collecting, about 2026-12-19 (Frank); its plan is now made by
    bucket (`infra/aws/README.md`, "Backup").
 2. **Frank corrects from the top of the page's list.** 2026-12-15 (dev) and
    2026-12-16 (test) joined `config/splits.json` on 2026-12-16, 2026-12-18 (dev)
-   on 2026-12-18. ADR 0015's actions 1 to 3 would change which held-out calls the
-   list serves (at random within the day, not oldest first); not decided.
+   on 2026-12-18. From that day on a held-out day's calls are drawn at random within
+   the day (ADR 0015 action 1), about 25 a day (action 8).
 3. **Owed before the bake-off,** each test first on its own branch:
    - Done 2026-12-15: a dropped connection no longer fails a job
      (`infra/aws/remote-step.sh`). `train-job.sh` had the same fault as
