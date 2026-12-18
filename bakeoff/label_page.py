@@ -26,6 +26,12 @@ error, so that no question is lost quietly. Read on every listing as well.
 `mcfrs_transcribe/street_check.py`). A hint is shown beside the draft it is about, while that
 revision is the label in force, and does not move the call.
 
+**A call on a test or dev day is unmarked** (ADR 0015 actions 15 and 16): it shows no hint,
+and when its gold is in the `--review` file it comes back to be heard without the note. A
+note steers a label toward the list it came from, and these are the days every system is
+scored on. So whoever writes the `--review` file can bring back as many held-out calls that
+agree with a list as calls that do not, and the page does not tell them apart.
+
 The clips are real calls, so it listens on loopback only and refuses a request that names
 another host or comes from another origin, like the reference page it grew from
 (bakeoff/refs_page.py, whose guards it reuses). From another machine, use an SSH tunnel:
@@ -149,14 +155,16 @@ class Store:
                 gold = h
             else:
                 silver = h
+        split = self.split_of.get(dataset.shift_day(clip["start"]), "train")
+        held_out = split != "train"              # unmarked: no hint, and no word on what to check
         return {"id": clip["id"], "tag": clip.get("tag"), "start": clip.get("start"),
                 "duration_s": clip.get("duration_s"),
                 "shift_day": dataset.shift_day(clip["start"]), "band": dataset.band(clip["start"]),
-                "split": self.split_of.get(dataset.shift_day(clip["start"]), "train"),
+                "split": split,
                 "gold": gold is not None, "text": gold["text"] if gold else "",
                 "fields": gold["fields"] if gold else {},
-                "review": asked[1] if asked and gold and gold["rev"] <= asked[0] else None,
-                "hint": hint[1] if hint and silver and not gold and silver["rev"] == hint[0] else None,
+                "review": ("" if held_out else asked[1]) if asked and gold and gold["rev"] <= asked[0] else None,
+                "hint": hint[1] if hint and not held_out and silver and not gold and silver["rev"] == hint[0] else None,
                 "draft": None if gold or not silver else silver["text"],
                 "draft_fields": {} if gold or not silver else silver["fields"],
                 "tactical": tactical.flag(gold or silver),
@@ -438,7 +446,7 @@ async function save(commit) {
 }
 
 function showNote(c) {
-  const text = c.review != null ? "Check again: " + c.review + " Save & next keeps the text as it stands."
+  const text = c.review != null ? (c.review ? "Check again: " + c.review : "Check again.") + " Save & next keeps the text as it stands."
     : c.hint != null ? "Listen for the street: " + c.hint : "";
   $("note").hidden = !text;
   $("note").textContent = text;
