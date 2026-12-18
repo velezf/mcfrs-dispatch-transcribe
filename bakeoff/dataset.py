@@ -43,6 +43,9 @@ The splits name the test and dev shift days; every other day trains.
 - Refused: a label in another style version (convert it first), a split day with no clips
   (a mistyped date would give an empty test set), a day in both splits, a labeled clip
   without its audio, an output folder that exists.
+- **A day held out before it is recorded** (ADR 0015 action 19) is the one split day that
+  may have no clips: a day later than the newest call. `stats.json` lists such days as
+  `days_not_recorded_yet`. A split whose only days are still ahead is refused all the same.
 
 The same inputs give the same bytes: lines sorted by clip ID, no clock or host in any file.
 Audio paths are the manifest's, relative to the corpus, after `audio_prefix`.
@@ -190,7 +193,9 @@ def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TR
 
     seen_days = {shift_day(c["start"]) for c in clips}
     empty = sorted(set(held_out) - seen_days)
-    if empty:
+    ahead = [d for d in empty if d > max(seen_days, default="")]     # held out before it is recorded
+    without = [s for s in ("test", "dev") if days[s] and not set(days[s]) & seen_days]
+    if set(empty) - set(ahead) or without:
         raise DatasetError("splits: no clips on %s" % ", ".join(empty))
 
     excluded = collections.Counter()
@@ -280,6 +285,7 @@ def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TR
         "shift_start_hour": SHIFT_START_HOUR,
         "timezone": TIMEZONE,
         "days": days,
+        "days_not_recorded_yet": ahead,
         "splits": stats_splits,
         "excluded": dict(excluded),
         "options": {"max_train_seconds": max_train_seconds, "gold_repeat": gold_repeat, "silver": silver,
