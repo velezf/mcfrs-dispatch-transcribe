@@ -444,7 +444,7 @@ python3 -m bakeoff dataset --splits splits.json --out corpus/datasets/v1
 - **Audio paths** are relative to the corpus; `--audio-prefix` puts a folder in front for
   the machine that trains.
 - **Training options** (ADR 0013): `--max-train-seconds`, `--gold-repeat`, `--no-silver`,
-  `--train-share` with `--share-draw`.
+  `--train-share` with `--share-draw`; and `--failed-drafts` (ADR 0015 section 4, arm L2).
   What each does is in the same docstring; `stats.json` records the ones used.
 - **Short calls without speech are left out of training** until the short-speech probe is
   read (ADR 0015 action 6); `--short-empties` keeps them. The line is `SHORT_SECONDS` in

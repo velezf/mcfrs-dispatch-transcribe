@@ -510,6 +510,59 @@ class TestTrainJob(unittest.TestCase):
         self.assertIn("--system frozen-s1=corpus/label/train-runs/mcfrs-asr-1/frozen-s1", out)
         self.assertNotIn("frozen-s1/transcripts", out)             # the arm folder, so its own splits are read
 
+    # The starting model (ADR 0015 section 4, arms M1 and M2): stock Qwen/Qwen3-ASR-0.6B and Qwen/Qwen3-ASR-1.7B.
+    STOCK = ("qwen3-asr-0.6b", "qwen3-asr-1.7b")
+
+    def test_the_starting_model_is_recorded_with_the_arm_and_is_qwen3_asr_p25_06b_unless_stated(self):
+        code, out, calls = self.job(*ARGS)
+        self.assertEqual(code, 0, out)
+        train = next(c["cmd"] for c in calls if "train_qwen.py" in c["cmd"])
+        self.assertIn("echo 'run mcfrs-asr-1 arm frozen-s1 commit abc1234 start qwen3-asr-p25-0.6b build v3 freeze audio ", train)
+        self.assertIn("from qwen3-asr-p25-0.6b", out)
+
+    def test_a_stated_starting_model_is_trained_from_recorded_and_what_the_weights_are_compared_with(self):
+        for start in self.STOCK:
+            if self.log.exists():
+                self.log.unlink()
+            code, out, calls = self.job(*ARGS, "--start", start)
+            self.assertEqual(code, 0, (start, out))
+            cmds = [c["cmd"] for c in calls]
+            train = next(c for c in cmds if "train_qwen.py" in c)
+            self.assertIn("--model_path ~/asr/models/%s " % start, train)
+            self.assertIn("commit abc1234 start %s build v3 freeze audio " % start, train)          # arm.txt
+            move = next(c for c in cmds if "weight_movement.py" in c)
+            self.assertIn("weight_movement.py ~/asr/models/%s ~/train/frozen-s1/checkpoint-300 " % start, move)
+            self.assertEqual([c for c in cmds if "qwen3-asr-p25-0.6b" in c], [], start)
+            self.assertIn("from %s" % start, out)
+
+    def test_the_gates_run_on_the_stated_starting_model_and_record_it(self):
+        # ADR 0015 section 4, M2: "memory gate first". The same three gates, on the model the arm starts from.
+        args = with_value(with_value(ARGS, "--arm", "gates-m2"), "--freeze", "none")
+        code, out, calls = self.job(*args, "--gates-only", "--start", "qwen3-asr-1.7b")
+        self.assertEqual(code, 0, out)
+        gates = next(c["cmd"] for c in calls if "rehearsal_gates.py" in c["cmd"])
+        self.assertIn("--model ~/asr/models/qwen3-asr-1.7b ", gates)
+        self.assertIn("echo 'run mcfrs-asr-1 gates gates-m2 commit abc1234 start qwen3-asr-1.7b build v3 freeze none ", gates)
+        self.assertNotIn("qwen3-asr-p25-0.6b", gates)
+
+    def test_a_starting_model_that_setup_does_not_fetch_is_refused_before_any_call(self):
+        for bad in ("qwen3-asr-9b", "Qwen/Qwen3-ASR-1.7B", "../qwen3-asr-1.7b", "parakeet-tdt-0.6b-v3.nemo", ""):
+            code, out, calls = self.job(*ARGS, "--start", bad)
+            self.assertEqual((code, calls), (2, []), (bad, out))
+
+    def test_the_starting_models_taken_are_the_qwen_models_setup_fetches(self):
+        import re
+        fetched = re.findall(r'^fetch "\$HF_QWEN_\w+" "\$HF_QWEN_\w+_REV" "\$ASR/models/([^"]+)"$',
+                             (REPO / "infra/aws/setup-gpu.sh").read_text(), re.M)
+        self.assertEqual(sorted(fetched), sorted(self.STOCK + ("qwen3-asr-p25-0.6b",)))
+        taken = re.search(r"^STARTS='([^']+)'", JOB.read_text(), re.M).group(1).split()
+        self.assertEqual(sorted(taken), sorted(fetched))                # the job's list is setup's, no more and no fewer
+        for start in fetched:
+            if self.log.exists():
+                self.log.unlink()
+            code, out, _ = self.job(*ARGS, "--start", start)
+            self.assertEqual(code, 0, (start, out))
+
 
 class TestRemoteFragments(unittest.TestCase):
     """The remote command strings, run here against temporary folders: the fake ssh never runs them."""

@@ -14,7 +14,16 @@
 #                   gates-fp32 --gates-only --freeze none --weights fp32
 #                   ref-s1 --freeze none --weights fp32 --steps 300 --seed 1 --lr 2e-5
 #               --ip, --run, --commit, --build and --arm are added here; the first step sets
-#               the instance up and the others get --no-setup
+#               the instance up and the others get --no-setup. Three words in a step are for
+#               this driver and never reach train-job.sh (ADR 0015 section 4: M2 trains only
+#               if the 1.7B model's own gate passes, and its time is an estimate):
+#                   --optional      if this step fails the run goes on, and says so
+#                   --needs STEP    run only if STEP, an earlier step, passed
+#                   --takes MINUTES skip this step and the rest unless that much time is left
+#               For example:
+#                   gates-m2 --optional --gates-only --start qwen3-asr-1.7b --freeze none --weights fp32
+#                   m2-s1 --needs gates-m2 --takes 30 --start qwen3-asr-1.7b --freeze none ...
+#               The first step cannot be optional: it sets the instance up.
 #   --out       a folder on the Mac for state.log (one line per event), each step's log,
 #               the GPU and CPU samples, and DONE (the last line, whatever happened)
 #   --no-keep   use no bucket at all. Without it every step gets --audio-from-s3 and every
@@ -27,15 +36,18 @@
 #   - runs the steps in order, each one train-job.sh call, so a finished step is on the Pi
 #     and verified before the next starts;
 #   - before each step compares the time left before the cap with what the last step took
-#     (20 minutes for the first), and skips the rest sooner than let the cap cut a step;
-#   - stops at the first step that fails and leaves the instance up for its logs; a
-#     checkpoint that could not be kept (train-job.sh exit 4) is such a failure;
+#     (20 minutes for the first) and with the step's own --takes, and skips the rest
+#     sooner than let the cap cut a step;
+#   - stops at the first step that fails, unless it is optional, and leaves the instance up
+#     for its logs; a checkpoint that could not be kept (train-job.sh exit 4) is such a
+#     failure, optional or not;
 #   - after the last step ends the instance;
 #   - always, last: writes DONE and tells someone. TRAIN_RUN_NOTIFY, if set, is a command
 #     run with the one-line result as its argument; otherwise a macOS notification is
 #     shown when `osascript` exists. A notifier that fails changes nothing else.
 #
-# Exit 0 when every step ran or was skipped for time and the instance is ended; 1 when a
+# Exit 0 when every step ran, was skipped for time, was optional and failed, or needed a
+# step that did not pass, and the instance is ended; 1 when another
 # step failed (the instance is left up until its cap); 2 for a bad command line or plan;
 # 3 when the steps are done but the instance could not be ended ("STILL ALIVE": run
 # infra/status.sh; `bakeoff.aws terminate` also says so while another instance is up).
@@ -49,7 +61,7 @@ SSH_PAUSE=${TRAIN_RUN_SSH_PAUSE:-10}
 PULL_PAUSE=${TRAIN_RUN_PULL_PAUSE:-60}
 FIRST_MIN=${TRAIN_RUN_FIRST_MIN:-20}              # what the first step is assumed to need
 ID= IP= CAP= RUN= COMMIT= BUILD= PLAN= OUT= KEEP=--keep-in-s3 AUDIO=--audio-from-s3
-usage() { sed -n '2,41p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,54p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in --no-keep) KEEP= AUDIO=; shift; continue ;; esac
   [ $# -ge 2 ] || usage
@@ -63,14 +75,35 @@ done
 [[ "$ID" =~ ^i-[0-9a-f]+$ ]] && [[ "$IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && [[ "$CAP" =~ ^[0-9]+$ ]] || usage
 [[ "$RUN" =~ ^mcfrs-asr-[0-9]+$ ]] && [[ "$COMMIT" =~ ^[0-9a-f]{7,40}$ ]] || usage
 [[ "$BUILD" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [ -n "$OUT" ] && [ -f "$PLAN" ] || usage
-NAMES=() OPTS=()
+NAMES=() OPTS=() OPTIONAL=() NEEDS=() TAKES=()
+bad() { echo "plan: $*"; exit 2; }
 while IFS= read -r line || [ -n "$line" ]; do
   line=${line#"${line%%[![:space:]]*}"}
   case "$line" in ''|'#'*) continue ;; esac
   name=${line%%[[:space:]]*}
-  [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "plan: '$name' is not an arm name (small letters, digits, dashes)"; exit 2; }
-  rest=${line#"$name"}
-  NAMES+=("$name"); OPTS+=("$rest")
+  [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || bad "'$name' is not an arm name (small letters, digits, dashes)"
+  # The words for this driver are taken out here; the rest is train-job.sh's.
+  # shellcheck disable=SC2206
+  words=(${line#"$name"})
+  rest= optional=0 needs= takes=0 j=0
+  while [ "$j" -lt "${#words[@]}" ]; do
+    w=${words[$j]}
+    case "$w" in
+      --optional)
+        [ "${#NAMES[@]}" -gt 0 ] || bad "$name: the first step sets the instance up, so it cannot be optional"
+        optional=1 ;;
+      --needs)
+        j=$((j + 1)); needs=${words[$j]:-}
+        [ -n "$needs" ] || bad "$name: --needs names an earlier step"
+        case " ${NAMES[*]:-} " in *" $needs "*) ;; *) bad "$name needs '$needs', which is no earlier step" ;; esac ;;
+      --takes)
+        j=$((j + 1)); takes=${words[$j]:-}
+        [[ "$takes" =~ ^[0-9]+$ ]] || bad "$name: --takes is a whole number of minutes, not '$takes'" ;;
+      *) rest="$rest $w" ;;
+    esac
+    j=$((j + 1))
+  done
+  NAMES+=("$name"); OPTS+=("$rest"); OPTIONAL+=("$optional"); NEEDS+=("$needs"); TAKES+=("$takes")
 done < "$PLAN"
 [ "${#NAMES[@]}" -ge 1 ] || { echo "plan: no step in $PLAN"; exit 2; }
 
@@ -124,9 +157,18 @@ bk 'mkdir -p ~/usage && nohup sh -c "nvidia-smi --query-gpu=timestamp,utilizatio
 ( while :; do sleep "$PULL_PAUSE"; pull; done ) &
 PULLER=$!
 
-NEED=$FIRST_MIN DONE_STEPS= SKIPPED= SETUP=
+NEED=$FIRST_MIN DONE_STEPS= SKIPPED= SETUP= PASSED_OVER= NOT_RUN=
 for i in "${!NAMES[@]}"; do
   name=${NAMES[$i]}
+  if [ -n "${NEEDS[$i]}" ]; then
+    case " $DONE_STEPS " in
+      *" ${NEEDS[$i]} "*) ;;
+      *) NOT_RUN="$NOT_RUN${NOT_RUN:+, }$name (needs ${NEEDS[$i]})"
+         say "SKIP $name: it needs ${NEEDS[$i]}, which did not pass"
+         continue ;;
+    esac
+  fi
+  [ "${TAKES[$i]}" -le "$NEED" ] || NEED=${TAKES[$i]}
   if [ "$(left)" -lt "$NEED" ]; then
     SKIPPED="${NAMES[*]:$i}"
     say "SKIP from $name: $(left) min left, a step needs $NEED"
@@ -147,15 +189,18 @@ for i in "${!NAMES[@]}"; do
   case $rc in
     0) DONE_STEPS="$DONE_STEPS $name" ;;
     4) fail "$name: its results are safe on the Pi but its checkpoint was not kept and is still on the instance" ;;
-    *) fail "$name" ;;
+    *) [ "${OPTIONAL[$i]}" = 1 ] || fail "$name"
+       PASSED_OVER="$PASSED_OVER $name"
+       say "$name failed and is optional: the run goes on, without the steps that need it" ;;
   esac
   NEED=$(( took * 13 / 10 + 3 ))
 done
 
+SUMMARY="done:${DONE_STEPS:- none}${PASSED_OVER:+; failed and passed over:$PASSED_OVER}${NOT_RUN:+; not run: $NOT_RUN}${SKIPPED:+; skipped for time: $SKIPPED}"
 if (cd "$REPO" && "${PYTHON:-python3}" -m bakeoff.aws terminate "$ID") > "$OUT/terminate.log" 2>&1; then
   say "instance $ID terminated"
-  RESULT="FINISHED: done:${DONE_STEPS:- none}${SKIPPED:+; skipped for time: $SKIPPED}; instance ended"
+  RESULT="FINISHED: $SUMMARY; instance ended"
   exit 0
 fi
-RESULT="STILL ALIVE: done:${DONE_STEPS:- none}${SKIPPED:+; skipped for time: $SKIPPED}; $ID could not be ended (terminate.log). Run infra/status.sh"
+RESULT="STILL ALIVE: $SUMMARY; $ID could not be ended (terminate.log). Run infra/status.sh"
 exit 3
