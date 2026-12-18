@@ -748,3 +748,150 @@ def test_since_a_file_that_is_no_report_fails(tmp_path, capsys):
     assert run(tmp_path, d, a, extra=["--since", str(tmp_path / "nowhere.json")]) == 1
     captured = capsys.readouterr()
     assert "precision" not in captured.out and "nowhere.json" in captured.err
+
+
+# --- only the calls a list names (--calls; ADR 0015 action 13, the rehearsals' arms re-scored) --
+
+def test_only_the_calls_a_list_names_are_scored_and_the_report_says_what_was_left_out(tmp_path):
+    d, ids = corpus(tmp_path)
+    dev = on_day(ids, 4)
+    a = system(tmp_path, "a", {c: GOOD for c in dev[:2]})                    # it never transcribed the third
+    with pytest.raises(score.ScoreError, match="1 of 3"):
+        score.score(d, SPLITS, [a], days="dev", boot=20)
+    elsewhere, unknown = on_day(ids, 2)[0], "20261204T159900000Z_4005"
+    rep = score.score(d, SPLITS, [a], days="dev", boot=20, only=[dev[1], dev[0], elsewhere, unknown, dev[0]])
+    assert rep["calls"] == 2 and rep["days"] == ["2026-12-04"]
+    assert rep["only"] == {"named": 4, "left_out": 1, "not_gold": 2, "not_gold_ids": sorted([elsewhere, unknown])}
+    assert rep["gold"]["revisions"] == {c: 1 for c in dev[:2]}               # the scored calls only
+    assert rep["systems"]["a"]["pooled"]["gold_units"] == 4
+    whole = score.score(d, SPLITS, [system(tmp_path, "b", {c: GOOD for c in dev})], days="dev", boot=20)
+    assert "only" not in whole
+    assert whole["gold"]["hash"] != rep["gold"]["hash"]
+
+
+def test_a_list_that_names_every_gold_call_scores_what_no_list_scores(tmp_path):
+    d, ids = corpus(tmp_path, days=(4, 2, 11))                               # the silver-only call is on the dev day
+    dev = on_day(ids, 4)
+    a = system(tmp_path, "a", {c: GOOD for c in dev})
+    whole = score.score(d, SPLITS, [a], days="dev", boot=20)
+    rep = score.score(d, SPLITS, [a], days="dev", boot=20, only=dev + [clip_id(4, 59)])
+    assert rep["only"] == {"named": 4, "left_out": 0, "not_gold": 1, "not_gold_ids": [clip_id(4, 59)]}   # silver is not gold
+    assert rep["gold"] == whole["gold"]
+    assert rep["systems"] == whole["systems"]
+
+
+def test_a_day_with_no_named_call_is_not_among_the_days_scored_and_its_gold_is_counted_as_left_out(tmp_path):
+    d, ids = corpus(tmp_path)
+    dec2 = on_day(ids, 2)
+    rep = score.score(d, SPLITS, [system(tmp_path, "a", {c: GOOD for c in dec2})], boot=20, only=dec2)
+    assert rep["days"] == ["2026-12-02"] and rep["calls"] == 3
+    assert (rep["only"]["left_out"], rep["only"]["not_gold"]) == (3, 0)      # the dev day's three
+
+
+def test_a_list_that_names_no_scored_call_is_refused(tmp_path):
+    d, ids = corpus(tmp_path)
+    a = system(tmp_path, "a", {c: GOOD for c in ids})
+    with pytest.raises(score.ScoreError, match="names none of the 3 gold calls"):
+        score.score(d, SPLITS, [a], days="dev", boot=20, only=on_day(ids, 2))
+    with pytest.raises(score.ScoreError, match="names none"):
+        score.score(d, SPLITS, [a], days="dev", boot=20, only=[])
+
+
+def test_arm_folders_are_scored_on_the_named_calls_of_their_own_days(tmp_path):
+    d, ids = corpus(tmp_path, per_day=4)
+    dec2, dec4 = on_day(ids, 2), on_day(ids, 4)
+    folders = [arm(tmp_path, "f2", {c: GOOD for c in dec2[:2]}, ["2026-12-02"], 1),
+               arm(tmp_path, "f4", {c: GOOD for c in dec4[:3]}, ["2026-12-04"], 1)]
+    rep = score.score(d, SPLITS, ["arm=" + ",".join(folders)], days="arms", boot=20, only=dec2[:2] + dec4[:3])
+    assert rep["calls"] == 5 and rep["only"]["left_out"] == 3
+
+
+def calls_file(tmp_path, lines, name="calls.txt"):
+    path = tmp_path / name
+    path.write_text("\n".join(lines) + "\n")
+    return str(path)
+
+
+def test_the_command_reads_the_list_from_a_file_and_prints_what_it_left_out(tmp_path, capsys):
+    d, ids = corpus(tmp_path)
+    dev = on_day(ids, 4)
+    a = system(tmp_path, "a", {c: GOOD for c in dev[:2]})
+    listed = calls_file(tmp_path, ["# the calls the arm transcribed", dev[0], "", "  " + dev[1] + "  ", dev[0],
+                                   on_day(ids, 2)[0]])
+    out_file = tmp_path / "out.json"
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--calls", listed, "--json", str(out_file)]) == 0
+    out = capsys.readouterr().out
+    assert "gold calls on the dev days: 2 calls on 1 shift days (2026-12-04)" in out
+    assert ("only the calls a list names: 2 of the 3 gold calls on the dev days are scored, 1 left out; "
+            "1 of the list's 3 IDs is not a gold call on the dev days") in out
+    assert json.loads(out_file.read_text())["only"] == {"named": 3, "left_out": 1, "not_gold": 1,
+                                                        "not_gold_ids": [on_day(ids, 2)[0]]}
+    assert run(tmp_path, d, a, extra=["--days", "dev"]) == 1                 # without the list, as before
+    assert "1 of 3" in capsys.readouterr().err
+
+
+def test_a_list_file_that_is_not_one_clip_id_per_line_is_refused_and_never_shown(tmp_path, capsys):
+    d, ids = corpus(tmp_path)
+    a = system(tmp_path, "a", {c: GOOD for c in ids})
+    out_file = tmp_path / "out.json"
+    wrong = calls_file(tmp_path, [on_day(ids, 4)[0], GOOD])                  # a transcript, by mistake
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--calls", wrong, "--json", str(out_file)]) == 1
+    captured = capsys.readouterr()
+    assert "line 2" in captured.err and "Main Street" not in captured.err
+    assert "precision" not in captured.out and not out_file.exists()
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--calls", str(tmp_path / "nowhere.txt")]) == 1
+    assert "nowhere.txt" in capsys.readouterr().err
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--calls", calls_file(tmp_path, ["# nothing"], "none.txt")]) == 1
+    assert "names none" in capsys.readouterr().err
+
+
+def test_since_a_report_made_with_a_list_compares_the_calls_that_list_named(tmp_path):
+    d, ids = corpus(tmp_path, days=(4, 2, 11))                               # the silver-only call is on the dev day
+    dev, silver_only = on_day(ids, 4), clip_id(4, 59)
+    a = system(tmp_path, "a", {c: GOOD for c in dev + [silver_only]})
+    listed = [dev[0], dev[1], silver_only]                                   # dev[2] is gold and left out
+    before = score.score(d, SPLITS, [a], days="dev", boot=20, only=listed)
+    same = score.gold_changes(d, before)
+    assert same == {"since": before["gold"]["hash"], "hash": before["gold"]["hash"], "days": ["2026-12-04"],
+                    "changed": [], "added": [], "removed": [], "only": {"named": 3, "left_out": 1}}
+    labels.add_label(d, dev[0], GOOD.replace("Medic 708", "Medic 709"), "gold", by="frank")      # corrected
+    labels.add_label(d, dev[2], RETURN, "gold", by="frank")                  # left out then: not compared
+    labels.add_label(d, silver_only, RETURN, "gold", by="frank")             # named then, gold only now
+    ch = score.gold_changes(d, before)
+    assert ch["changed"] == [{"id": dev[0], "was": 1, "now": 2, "differs": True}]
+    assert ch["added"] == [{"id": silver_only, "now": 2}]                    # not dev[2]: it was gold then too
+    assert ch["only"] == {"named": 3, "left_out": 1}
+    after = score.score(d, SPLITS, [a], days="dev", boot=20, only=listed)
+    assert ch["hash"] == after["gold"]["hash"]                               # what the same list scores now
+    text = score.render_changes(ch)
+    assert "of the 3 calls that report's list named" in text
+    assert "1 gold call on those days is not on that list and is not compared" in text
+
+
+def test_a_report_whose_record_of_its_list_is_damaged_cannot_be_compared(tmp_path):
+    d, ids = corpus(tmp_path)
+    dev = on_day(ids, 4)
+    rep = score.score(d, SPLITS, [system(tmp_path, "a", {c: GOOD for c in dev})], days="dev", boot=20, only=dev[:2])
+    rep["only"] = {"named": 2}
+    with pytest.raises(score.ScoreError, match="list of calls"):
+        score.gold_changes(d, rep)
+
+
+def test_the_command_says_when_it_scored_other_calls_than_the_ones_compared(tmp_path, capsys):
+    d, ids = corpus(tmp_path)
+    dev = on_day(ids, 4)
+    a = system(tmp_path, "a", {c: GOOD for c in dev})
+    listed = calls_file(tmp_path, dev[:2])
+    first, second = tmp_path / "first.json", tmp_path / "second.json"
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--calls", listed, "--json", str(first)]) == 0
+    capsys.readouterr()
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--calls", listed, "--since", str(first)]) == 0
+    out = capsys.readouterr().out
+    assert "no gold changed" in out and "other calls than the ones compared" not in out
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--since", str(first), "--json", str(second)]) == 0
+    out = capsys.readouterr().out
+    assert "no gold changed" in out                                          # the third call is not new gold
+    assert "this report scored other calls than the ones compared" in out
+    logged = json.loads(second.read_text())
+    assert logged["gold_changes"]["only"] == {"named": 2, "left_out": 1}
+    assert logged["gold_changes"]["hash"] != logged["gold"]["hash"]

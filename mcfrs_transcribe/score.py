@@ -2,7 +2,7 @@
 
     uv run python -m mcfrs_transcribe.score --corpus corpus/label --splits config/splits.json \\
         --system NAME[=FOLDER[,FOLDER...]] [--system ...] [--days not-test|dev|test|arms] \\
-        [--json FILE] [--since REPORT.json] [--boot N] [--seed N]
+        [--calls FILE] [--json FILE] [--since REPORT.json] [--boot N] [--seed N]
 
 A system is an engine named in the label records (`NAME`), or folders (`NAME=FOLDER,...`).
 A folder is either plain, `<clip>.txt` files for every scored call, or an *arm folder* as
@@ -29,6 +29,17 @@ hold out every test day of the splits file that has calls (it would have trained
   the build it trained on: gold it trained on says nothing about it.
 - `test`: the test days, which ADR 0013 allows once per round.
 - `arms`: the arm folders' own dev days ("Folds" above).
+
+**Only some of them.** `--calls FILE` scores only the gold calls on those days that the file
+names: one clip ID per line; empty lines and lines that start with `#` are passed over. It is
+for a system that transcribed the gold calls of an earlier date, such as the rehearsals' arms,
+which are re-scored on today's gold of the calls they transcribed (ADR 0015 action 13). The
+report says, as text and in its JSON (`only`), how many gold calls on those days were left
+out because the file does not name them, and how many of the file's IDs are not gold calls on
+those days (`not_gold_ids` lists them). The gold hash and the revisions cover the scored calls
+only. A day with no named call is not among the days scored. Refused: a file that names no
+gold call on those days, and a line that is not a clip ID (it is named by its number and
+never shown: a wrong file may hold a transcript).
 
 **The primary measure** is unit precision at the coverage reached: of the units a system
 names, how many the gold names (precision), and of the units the gold names, how many the
@@ -74,6 +85,13 @@ action 13). `--since` with no `--system` lists the changes and scores nothing; `
 not used then, and `--json` gets the list alone. A day that was not scored then is not
 compared: new days show in the report's own list of days.
 
+When the earlier report was made with `--calls`, the comparison is of the calls its list
+named, which its JSON keeps: `added` is then a call the list named that was not gold and is
+now, the hash is the one the same list would give now, and a gold call the list left out is
+neither new nor compared (the count is given, `only.left_out`). Today's `--calls` plays no
+part in the comparison. When a report scored other calls than the ones compared (other days,
+or another list), it says so, because its own gold hash is then not the comparison's.
+
 **Intervals** are 95 % percentile intervals from a bootstrap over calls, resampled within
 each shift day. Every system is scored on the same resamples, so the difference between a
 system and the first one named is paired call by call. With few days, an interval over
@@ -91,7 +109,7 @@ import json
 import random
 import re
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -118,6 +136,25 @@ _SEED = re.compile(r"\bseed (\d+)\b")
 
 class ScoreError(Exception):
     """The transcripts cannot be scored as asked."""
+
+
+def read_calls(path) -> list[str]:
+    """The clip IDs a `--calls` file names: one per line; empty lines and lines that start
+    with `#` are passed over. A line that is not a clip ID is refused by its number and never
+    shown: a wrong file may hold a transcript."""
+    try:
+        lines = Path(path).read_text().splitlines()
+    except (OSError, ValueError) as e:
+        raise ScoreError("--calls %s cannot be read: %s" % (path, e)) from e
+    ids = []
+    for n, line in enumerate(lines, 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if not labels._CLIP_ID.fullmatch(line):
+            raise ScoreError("--calls %s: line %d is not a clip ID (one clip ID per line)" % (path, n))
+        ids.append(line)
+    return ids
 
 
 @dataclass(frozen=True)
@@ -378,6 +415,12 @@ def gold_changes(corpus_dir, previous: Mapping) -> dict:
     the label records still hold (true also when that revision cannot be found). `added`:
     calls that are gold now and were not scored then. `removed`: calls scored then that are
     not gold calls of the corpus now. IDs and revision numbers only, never text.
+
+    An earlier report made with a list of calls (`only` in its JSON) is compared on the calls
+    that list named: the ones it scored and the ones that were not gold then. `added` is then
+    a named call that is gold now and was not, `hash` is what the same list scores now, and
+    `only` says how many IDs the list named and how many gold calls on those days it does not
+    name now (`left_out`), which are not compared.
     """
     corpus_dir = Path(corpus_dir)
     was = previous.get("gold") if isinstance(previous, Mapping) else None
@@ -389,6 +432,15 @@ def gold_changes(corpus_dir, previous: Mapping) -> dict:
                          "or it was written before reports carried them (ADR 0015 action 13)")
     then, days = was["revisions"], set(previous["days"])
     calls = _gold(corpus_dir, lambda day: day in days)
+    only = None
+    if "only" in previous:
+        listed = previous["only"].get("not_gold_ids") if isinstance(previous["only"], Mapping) else None
+        if not (isinstance(listed, list) and all(isinstance(c, str) for c in listed)):
+            raise ScoreError("the earlier report was made with a list of calls (--calls) and does not say "
+                             "which IDs of the list were not gold calls: it cannot be compared")
+        named = set(then) | set(listed)
+        only = {"named": len(named), "left_out": sum(1 for c, _, _ in calls if c not in named)}
+        calls = [call for call in calls if call[0] in named]
     now = {c: label for c, _, label in calls}
     changed = []
     for c in sorted(set(then) & set(now)):
@@ -400,7 +452,7 @@ def gold_changes(corpus_dir, previous: Mapping) -> dict:
                         "differs": scored is None or _content(scored) != _content(now[c])})
     return {"since": was["hash"], "hash": gold_hash(calls), "days": sorted(days), "changed": changed,
             "added": [{"id": c, "now": now[c]["rev"]} for c in sorted(set(now) - set(then))],
-            "removed": sorted(set(then) - set(now))}
+            "removed": sorted(set(then) - set(now)), **({} if only is None else {"only": only})}
 
 
 def _mean(values: Sequence[float | None]) -> float | None:
@@ -408,8 +460,9 @@ def _mean(values: Sequence[float | None]) -> float | None:
 
 
 def score(corpus_dir, splits: Mapping, systems: Sequence[str], days: str = "not-test",
-          boot: int = BOOT, seed: int = SEED) -> dict:
-    """The report for `systems` on the gold calls of the chosen days."""
+          boot: int = BOOT, seed: int = SEED, only: Iterable[str] | None = None) -> dict:
+    """The report for `systems` on the gold calls of the chosen days; with `only`, on those of
+    them whose clip IDs it names (`--calls`), and the report's `only` says what that left out."""
     corpus_dir = Path(corpus_dir)
     if days not in DAYS:
         raise ScoreError("days is one of %s, not %r" % (", ".join(DAYS), days))
@@ -429,6 +482,15 @@ def score(corpus_dir, splits: Mapping, systems: Sequence[str], days: str = "not-
     calls = _gold(corpus_dir, lambda day: (day in named) != (which == "not-test"))
     if not calls:
         raise ScoreError("no gold calls %s" % DAYS[which])
+    listed = None
+    if only is not None:
+        named, gold = set(only), {c[0] for c in calls}
+        if not named & gold:
+            raise ScoreError("the list of calls names none of the %s %s"
+                             % (_count(len(gold), "gold call"), DAYS[which]))
+        listed = {"named": len(named), "left_out": len(gold - named), "not_gold": len(named - gold),
+                  "not_gold_ids": sorted(named - gold)}
+        calls = [call for call in calls if call[0] in named]
     ids, days = [c[0] for c in calls], [c[1] for c in calls]
     draws = resamples(days, boot, seed)
 
@@ -436,6 +498,8 @@ def score(corpus_dir, splits: Mapping, systems: Sequence[str], days: str = "not-
               "scored": which,
               "gold": {"hash": gold_hash(calls), "revisions": {c: label["rev"] for c, _, label in calls}},
               "systems": {}, "against": {}}
+    if listed is not None:
+        report["only"] = listed
     sampled: dict[str, list[dict]] = {}
     for name, source in given.items():
         if source is None:                                   # an engine in the label records
@@ -502,6 +566,10 @@ def _count(n: int, what: str) -> str:
 def render_changes(changes: Mapping) -> str:
     """`gold_changes` as text: call IDs and revision numbers, never a transcript."""
     lines = ["gold on %s, since the report with gold hash %s:" % (", ".join(changes["days"]), changes["since"])]
+    if "only" in changes:
+        left_out, verb = changes["only"]["left_out"], "is" if changes["only"]["left_out"] == 1 else "are"
+        lines.append("  of the %s that report's list named; %s on those days %s not on that list and %s not compared"
+                     % (_count(changes["only"]["named"], "call"), _count(left_out, "gold call"), verb, verb))
     changed, added, removed = changes["changed"], changes["added"], changes["removed"]
     if not (changed or added or removed):
         return "\n".join(lines + ["  no gold changed"]) + "\n"
@@ -522,7 +590,16 @@ def render(report: Mapping) -> str:
     lines = ["%s; gold calls %s: %d calls on %d shift days (%s); %d resamples, seed %d"
              % (report["stage"], DAYS[report["scored"]], report["calls"],
                 len(report["days"]), ", ".join(report["days"]), report["boot"], report["seed"]),
-             "gold in force: sha256 %s" % report["gold"]["hash"], ""]
+             "gold in force: sha256 %s" % report["gold"]["hash"]]
+    if "only" in report:
+        only = report["only"]
+        where = DAYS[report["scored"]]
+        lines.append("only the calls a list names: %d of the %s %s are scored, %d left out; "
+                     "%d of the list's %s %s %s"
+                     % (report["calls"], _count(report["calls"] + only["left_out"], "gold call"), where,
+                        only["left_out"], only["not_gold"], _count(only["named"], "ID"),
+                        "is not a gold call" if only["not_gold"] == 1 else "are not gold calls", where))
+    lines.append("")
     for name, system in report["systems"].items():
         p = system["pooled"]
         if "seeds" in p:
@@ -579,6 +656,9 @@ def render(report: Mapping) -> str:
     text = "\n".join(lines).rstrip() + "\n"
     if "gold_changes" in report:
         text += "\n" + render_changes(report["gold_changes"])
+        if report["gold_changes"]["hash"] != report["gold"]["hash"]:
+            text += ("  this report scored other calls than the ones compared (other days, or another list of "
+                     "calls): its gold hash, at the top, is not the hash of the calls compared\n")
     return text
 
 
@@ -599,6 +679,9 @@ def main(argv: list[str] | None = None) -> int:
                              "seeds); the first system is the baseline")
     parser.add_argument("--days", choices=sorted(DAYS), default="not-test",
                         help="which gold to score (default: %(default)s); dev for a trained model")
+    parser.add_argument("--calls", type=Path, metavar="FILE",
+                        help="score only the gold calls this file names, one clip ID per line; the report says "
+                             "how many it left out")
     parser.add_argument("--json", type=Path, help="also write the report here as JSON")
     parser.add_argument("--since", type=Path, metavar="REPORT.json",
                         help="an earlier report's JSON: also list the calls whose gold changed since it, by ID "
@@ -612,7 +695,8 @@ def main(argv: list[str] | None = None) -> int:
             report, text = changes, render_changes(changes)
         else:
             report = score(args.corpus, dataset.load_splits(args.splits), args.system,
-                           days=args.days, boot=args.boot, seed=args.seed)
+                           days=args.days, boot=args.boot, seed=args.seed,
+                           only=read_calls(args.calls) if args.calls else None)
             if changes is not None:
                 report["gold_changes"] = changes
             text = render(report)
