@@ -338,6 +338,53 @@ class HintsBesideADraft(PageCase):
         self.assertEqual(self.request("GET", "/api/clips")[0], 500)
 
 
+class HeldOutCallsAreUnmarked(PageCase):
+    """ADR 0015 actions 15 and 16: a call on a test or dev day carries no hint beside its draft,
+    and when its gold is brought back the page does not say what to listen for. A note steers
+    the reference toward the list it came from, on the days every system is scored on."""
+
+    def make_server(self):
+        self.splits.write_text(json.dumps({"test": ["2026-12-03"], "dev": []}))
+        self.hints, self.review = self.splits.parent / "hints.jsonl", self.splits.parent / "review.jsonl"
+        return label_page.make_server(self.corpus, port=0, by="frank", splits=self.splits,
+                                      hints=self.hints, review=self.review)
+
+    def rows(self, path, *rows):
+        path.write_text("".join(json.dumps({"id": i, "rev": rev, "note": note}) + "\n" for i, rev, note in rows))
+
+    def gold(self, clip_id):
+        return labels.add_label(self.corpus, clip_id, "Engine 714.", tier="gold", by="frank", fields={"quality": "clear"})["rev"]
+
+    def test_a_held_out_draft_shows_no_hint_and_a_training_draft_keeps_its_own(self):
+        self.guess(self.d3, "Example Rd.")
+        self.guess(self.d2b, "Example Rd.")
+        self.rows(self.hints, (self.d3, 1, "Example Rd is not on the list."), (self.d2b, 1, "Example Rd is not on the list."))
+        self.assertIsNone(self.clip(self.d3)["hint"])
+        self.assertEqual(self.clip(self.d2b)["hint"], "Example Rd is not on the list.")
+
+    def test_held_out_gold_comes_back_to_be_heard_without_its_note(self):
+        self.rows(self.review, (self.d3, self.gold(self.d3), "Sample Drive?"), (self.d2b, self.gold(self.d2b), "Sample Drive?"))
+        self.assertEqual(self.clip(self.d3)["review"], "")
+        self.assertEqual(self.clip(self.d2b)["review"], "Sample Drive?")
+
+    def test_saving_it_is_still_the_answer(self):
+        self.rows(self.review, (self.d3, self.gold(self.d3), "Sample Drive?"))
+        _, _, body = self.save(self.d3, "Engine 714.", {"quality": "clear"})
+        self.assertIsNone(json.loads(body)["review"])
+        self.assertEqual(len(labels.history(self.corpus, self.d3)), 2)
+
+    def test_a_day_that_joins_the_splits_loses_its_notes_at_the_next_listing(self):
+        self.guess(self.d2b, "Example Rd.")
+        self.rows(self.hints, (self.d2b, 1, "x"))
+        self.assertEqual(self.clip(self.d2b)["hint"], "x")
+        self.splits.write_text(json.dumps({"test": ["2026-12-03"], "dev": ["2026-12-02"]}))
+        self.assertIsNone(self.clip(self.d2b)["hint"])
+
+    def test_the_page_words_a_check_without_a_note(self):
+        _, _, body = self.request("GET", "/")
+        self.assertIn("Check again.", body if isinstance(body, str) else body.decode())
+
+
 class ListingWithAFirstFile(PageCase):
     """A list of calls to serve before all others, in its order (Frank, 2026-12-15: "organize
     the calls so I get the goldens and silvers we need out of the way sooner")."""
