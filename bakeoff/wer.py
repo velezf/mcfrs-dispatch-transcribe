@@ -32,6 +32,10 @@ STREET_TYPES = {"st": "street", "rd": "road", "ave": "avenue", "av": "avenue",
                 "pl": "place", "pkwy": "parkway", "hwy": "highway", "ter": "terrace",
                 "cir": "circle"}
 
+# Where a number ends: the marks a pause is written with. A number never runs across one
+# (ADR 0015 F7). `mcfrs_transcribe/score.py` cuts its phrases at the same marks.
+PAUSE = re.compile(r"[,.;:!?]+")
+
 _APOSTROPHES = re.compile(r"['’ʼ]")
 _THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 _NON_WORD = re.compile(r"[^a-z0-9]+")
@@ -151,15 +155,20 @@ def _numbers(toks):
 
 
 def normalize(text):
-    """Text -> list of comparable tokens. Rules: bakeoff/README.md, "Normalisation"."""
+    """Text -> list of comparable tokens. Rules: bakeoff/README.md, "Normalisation".
+
+    The text is cut at its pause marks before numbers are joined, so "708, 7 Alpha 1" is
+    708 and 7, not 7087, and a box area and the time after it are two words (ADR 0015 F7).
+    """
     s = unicodedata.normalize("NFKC", text).casefold()
     s = _APOSTROPHES.sub("", s)
     s = _THOUSANDS.sub("", s)
-    s = _NON_WORD.sub(" ", s)
-    s = _LETTER_DIGIT.sub(" ", s)
-    toks = [t for t in s.split() if t not in FILLERS]
-    toks = _numbers(toks)
-    return [STREET_TYPES.get(t, t) for t in toks]
+    out = []
+    for piece in PAUSE.split(s):
+        piece = _LETTER_DIGIT.sub(" ", _NON_WORD.sub(" ", piece))
+        toks = _numbers([t for t in piece.split() if t not in FILLERS])
+        out += [STREET_TYPES.get(t, t) for t in toks]
+    return out
 
 
 @dataclass(frozen=True)

@@ -83,8 +83,41 @@ class NormalizeNumbers(unittest.TestCase):
         # "4 St" cannot be "4st", so St stays a street.
         self.assertEqual(normalize("Box 4 St"), ["box", "4", "street"])
 
-    def test_adjacent_numbers_merge_on_both_sides_alike(self):
-        self.assertEqual(normalize("708, 712"), normalize("seven oh eight seven twelve"))
+    def test_numbers_with_nothing_between_them_still_join(self):
+        self.assertEqual(normalize("seven oh eight seven twelve"), ["708712"])
+        self.assertEqual(normalize("708 712"), ["708712"])
+
+
+class NumbersAreCutAtPunctuation(unittest.TestCase):
+    """ADR 0015 F7: a comma between two numbers keeps them two words."""
+
+    def test_a_unit_number_does_not_run_into_the_next_number(self):
+        self.assertEqual(normalize("Medic 708, 7 Alpha 1"), ["medic", "708", "7", "alpha", "1"])
+
+    def test_a_box_area_and_its_time_are_two_words(self):
+        self.assertEqual(normalize("box area 0812, 1000."), ["box", "area", "0812", "1000"])
+
+    def test_every_pause_mark_cuts(self):
+        for mark in ",.;:!?":
+            self.assertEqual(normalize("708%s 712" % mark), ["708", "712"], mark)
+        self.assertEqual(normalize("708， 712"), ["708", "712"])         # a full-width comma, after NFKC
+
+    def test_number_words_are_cut_the_same_way(self):
+        self.assertEqual(normalize("seven oh eight, seven twelve"), ["708", "712"])
+        self.assertEqual(normalize("eight hundred, twelve"), ["800", "12"])
+
+    def test_a_hyphen_or_a_space_is_not_a_cut(self):
+        self.assertEqual(normalize("seven-oh-eight"), ["708"])
+        self.assertEqual(normalize("7 0 8"), ["708"])
+
+    def test_a_thousands_separator_is_not_a_cut(self):
+        self.assertEqual(normalize("1,234 Example, 708"), ["1234", "example", "708"])
+
+    def test_oh_takes_no_number_from_past_a_comma(self):
+        self.assertEqual(normalize("oh, 708"), ["oh", "708"])
+
+    def test_an_ordinal_suffix_is_not_taken_from_past_a_comma(self):
+        self.assertEqual(normalize("box 21, St Example"), ["box", "21", "street", "example"])
 
 
 class Align(unittest.TestCase):
@@ -125,9 +158,22 @@ class Align(unittest.TestCase):
 
 class ScoreText(unittest.TestCase):
     def test_normalised_before_alignment(self):
-        e = score_text("Engine 708, 1234 Example Rd.", "engine seven oh eight twelve thirty four example road")
-        # 708 and 1234 are adjacent numbers once the comma goes, so they merge alike on both sides.
-        self.assertEqual(e.errors, 0)
+        e = score_text("Engine 708, 1234 Example Rd.", "engine seven oh eight, twelve thirty four example road")
+        self.assertEqual((e.errors, e.ref_words), (0, 5))
+
+    def test_two_wrong_numbers_either_side_of_a_comma_are_two_errors(self):
+        # ADR 0015 F7. Before the cut this was one error in three words: 08121000 for 08131001.
+        e = score_text("box area 0812, 1000", "box area 0813, 1001")
+        self.assertEqual((e.errors, e.ref_words), (2, 4))
+
+    def test_one_wrong_number_leaves_the_next_one_right(self):
+        e = score_text("Medic 708, 7 Alpha 1", "Medic 709, 7 Alpha 1")
+        self.assertEqual((e.sub, e.ref_words), (1, 5))
+
+    def test_a_transcript_without_the_comma_loses_both_numbers(self):
+        # The run "708 7" is one word, 7087: one substitution and one deletion against the gold's two.
+        e = score_text("Medic 708, 7 Alpha 1", "medic 708 7 alpha 1")
+        self.assertEqual((e.sub, e.dele, e.ins), (1, 1, 0))
 
 
 class CorpusWer(unittest.TestCase):
