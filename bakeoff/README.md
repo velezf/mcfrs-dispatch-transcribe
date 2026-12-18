@@ -370,6 +370,9 @@ python3 -m bakeoff dataset --splits splits.json --out corpus/datasets/v1
 - **Training options** (ADR 0013): `--max-train-seconds`, `--gold-repeat`, `--no-silver`,
   `--train-share` with `--share-draw`.
   What each does is in the same docstring; `stats.json` records the ones used.
+- **Short calls without speech are left out of training** until the short-speech probe is
+  read (ADR 0015 action 6); `--short-empties` keeps them. The line is `SHORT_SECONDS` in
+  `bakeoff/dataset.py`.
 - **`dev.manifest.json` and `test.manifest.json`** list every gold call on the held-out days
   for a model to transcribe; `mcfrs_transcribe/score.py` scores the result.
 - **It prints counts only.** `stats.json` holds them per split, shift day and day or night,
