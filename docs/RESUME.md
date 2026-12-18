@@ -8,25 +8,51 @@ this checkout, AWS and the Pi now: labels by shift day, gold saved in the last
 Frank corrects calls while a session runs; a count from an hour ago is not a
 fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
 
-**As measured 2026-12-16, 19:33 Eastern** (re-measure, do not quote):
-- **Gold:** train 100, dev 108 (2026-12-04: 62, 2026-12-09: 46), test 192
-  (2026-12-06: 86, 2026-12-11: 105, 2026-12-16: 1). Usable: dev 91 of the 100 wanted,
-  test 167 of 200, train 90.
-- **Silver that may train,** on training days: 1,352 calls, about 4.85 hours (1,163 and
-  4.2 at noon). Every one passed the checks; no gold and no held-out day was touched.
-- **The label corpus ends 2026-12-16 08:24 Eastern** (labeling update 6,
-  `mcfrs-asr-label-7`: 4,525 long calls and 4,062 short, three engines'
-  transcripts each; one long call has no guess, the model refused it).
-- **Backed up 17:59:** both buckets matched the Pi. Corrections saved since are only on the Pi.
+**As measured 2026-12-18, 07:00 Eastern** (re-measure, do not quote):
+- **Gold:** train 239, dev 144 (2026-12-04: 70, 2026-12-09: 56, 2026-12-15: 18), test 254
+  (2026-12-06: 103, 2026-12-11: 124, 2026-12-16: 27). Usable: dev 114 of the 100 wanted,
+  test 213 of 200, train 189. Both targets are met.
+- **Silver that may train,** on training days: 1,560 calls, 182 of them short calls without
+  speech marked by rule (ADR 0014). Every one passed its checks.
+- **The label corpus ends 2026-12-17 07:15 Eastern** (labeling update 8): 5,128 calls in the
+  manifest, 293 of them short calls (2 to 8 s) without speech or with a dispatcher's tone.
+  The archive holds 2026-12-17 and 2026-12-18 beyond that.
+- **Backed up 2026-12-18 in the morning:** see `infra/status.sh` for the time and what changed since.
 - **AWS:** nothing alive; one kept image, which serves `g6.xlarge` and
   `g6e.xlarge`. Checkpoints in the labels bucket: four under
   `checkpoints/mcfrs-asr-1/`, two under `checkpoints/mcfrs-asr-2/`.
-- **The correction page serves a list first** (`--first corpus/label/first.txt`,
-  2026-12-15): the uncorrected calls worth most now, by a count made on the Pi.
-  Since 2026-12-16 it also brings back 52 saved calls to check again (`--review`) and shows a
-  note on drafts naming a street the county lacks (`--hints`); `bakeoff/README.md`, "Labeling".
-  That evening's list: training calls whose recording starts after the address, for Frank to
-  hear himself (34 left of 37), then 11 dev, 40 test and the other training calls.
+- **The correction page serves a list first** (`--first corpus/label/first.txt`), brings back
+  saved calls to check again (`--review`; 21 still waiting, 13 on test days) and shows notes
+  on drafts (`--hints`); `bakeoff/README.md`, "Labeling". Left for Frank: those 21, then the
+  calls of 2026-12-15 (dev, 18 gold) and 2026-12-16 (test, 27 gold).
+- **2026-12-18 (dev) is in `config/splits.json`** since that morning, before any of its calls
+  was labeled.
+
+**2026-12-17: calls without speech, open mics and the tones** (ADR 0014, ACCEPTED; all on `main`):
+- **The page marks "open mic", "box alarm tone" and "attention tone"** beside "no speech"
+  (`bakeoff/labels.py`, `bakeoff/label_page.py`). An open mic is not a call without speech;
+  both train as empty text.
+- **`bakeoff/tones.py` finds the two 1000 Hz tones in a recording:** the box alarm tone (always
+  three beeps; two means the recording is clipped) and the attention tone (one steady tone of
+  about 2 s, before a dispatch to a unit out of quarters). 28 and 50 found, plus 2 clipped.
+- **Calls without speech train** (`bakeoff/dataset.py`): on training days a gold or checked
+  silver call without speech becomes a line with empty text; a build's stats count them. About
+  11 % of training calls that day (197 of 1,766). First real test: the gates at the start of
+  run `mcfrs-asr-3`.
+- **Why:** on a recording without speech qwen3-asr-p25-0.6B writes one stock sentence (15 of 15
+  long calls, 290 of 4,283 short ones). Frank's rule: that sentence and nothing from Parakeet is
+  no speech, marked unheard; so is a tone alone in its recording. Of 21 doubtful ones Frank
+  heard, none had words.
+- **Not tested:** whether the stock sentence comes from our forcing English; to try on the
+  calls without speech during a labeling update.
+- **Held-out calls without speech were picked because that model fails on them:** say so
+  beside any score that includes them.
+- **ADR 0015 (PROPOSED)** reviews the bake-off plan; its 16 decisions wait for Frank.
+
+**Offered to Frank 2026-12-17, not asked for:** putting the 7 goldens whose street the
+county lacks on the "check again" list and checking goldens' streets each day; 20 rule-marked
+calls drawn at random to hear, for the rule's error; making "open mic" and "no speech"
+exclude each other on the page; a name for the page.
 
 **The rehearsal ran on 2026-12-14** (run `mcfrs-asr-1`). The full account,
 with every number, failure and lesson, is `docs/rehearsal-2026-12-14.md`; the
@@ -47,8 +73,8 @@ the week's collecting, about 2026-12-19 (Frank); its plan is now made by
    merge), then the backup, which is also what puts the new clips in the
    bucket (`infra/aws/README.md`, "Backup").
 2. **Frank corrects from the top of the page's list.** 2026-12-15 (dev) and
-   2026-12-16 (test) joined `config/splits.json` on 2026-12-16; 2026-12-18 (dev)
-   joins when its calls arrive.
+   2026-12-16 (test) joined `config/splits.json` on 2026-12-16, 2026-12-18 (dev)
+   on 2026-12-18.
 3. **Owed before the bake-off,** each test first on its own branch:
    - Done 2026-12-15: a dropped connection no longer fails a job
      (`infra/aws/remote-step.sh`). `train-job.sh` had the same fault as
@@ -74,7 +100,7 @@ the week's collecting, about 2026-12-19 (Frank); its plan is now made by
    builds first. Each launch needs Frank's approval.
    **ADR 0015 (PROPOSED 2026-12-17)** reviews this plan and proposes a smaller one in its
    place (section 4), with 16 numbered decisions for Frank; nothing in it is decided yet.
-5. **More gold on training days,** where there are 97.
+5. **More gold on training days,** where 189 are usable.
 
 **Built 2026-12-14 and 2026-12-15, all run for real on 2026-12-15:**
 `apt-wait.sh`; `--gates-only` asking only for the freeze and the weights; the
