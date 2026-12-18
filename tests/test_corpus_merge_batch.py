@@ -268,3 +268,17 @@ def test_a_batch_recorded_before_label_counts_were_kept_is_collected_as_unforced
     s = corpus_merge.collect_batches(d, api.client)
     assert (s.written, s.skipped) == (1, 1)
     assert labels.current(d, B)["tier"] == "gold"
+
+
+# --- --only: the calls a list names -------------------------------------------------------
+
+def test_a_batch_given_a_list_sends_only_the_calls_it_names(tmp_path):
+    d, api = make_corpus(tmp_path, {"p25": {A: "engine 714", B: "truck 708"}}), BatchAPI()
+    for clip in (A, B):
+        labels.add_label(d, clip, "Engine 740.", tier="silver", model="claude-old", checks=True)
+    b = submit(d, api, force=True, only={B, "20260101T000000000Z_4005"})
+    assert (b.submitted, b.not_in_corpus) == (1, 1)
+    assert list(ids_by_clip(d)) == [B]
+    api.status, api.results = "ended", {ids_by_clip(d)[B]: succeeded("Truck 708.")}
+    assert corpus_merge.collect_batches(d, api.client).written == 1
+    assert labels.current(d, B)["text"] == "Truck 708." and labels.current(d, A)["text"] == "Engine 740."
