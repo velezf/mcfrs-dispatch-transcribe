@@ -34,6 +34,48 @@ class TestRows(unittest.TestCase):
             self.assertEqual(gates.seconds(str(d / "a.wav")), 3.0)
 
 
+class TestGateOptions(unittest.TestCase):
+    """The gates take the launcher's freezes by the launcher's names (ADR 0015 F20)."""
+    def run_gates(self, freeze):
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            write_wav(d / "a.wav", 1.0)
+            (d / "train.jsonl").write_text(json.dumps({"audio": str(d / "a.wav"), "text": "x"}) + "\n")
+            with self.assertRaises(SystemExit) as e:        # one call is too few: it stops before any model is loaded
+                tool("rehearsal_gates").main(["--script", "sft.py", "--model", "m", "--train", str(d / "train.jsonl"),
+                                              "--freeze", freeze, "--weights", "fp32"])
+            return str(e.exception)
+
+    def test_every_freeze_the_launcher_knows_is_taken(self):
+        for freeze in tool("train_qwen").FREEZES:
+            self.assertIn("at least 10 training calls", self.run_gates(freeze), freeze)
+
+    def test_a_freeze_the_launcher_does_not_know_is_refused(self):
+        self.assertEqual(self.run_gates("projector"), "2")
+
+
+class TestWeightParts(unittest.TestCase):
+    """weight_movement.py reports the projector apart: under `--freeze audio` it trains (ADR 0015 F20)."""
+    def test_a_tensor_is_the_encoders_the_projectors_or_the_rests_by_its_name(self):
+        part = tool("weight_movement").part_of
+        self.assertEqual(part("thinker.audio_tower.layers.0.fc1.weight"), "audio encoder")
+        self.assertEqual(part("thinker.audio_tower.proj1.weight"), "projector")
+        self.assertEqual(part("thinker.audio_tower.proj2.bias"), "projector")
+        self.assertEqual(part("thinker.model.layers.0.mlp.gate_proj.weight"), "the rest")
+        self.assertEqual(part("thinker.lm_head.weight"), "the rest")
+
+    def test_a_projection_inside_the_encoders_layers_is_the_encoders(self):
+        part = tool("weight_movement").part_of
+        self.assertEqual(part("thinker.audio_tower.layers.3.self_attn.out_proj.weight"), "audio encoder")
+        self.assertEqual(part("thinker.audio_tower.layers.3.proj1.weight"), "audio encoder")
+        self.assertEqual(part("thinker.model.proj1.weight"), "the rest")                # not in the audio part
+
+    def test_the_parts_and_the_projectors_names_are_the_launchers(self):
+        moved = tool("weight_movement")
+        self.assertEqual(moved.PROJECTOR, tool("train_qwen").PROJECTOR)
+        self.assertEqual(moved.PARTS, ("audio encoder", "projector", "the rest"))
+
+
 class TestCeiling(unittest.TestCase):
     def test_a_transcript_near_the_limit_counts_as_at_the_ceiling(self):
         ceiling = tool("token_ceiling")

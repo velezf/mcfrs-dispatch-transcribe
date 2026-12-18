@@ -4,6 +4,7 @@ transcripts verified on the Pi (ADR 0013 decision 16).
 Run here with the fake `ssh` of test_run_job first on PATH: it logs each call, drains
 standard input, and answers the checksum listing. Nothing here trains anything.
 """
+import importlib.util
 import json
 import os
 import pathlib
@@ -20,6 +21,13 @@ SUMS = "mcfrs-asr-1/frozen-s1 55 abc"
 ARGS = ["--ip", "203.0.113.9", "--run", "mcfrs-asr-1", "--commit", "abc1234", "--build", "v3",
         "--arm", "frozen-s1", "--freeze", "audio", "--weights", "fp32", "--steps", "300", "--seed", "1",
         "--lr", "2e-5"]
+
+
+def launcher():
+    spec = importlib.util.spec_from_file_location("train_qwen", REPO / "infra/aws/train_qwen.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def without(args, name):
@@ -90,6 +98,36 @@ class TestTrainJob(unittest.TestCase):
                       "--train_file /home/ubuntu/job/label/datasets/v3/train.jsonl",
                       "--eval_file /home/ubuntu/job/label/datasets/v3/dev.jsonl", "--output_dir ~/train/frozen-s1"):
             self.assertIn(piece, train)
+
+    def test_every_freeze_the_launcher_knows_is_accepted_and_passed_on_by_its_name(self):
+        # ADR 0015 F20: `audio` leaves the projector trainable; what `audio` was before is `audio+projector`
+        self.assertEqual(set(launcher().FREEZES), {"audio", "audio+projector", "none"})
+        for freeze in launcher().FREEZES:
+            if self.log.exists():
+                self.log.unlink()
+            code, out, calls = self.job(*with_value(ARGS, "--freeze", freeze))
+            self.assertEqual(code, 0, (freeze, out))
+            train = next(c["cmd"] for c in calls if "train_qwen.py" in c["cmd"])
+            self.assertIn("--freeze %s --weights fp32" % freeze, train)
+            self.assertIn("build v3 freeze %s weights fp32 steps 300" % freeze, train)       # arm.txt
+            self.log.unlink()
+            code, out, calls = self.job(*with_value(with_value(ARGS, "--freeze", freeze), "--arm", "gates-fp32"), "--gates-only")
+            self.assertEqual(code, 0, (freeze, out))
+            gates = next(c["cmd"] for c in calls if "rehearsal_gates.py" in c["cmd"])
+            self.assertIn("--freeze %s --weights fp32" % freeze, gates)
+
+    def test_the_log_must_show_the_freeze_by_name_the_loss_setting_and_the_attention_path(self):
+        # job_checks.py knows a freeze as frozen or not; the launcher's own lines say the rest (ADR 0015 F18 to F20)
+        for freeze, known_as, says in (("audio", "audio", "[train_qwen] frozen audio ("),
+                                       ("audio+projector", "audio", "[train_qwen] frozen audio+projector ("),
+                                       ("none", "none", "[train_qwen] nothing frozen:")):
+            if self.log.exists():
+                self.log.unlink()
+            _, _, calls = self.job(*with_value(ARGS, "--freeze", freeze))
+            check = next(c["cmd"] for c in calls if "job_checks.py trainlog" in c["cmd"])
+            self.assertIn("trainlog ~/job/out/mcfrs-asr-1/frozen-s1/train.log --freeze %s --steps 300" % known_as, check)
+            for line in (says, "[train_qwen] accepts_loss_kwargs False", "[train_qwen] attention path: "):
+                self.assertIn("grep -qF '%s' ~/job/out/mcfrs-asr-1/frozen-s1/train.log" % line, check)
 
     def test_a_step_of_a_plan_may_name_its_own_build(self):
         # train-run.sh passes its --build first and the step's own options after it
@@ -511,6 +549,38 @@ class TestRemoteFragments(unittest.TestCase):
         self.assertIn("--model %s/train/frozen-s1/checkpoint-300" % self.home, server)
         self.assertNotIn("{", server)
         self.assertIn("runs/mcfrs-asr-1.frozen-s1 ", next(c for c in self.cmds if "cp -r" in c and "transcripts" in c))
+
+    LOG = ("[train_qwen] padding side right, checked on every batch\n[train_qwen] weights fp32\n"
+           "[train_qwen] accepts_loss_kwargs False: the trainer divides the loss over accumulated batches itself (ADR 0015 F19)\n"
+           "[train_qwen] attention path: audio_tower reports sdpa; the rest reports sdpa; flash_attn not installed; "
+           "the encoder's 8-second windows not applied (ADR 0015 F18: only flash_attention_2 applies them)\n"
+           "FROZEN\n")
+    AUDIO = "[train_qwen] frozen audio (the encoder in audio_tower; its projector proj1, proj2 trains): 7 parameters; training 9"
+    WHOLE = "[train_qwen] frozen audio+projector (all of audio_tower): 11 parameters; training 5"
+
+    def log_check(self, text):
+        """The checks on the training log that the job adds to job_checks.py's, run on `text`."""
+        check = next(c for c in self.cmds if "job_checks.py trainlog" in c)
+        greps = [part for part in check.split(" && ") if part.startswith("grep ")]
+        self.assertEqual(len(greps), 3, check)
+        log = self.home / "job/out/mcfrs-asr-1/frozen-s1/train.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(text)
+        return self.sh(" && ".join(greps)).returncode
+
+    def test_the_log_of_the_stated_freeze_passes(self):                     # ARGS state --freeze audio
+        self.assertEqual(self.log_check(self.LOG.replace("FROZEN", self.AUDIO)), 0)
+
+    def test_a_log_of_the_other_freeze_or_of_a_launcher_before_adr_0015_fails(self):
+        before = "[train_qwen] frozen audio_tower: 186376192 parameters; training 596049920"       # the whole audio part
+        for frozen in (self.WHOLE, before, "[train_qwen] nothing frozen: training 16"):
+            self.assertEqual(self.log_check(self.LOG.replace("FROZEN", frozen)), 1, frozen)
+
+    def test_a_log_without_the_loss_setting_or_the_attention_path_fails(self):
+        whole = self.LOG.replace("FROZEN", self.AUDIO)
+        for missing in ("accepts_loss_kwargs False", "attention path: "):
+            cut = "".join(line for line in whole.splitlines(True) if missing not in line)
+            self.assertEqual(self.log_check(cut), 1, missing)
 
     def test_the_listing_tells_equal_folders_from_different_ones(self):
         listing = next(c for c in self.cmds if "md5sum" in c).split(" && ", 1)[1]
