@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass
 
 DEFAULT_TIMEOUT_S = 600.0
-PLACEHOLDERS = ("wav", "out", "out_dir", "clip")
+PLACEHOLDERS = ("wav", "out", "out_dir", "clip", "corpus")
 ALLOWED_KEYS = {"name", "command", "transcript", "timeout_s", "verified", "notes"}
 _PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
 _SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -50,7 +50,7 @@ class Measurement:
 # ------------------------------------------------------------------ config ----
 
 def expand(template, values):
-    """Replace {wav}, {out}, {out_dir}, {clip}; any other {lowercase_name} is an error.
+    """Replace {wav}, {out}, {out_dir}, {clip}, {corpus}; any other {lowercase_name} is an error.
 
     Braces that do not look like a placeholder (JSON, say) are left alone.
     """
@@ -225,7 +225,8 @@ def run_engine(engine, corpus_dir, clips, progress=None, resume=False):
         transcript_path = run_dir / (cid + ".txt")
         _unlink(transcript_path)
         _unlink(run_dir / (cid + ".fields.json"))
-        values = {"wav": corpus_dir / clip["wav"], "out": out_dir / cid, "out_dir": out_dir, "clip": cid}
+        values = {"wav": corpus_dir / clip["wav"], "out": out_dir / cid, "out_dir": out_dir, "clip": cid,
+                  "corpus": corpus_dir}
         engine_file = None if engine.transcript == "stdout" else pathlib.Path(expand(engine.transcript, values))
         if engine_file is not None:
             _unlink(engine_file)          # an earlier run's file must not pass for this run's output

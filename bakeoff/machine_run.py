@@ -7,6 +7,11 @@ answers, runs the harness with `bakeoff.client` as the engine command while samp
 memory, and stops the server by its process group. A *per-call* engine runs one process
 per clip, as on the Pi; a 1-second silent clip first measures its model-load time.
 
+A server engine may carry `client`: more arguments for `bakeoff.client`, put after the
+clip, with the harness's placeholders kept ({clip}, {out}, {corpus}; `bakeoff/engines.py`).
+That is how a call's context words reach the server (ADR 0015 action 14):
+`["--context-file", "{corpus}/context/ten.json", "--clip", "{clip}"]`.
+
 Engine names get the machine's prefix (its instance type), so every machine's runs can
 sit side by side in the Pi's corpus. Writes `engines.<prefix>.json` (the harness config)
 and `machine-run.<prefix>.json` (this summary) into the corpus.
@@ -33,7 +38,8 @@ from typing import Optional
 from bakeoff import engines
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-SPEC_KEYS = {"name", "server", "port", "ready_path", "ready_timeout_s", "command", "timeout_s", "notes"}
+SPEC_KEYS = {"name", "server", "port", "ready_path", "ready_timeout_s", "command", "timeout_s", "notes",
+             "client"}
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 GPU_QUERY = ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"]
 STOP_GRACE_S = 20
@@ -48,6 +54,7 @@ class SpecEngine:
     ready_timeout_s: float = 600.0
     command: Optional[tuple] = None      # per-call argv, harness placeholders kept
     timeout_s: float = engines.DEFAULT_TIMEOUT_S
+    client: tuple = ()                   # more arguments for bakeoff.client, harness placeholders kept
 
 
 def _fill(arg, asr, port):
@@ -81,10 +88,17 @@ def load_spec(path, asr):
         if server is not None and not (isinstance(port, int) and 0 < port < 65536):
             raise engines.ConfigError("%s (%s): a server engine needs a port" % (where, name))
         timeout = float(e.get("timeout_s", engines.DEFAULT_TIMEOUT_S))
+        client = e.get("client", [])
+        if not isinstance(client, list) or not all(isinstance(a, str) for a in client):
+            raise engines.ConfigError("%s (%s): client must be a list of strings" % (where, name))
+        if client and server is None:
+            raise engines.ConfigError("%s (%s): client arguments need a server engine: a per-call engine "
+                                      "has no client" % (where, name))
         if server is not None:
             out.append(SpecEngine(name, server=tuple(_fill(a, asr, port) for a in argv), port=port,
                                   ready_path=e.get("ready_path", "/health"),
-                                  ready_timeout_s=float(e.get("ready_timeout_s", 600)), timeout_s=timeout))
+                                  ready_timeout_s=float(e.get("ready_timeout_s", 600)), timeout_s=timeout,
+                                  client=tuple(_fill(a, asr, port) for a in client)))
         else:
             out.append(SpecEngine(name, command=tuple(_fill(a, asr, None) for a in argv), timeout_s=timeout))
     if not out:
@@ -97,7 +111,8 @@ def harness_config(spec, prefix):
     out = []
     for s in spec:
         if s.server is not None:
-            command = [sys.executable, "-m", "bakeoff.client", "http://127.0.0.1:%d/inference" % s.port, "{wav}"]
+            command = [sys.executable, "-m", "bakeoff.client", "http://127.0.0.1:%d/inference" % s.port, "{wav}",
+                       *s.client]
         else:
             command = list(s.command)
         out.append({"name": "%s.%s" % (prefix, s.name), "command": command, "timeout_s": s.timeout_s})
