@@ -305,6 +305,8 @@ from the archive (`select corpus/archive/7A2 --tg 4005 --min-s 8 --corpus corpus
    days and day and night. With `--splits config/splits.json` the test and dev shift days
    come first, and the page's heading counts the gold labels on each: those are the
    labels the bar is measured on. `config/splits.json` is also the file for `dataset`.
+   A held-out day from `DRAWN_FROM` in `bakeoff/label_page.py` on is drawn at random within
+   each three-hour bin of the shift day, the bins with less gold first (ADR 0015 action 1).
 
    **To check again:** `--review FILE` brings saved calls back with a note each, mixed into
    the list, until they are saved once more (the format: `bakeoff/label_page.py`).
