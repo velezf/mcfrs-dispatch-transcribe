@@ -97,6 +97,48 @@ each shift day. Every system is scored on the same resamples, so the difference 
 system and the first one named is paired call by call. With few days, an interval over
 calls says nothing about how much days differ: the per-day rows are there for that.
 
+**How a comparison is read** (ADR 0015 action 21, and its section 4, "How it is read"). Word
+errors rank the systems (section 4, "Measures"), so the reading is of word errors, of each
+system against the first one named, on the paired differences of the same resamples. The
+comparisons read together are the systems after the first: m of them. Nothing reported before
+is changed by it; ADR 0013's rule that a tie keeps the reference stands.
+
+- *The p-value of a comparison* is two-sided, from its B resampled differences:
+  2 (c + 1) / (B + 1), at most 1, where c is the smaller of the number of differences at or
+  below zero and the number at or above it. It is never zero.
+- *Holm's step-down:* the p-values are put in rising order and the k-th smallest is tested at
+  0.05 / (m - k + 1); the first that fails stops it, and that one and every later one are not
+  beyond zero. Equal p-values share the earlier place.
+- *The Holm interval* of a comparison is the percentile interval at the level it was tested
+  at, or at the level where the step-down stopped if that came first: the j-th smallest and
+  the j-th largest difference, j = floor(level x (B + 1) / 2). It leaves zero out exactly when
+  the comparison is beyond zero after Holm.
+- **better:** the Holm interval lies wholly beyond zero on the good side, and the difference
+  is at least `MARGIN` (1.0 point). The ADR also wants no guard worse; see below.
+- **as good as:** the one-sided 95 % bound of the system minus the baseline, on the bad side,
+  is under `MARGIN`. It is the j-th largest difference where lower is better (word errors)
+  and the j-th smallest where higher is better, j = floor(0.05 x (B + 1)). As the ADR words
+  it, this bound has no Holm correction. It decides something only where the simpler choice
+  wins a tie.
+- **worse:** neither of those, and the Holm interval lies wholly beyond zero on the bad side.
+  The ADR does not name this reading; without it such a system would be "not told apart".
+- **not told apart at this size** otherwise, with the half-width of the Holm interval.
+
+*Guards.* Of the ADR's guards the scorer counts four: wrong units, text on no-speech calls,
+and box areas and times where the gold has none. They are printed beside each reading, a
+worse one is marked, and they do not change the word: "better" here is word errors alone.
+Short calls with words left empty and text written past a cut are not counted here. For a
+mean of seeds no guard is counted: read the per-seed lines.
+
+*Limits.* These are percentile intervals of a bootstrap over calls, so what "Intervals" says
+holds here too. The Holm intervals are the ones whose leaving zero out is Holm's test: they
+are not joint intervals for the sizes of the differences. B bounds the smallest p-value at
+2 / (B + 1), so nothing can be beyond zero after Holm unless B is at least 40 m - 1 (239 for
+six comparisons); below that the report says so. More is steadier: at the default of 2000
+and six comparisons the strictest test rests on 8 resamples in a tail. ADR 0015 reads within
+a seed: name one seed's folder for each system, because a mean of seeds is read over seeds
+and calls together.
+
 It prints counts and rates only, never a transcript. With `--since` it also prints call IDs
 and revision numbers.
 """
@@ -106,11 +148,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import random
 import re
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 
 from bakeoff import corpus as bakeoff_corpus
@@ -125,6 +169,17 @@ DAYS = {"not-test": "outside the test days", "dev": "on the dev days", "test": "
 RATES = ("precision", "precision_lower", "coverage", "wer")
 _RATE_NAMES = {"precision": "unit precision", "precision_lower": "unit precision, lower bound",
                "coverage": "unit coverage", "wer": "word errors"}
+
+# How a comparison is read (ADR 0015 action 21; section 4, "How it is read").
+ALPHA = Fraction(1, 20)          # intervals and bounds are at 95 %
+MARGIN = 1.0                     # points: "better" reaches it, "as good as" stays under it (ADR 0015 action 21)
+READ = "wer"                     # the measure that ranks (ADR 0015 section 4, "Measures")
+LOWER_IS_BETTER = {"wer": True, "precision": False, "precision_lower": False, "coverage": False}
+BETTER, AS_GOOD_AS, WORSE, NOT_TOLD_APART = "better", "as good as", "worse", "not told apart at this size"
+GUARDS = {"wrong_units": "wrong units", "false_reports": "text on no-speech calls",      # the guards counted here
+          "false_boxes": "box areas where the gold has none", "false_times": "times where the gold has none"}
+GUARDS_NOT_COUNTED = ("short calls with words left empty", "text written past a cut")
+_EPS = 1e-9                      # a difference of 1.0 point by construction is at least the margin
 
 _NAMES = {tuple(wer.normalize(name)): prefix for name, prefix in silver_checks._BY_NAME.items()}
 _LONGEST = max(len(name) for name in _NAMES)
@@ -305,6 +360,102 @@ def _interval(values: list[float | None]) -> list[float] | None:
     if not kept:
         return None
     return [kept[int(0.025 * len(kept))], kept[min(len(kept) - 1, int(0.975 * len(kept)))]]
+
+
+def p_value(diffs: Sequence[float]) -> Fraction | None:
+    """The two-sided bootstrap p-value of "no difference": 2 (c + 1) / (B + 1), at most 1, where
+    c is the smaller of the number of the B differences at or below zero and the number at or
+    above it. Its smallest value is 2 / (B + 1), never zero. None when there is no difference."""
+    if not diffs:
+        return None
+    c = min(sum(1 for d in diffs if d <= 0), sum(1 for d in diffs if d >= 0))
+    return min(Fraction(1), Fraction(2 * (c + 1), len(diffs) + 1))
+
+
+def boot_needed(comparisons: int) -> int:
+    """The fewest resamples with which a comparison can be beyond zero after Holm: the smallest
+    p-value, 2 / (B + 1), has to be as small as ALPHA / comparisons."""
+    return math.ceil(2 * comparisons / ALPHA) - 1
+
+
+def holm(ps: Sequence[Fraction]) -> list[tuple[Fraction, Fraction]]:
+    """Holm's step-down over these p-values: for each, in the order given, its adjusted p-value
+    (beyond zero when at most ALPHA) and the level its interval is read at.
+
+    The k-th smallest of m is tested at ALPHA / (m - k + 1); equal p-values share the earlier
+    place. The first that fails stops the step-down, and it and every later one are read at
+    the level where it stopped, so that an interval leaves zero out exactly when its
+    comparison passed."""
+    m = len(ps)
+    order = sorted(range(m), key=lambda i: ps[i])
+    rank: dict[int, int] = {}
+    adjusted: dict[int, Fraction] = {}
+    worst = Fraction(0)
+    for place, i in enumerate(order):
+        tied = place and ps[i] == ps[order[place - 1]]
+        rank[i] = rank[order[place - 1]] if tied else place + 1
+        worst = max(worst, (m - rank[i] + 1) * ps[i])
+        adjusted[i] = min(Fraction(1), worst)
+    stop = min((rank[i] for i in range(m) if adjusted[i] > ALPHA), default=m)
+    return [(adjusted[i], ALPHA / (m - min(rank[i], stop) + 1)) for i in range(m)]
+
+
+def _ends(kept: Sequence[float], level: Fraction) -> list[float] | None:
+    """The interval that leaves `level` outside, of differences in rising order: the j-th
+    smallest and the j-th largest, j = floor(level (B + 1) / 2). Zero is outside it exactly when
+    `p_value` is at most `level`. None when B is too small for j to be 1."""
+    j = int(level * (len(kept) + 1) / 2)
+    return [kept[j - 1], kept[-j]] if j else None
+
+
+def reading(diffs: Mapping[str, Sequence[float | None]], points: Mapping[str, float | None],
+            lower_is_better: bool) -> dict[str, dict]:
+    """How each comparison is read (ADR 0015 action 21): `diffs` are the resampled differences,
+    system minus baseline, of each system compared, and `points` the differences themselves.
+    The module's docstring states the construction. Differences stay in the measure's own
+    sign; `lower_is_better` says which side is the good one. A system with no difference gets
+    no reading and still counts among the comparisons."""
+    kept = {name: sorted(d for d in ds if d is not None) for name, ds in diffs.items()}
+    ps = {name: None if points[name] is None else p_value(kept[name]) for name in kept}
+    tested = holm([Fraction(1) if ps[name] is None else ps[name] for name in kept])
+    harm = 1 if lower_is_better else -1                      # harm x (system - baseline) > 0 is the bad side
+    margin = MARGIN / 100
+    out = {}
+    for name, (adjusted, level) in zip(kept, tested):
+        ds, point = kept[name], points[name]
+        r = {"diff": point, "resamples": len(ds), "p": None, "p_holm": None, "level": float(1 - level),
+             "holm_ci": None, "beyond_zero": False, "half_width": None, "bound": None, "as_good_as": False,
+             "verdict": None}
+        out[name] = r
+        if ps[name] is None:
+            continue
+        ci = _ends(ds, level)
+        beyond = adjusted <= ALPHA                           # then ci leaves zero out, and only then
+        j = int(ALPHA * (len(ds) + 1))                       # the one-sided bound, on the bad side
+        bound = None if not j else ds[-j] if lower_is_better else ds[j - 1]
+        as_good = bound is not None and harm * bound < margin
+        good_side = beyond and harm * (ci[1] if lower_is_better else ci[0]) < 0
+        if good_side and harm * point <= -margin + _EPS:
+            verdict = BETTER
+        elif as_good:
+            verdict = AS_GOOD_AS
+        elif beyond and not good_side:
+            verdict = WORSE
+        else:
+            verdict = NOT_TOLD_APART
+        r.update({"p": float(ps[name]), "p_holm": float(adjusted), "holm_ci": ci, "beyond_zero": beyond,
+                  "half_width": None if ci is None else (ci[1] - ci[0]) / 2, "bound": bound,
+                  "as_good_as": as_good, "verdict": verdict})
+    return out
+
+
+def _guards(ours: Mapping, theirs: Mapping) -> dict | None:
+    """The guards the scorer counts, as [the system's count, the baseline's]; None when either
+    is a mean of seeds, which has no one count."""
+    if "seeds" in ours or "seeds" in theirs:
+        return None
+    counts = [{**t, "wrong_units": t["reported"] - t["right"]} for t in (ours, theirs)]
+    return {guard: [counts[0][guard], counts[1][guard]] for guard in GUARDS}
 
 
 def _read(name: str, folder: Path, clip_ids: Sequence[str]) -> dict[str, str]:
@@ -541,13 +692,25 @@ def score(corpus_dir, splits: Mapping, systems: Sequence[str], days: str = "not-
 
     names = list(report["systems"])
     report["against"]["baseline"] = base = names[0]
+    paired = {}                                              # the resampled differences the reading rests on
     for name in names[1:]:
         ours, theirs = report["systems"][name]["pooled"], report["systems"][base]["pooled"]
+        diffs = {rate: [None if a[rate] is None or b[rate] is None else a[rate] - b[rate]
+                        for a, b in zip(sampled[name], sampled[base])] for rate in RATES}
         report["against"][name] = {
             rate: {"diff": None if ours[rate] is None or theirs[rate] is None else ours[rate] - theirs[rate],
-                   "ci": _interval([None if a[rate] is None or b[rate] is None else a[rate] - b[rate]
-                                    for a, b in zip(sampled[name], sampled[base])])}
+                   "ci": _interval(diffs[rate])}
             for rate in RATES}
+        paired[name] = diffs[READ]
+    if paired:
+        read = reading(paired, {name: report["against"][name][READ]["diff"] for name in paired}, LOWER_IS_BETTER[READ])
+        for name, r in read.items():
+            r["guards"] = _guards(report["systems"][name]["pooled"], report["systems"][base]["pooled"])
+            r["guards_worse"] = None if r["guards"] is None else [g for g, (a, b) in r["guards"].items() if a > b]
+        report["reading"] = {"measure": READ, "baseline": base, "comparisons": len(paired), "alpha": float(ALPHA),
+                             "margin_points": MARGIN, "boot_needed": boot_needed(len(paired)),
+                             "enough_resamples": boot >= boot_needed(len(paired)),
+                             "guards_not_counted": list(GUARDS_NOT_COUNTED), "systems": read}
     return report
 
 
@@ -583,6 +746,42 @@ def render_changes(changes: Mapping) -> str:
     lines += ["    %s: no longer scored" % c for c in removed]
     lines.append("  gold hash now: %s" % changes["hash"])
     return "\n".join(lines) + "\n"
+
+
+def render_reading(report: Mapping) -> list[str]:
+    """The lines that say how each comparison is read (ADR 0015 action 21)."""
+    read = report["reading"]
+    base, measure, among = read["baseline"], _RATE_NAMES[read["measure"]], _count(read["comparisons"], "comparison")
+    sure = "%g %%" % (100 * (1 - read["alpha"]))
+    lines = ["", "How %s read against %s (ADR 0015 action 21): Holm over %s at %g %%, margin %.1f point"
+             % (measure, base, among, 100 * read["alpha"], read["margin_points"])]
+    if not read["enough_resamples"]:
+        lines.append("  %d resamples are too few: nothing can be beyond zero after Holm over %s; --boot needs at least %d"
+                     % (report["boot"], among, read["boot_needed"]))
+    for name, r in read["systems"].items():
+        if r["verdict"] is None:
+            lines.append("  %s: not read, it has no %s to compare" % (name, measure))
+            continue
+        lines.append("  %s: %s. %s points; Holm interval %s at %.2f %%, %s (adjusted p %.3f); one-sided %s bound %s; "
+                     "half-width %s"
+                     % (name, r["verdict"], _pct(r["diff"], True), _span(r["holm_ci"], True), 100 * r["level"],
+                        "beyond zero" if r["beyond_zero"] else "not beyond zero", r["p_holm"], sure,
+                        _pct(r["bound"], True), _pct(r["half_width"])))
+        if r["guards"] is None:
+            lines.append("    guards: not counted for a mean of seeds; read the per-seed lines")
+        else:
+            lines.append("    guards, %s against %s: " % (name, base) + "; ".join(
+                "%s %d against %d%s" % (GUARDS[g], ours, theirs, ", worse" if g in r["guards_worse"] else "")
+                for g, (ours, theirs) in r["guards"].items()))
+    lines += ["  \"%s\" is read on %s alone; ADR 0015 also wants no guard worse. Not counted here: %s."
+              % (BETTER, measure, ", ".join(read["guards_not_counted"])),
+              "  \"%s\" is under %.1f point on the bad side at a one-sided %s bound, with no Holm correction; it decides "
+              "only where the simpler choice wins a tie." % (AS_GOOD_AS, read["margin_points"], sure),
+              "  \"%s\" is beyond zero after Holm on the bad side, and not \"%s\"." % (WORSE, AS_GOOD_AS)]
+    if any("seeds" in system["pooled"] for system in report["systems"].values()):
+        lines.append("  A mean of seeds is read over seeds and calls together. ADR 0015 reads within a seed: "
+                     "name one seed's folder for each system.")
+    return lines
 
 
 def render(report: Mapping) -> str:
@@ -651,6 +850,8 @@ def render(report: Mapping) -> str:
         lines.append("%s - %s, in points, paired by call: " % (name, base) + "; ".join(
             "%s %s (%s)" % (_RATE_NAMES[r], _pct(diffs[r]["diff"], True), _span(diffs[r]["ci"], True))
             for r in RATES))
+    if "reading" in report:
+        lines += render_reading(report)
     if any("seeds" in system["pooled"] for system in report["systems"].values()):
         lines += ["", "With few seeds an interval understates what another seed could do; read the per-seed lines."]
     text = "\n".join(lines).rstrip() + "\n"
