@@ -4,7 +4,9 @@ Transcripts here are invented."""
 from __future__ import annotations
 
 import json
+import random
 import re
+from fractions import Fraction
 
 import pytest
 
@@ -748,3 +750,394 @@ def test_since_a_file_that_is_no_report_fails(tmp_path, capsys):
     assert run(tmp_path, d, a, extra=["--since", str(tmp_path / "nowhere.json")]) == 1
     captured = capsys.readouterr()
     assert "precision" not in captured.out and "nowhere.json" in captured.err
+
+
+# --- only the calls a list names (--calls; ADR 0015 action 13, the rehearsals' arms re-scored) --
+
+def test_only_the_calls_a_list_names_are_scored_and_the_report_says_what_was_left_out(tmp_path):
+    d, ids = corpus(tmp_path)
+    dev = on_day(ids, 4)
+    a = system(tmp_path, "a", {c: GOOD for c in dev[:2]})                    # it never transcribed the third
+    with pytest.raises(score.ScoreError, match="1 of 3"):
+        score.score(d, SPLITS, [a], days="dev", boot=20)
+    elsewhere, unknown = on_day(ids, 2)[0], "20261204T159900000Z_4005"
+    rep = score.score(d, SPLITS, [a], days="dev", boot=20, only=[dev[1], dev[0], elsewhere, unknown, dev[0]])
+    assert rep["calls"] == 2 and rep["days"] == ["2026-12-04"]
+    assert rep["only"] == {"named": 4, "left_out": 1, "not_gold": 2, "not_gold_ids": sorted([elsewhere, unknown])}
+    assert rep["gold"]["revisions"] == {c: 1 for c in dev[:2]}               # the scored calls only
+    assert rep["systems"]["a"]["pooled"]["gold_units"] == 4
+    whole = score.score(d, SPLITS, [system(tmp_path, "b", {c: GOOD for c in dev})], days="dev", boot=20)
+    assert "only" not in whole
+    assert whole["gold"]["hash"] != rep["gold"]["hash"]
+
+
+def test_a_list_that_names_every_gold_call_scores_what_no_list_scores(tmp_path):
+    d, ids = corpus(tmp_path, days=(4, 2, 11))                               # the silver-only call is on the dev day
+    dev = on_day(ids, 4)
+    a = system(tmp_path, "a", {c: GOOD for c in dev})
+    whole = score.score(d, SPLITS, [a], days="dev", boot=20)
+    rep = score.score(d, SPLITS, [a], days="dev", boot=20, only=dev + [clip_id(4, 59)])
+    assert rep["only"] == {"named": 4, "left_out": 0, "not_gold": 1, "not_gold_ids": [clip_id(4, 59)]}   # silver is not gold
+    assert rep["gold"] == whole["gold"]
+    assert rep["systems"] == whole["systems"]
+
+
+def test_a_day_with_no_named_call_is_not_among_the_days_scored_and_its_gold_is_counted_as_left_out(tmp_path):
+    d, ids = corpus(tmp_path)
+    dec2 = on_day(ids, 2)
+    rep = score.score(d, SPLITS, [system(tmp_path, "a", {c: GOOD for c in dec2})], boot=20, only=dec2)
+    assert rep["days"] == ["2026-12-02"] and rep["calls"] == 3
+    assert (rep["only"]["left_out"], rep["only"]["not_gold"]) == (3, 0)      # the dev day's three
+
+
+def test_a_list_that_names_no_scored_call_is_refused(tmp_path):
+    d, ids = corpus(tmp_path)
+    a = system(tmp_path, "a", {c: GOOD for c in ids})
+    with pytest.raises(score.ScoreError, match="names none of the 3 gold calls"):
+        score.score(d, SPLITS, [a], days="dev", boot=20, only=on_day(ids, 2))
+    with pytest.raises(score.ScoreError, match="names none"):
+        score.score(d, SPLITS, [a], days="dev", boot=20, only=[])
+
+
+def test_arm_folders_are_scored_on_the_named_calls_of_their_own_days(tmp_path):
+    d, ids = corpus(tmp_path, per_day=4)
+    dec2, dec4 = on_day(ids, 2), on_day(ids, 4)
+    folders = [arm(tmp_path, "f2", {c: GOOD for c in dec2[:2]}, ["2026-12-02"], 1),
+               arm(tmp_path, "f4", {c: GOOD for c in dec4[:3]}, ["2026-12-04"], 1)]
+    rep = score.score(d, SPLITS, ["arm=" + ",".join(folders)], days="arms", boot=20, only=dec2[:2] + dec4[:3])
+    assert rep["calls"] == 5 and rep["only"]["left_out"] == 3
+
+
+def calls_file(tmp_path, lines, name="calls.txt"):
+    path = tmp_path / name
+    path.write_text("\n".join(lines) + "\n")
+    return str(path)
+
+
+def test_the_command_reads_the_list_from_a_file_and_prints_what_it_left_out(tmp_path, capsys):
+    d, ids = corpus(tmp_path)
+    dev = on_day(ids, 4)
+    a = system(tmp_path, "a", {c: GOOD for c in dev[:2]})
+    listed = calls_file(tmp_path, ["# the calls the arm transcribed", dev[0], "", "  " + dev[1] + "  ", dev[0],
+                                   on_day(ids, 2)[0]])
+    out_file = tmp_path / "out.json"
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--calls", listed, "--json", str(out_file)]) == 0
+    out = capsys.readouterr().out
+    assert "gold calls on the dev days: 2 calls on 1 shift days (2026-12-04)" in out
+    assert ("only the calls a list names: 2 of the 3 gold calls on the dev days are scored, 1 left out; "
+            "1 of the list's 3 IDs is not a gold call on the dev days") in out
+    assert json.loads(out_file.read_text())["only"] == {"named": 3, "left_out": 1, "not_gold": 1,
+                                                        "not_gold_ids": [on_day(ids, 2)[0]]}
+    assert run(tmp_path, d, a, extra=["--days", "dev"]) == 1                 # without the list, as before
+    assert "1 of 3" in capsys.readouterr().err
+
+
+def test_a_list_file_that_is_not_one_clip_id_per_line_is_refused_and_never_shown(tmp_path, capsys):
+    d, ids = corpus(tmp_path)
+    a = system(tmp_path, "a", {c: GOOD for c in ids})
+    out_file = tmp_path / "out.json"
+    wrong = calls_file(tmp_path, [on_day(ids, 4)[0], GOOD])                  # a transcript, by mistake
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--calls", wrong, "--json", str(out_file)]) == 1
+    captured = capsys.readouterr()
+    assert "line 2" in captured.err and "Main Street" not in captured.err
+    assert "precision" not in captured.out and not out_file.exists()
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--calls", str(tmp_path / "nowhere.txt")]) == 1
+    assert "nowhere.txt" in capsys.readouterr().err
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--calls", calls_file(tmp_path, ["# nothing"], "none.txt")]) == 1
+    assert "names none" in capsys.readouterr().err
+
+
+def test_since_a_report_made_with_a_list_compares_the_calls_that_list_named(tmp_path):
+    d, ids = corpus(tmp_path, days=(4, 2, 11))                               # the silver-only call is on the dev day
+    dev, silver_only = on_day(ids, 4), clip_id(4, 59)
+    a = system(tmp_path, "a", {c: GOOD for c in dev + [silver_only]})
+    listed = [dev[0], dev[1], silver_only]                                   # dev[2] is gold and left out
+    before = score.score(d, SPLITS, [a], days="dev", boot=20, only=listed)
+    same = score.gold_changes(d, before)
+    assert same == {"since": before["gold"]["hash"], "hash": before["gold"]["hash"], "days": ["2026-12-04"],
+                    "changed": [], "added": [], "removed": [], "only": {"named": 3, "left_out": 1}}
+    labels.add_label(d, dev[0], GOOD.replace("Medic 708", "Medic 709"), "gold", by="frank")      # corrected
+    labels.add_label(d, dev[2], RETURN, "gold", by="frank")                  # left out then: not compared
+    labels.add_label(d, silver_only, RETURN, "gold", by="frank")             # named then, gold only now
+    ch = score.gold_changes(d, before)
+    assert ch["changed"] == [{"id": dev[0], "was": 1, "now": 2, "differs": True}]
+    assert ch["added"] == [{"id": silver_only, "now": 2}]                    # not dev[2]: it was gold then too
+    assert ch["only"] == {"named": 3, "left_out": 1}
+    after = score.score(d, SPLITS, [a], days="dev", boot=20, only=listed)
+    assert ch["hash"] == after["gold"]["hash"]                               # what the same list scores now
+    text = score.render_changes(ch)
+    assert "of the 3 calls that report's list named" in text
+    assert "1 gold call on those days is not on that list and is not compared" in text
+
+
+def test_a_report_whose_record_of_its_list_is_damaged_cannot_be_compared(tmp_path):
+    d, ids = corpus(tmp_path)
+    dev = on_day(ids, 4)
+    rep = score.score(d, SPLITS, [system(tmp_path, "a", {c: GOOD for c in dev})], days="dev", boot=20, only=dev[:2])
+    rep["only"] = {"named": 2}
+    with pytest.raises(score.ScoreError, match="list of calls"):
+        score.gold_changes(d, rep)
+
+
+def test_the_command_says_when_it_scored_other_calls_than_the_ones_compared(tmp_path, capsys):
+    d, ids = corpus(tmp_path)
+    dev = on_day(ids, 4)
+    a = system(tmp_path, "a", {c: GOOD for c in dev})
+    listed = calls_file(tmp_path, dev[:2])
+    first, second = tmp_path / "first.json", tmp_path / "second.json"
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--calls", listed, "--json", str(first)]) == 0
+    capsys.readouterr()
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--calls", listed, "--since", str(first)]) == 0
+    out = capsys.readouterr().out
+    assert "no gold changed" in out and "other calls than the ones compared" not in out
+    assert run(tmp_path, d, a, extra=["--days", "dev", "--since", str(first), "--json", str(second)]) == 0
+    out = capsys.readouterr().out
+    assert "no gold changed" in out                                          # the third call is not new gold
+    assert "this report scored other calls than the ones compared" in out
+    logged = json.loads(second.read_text())
+    assert logged["gold_changes"]["only"] == {"named": 2, "left_out": 1}
+    assert logged["gold_changes"]["hash"] != logged["gold"]["hash"]
+
+
+# --- how a comparison is read: Holm, and "as good as" within a margin (ADR 0015 action 21) -------
+
+def spread(below=0, zero=0, above=0, size=0.02):
+    """Bootstrap differences by construction: so many below zero, at zero and above it."""
+    return [-size] * below + [0.0] * zero + [size] * above
+
+
+def test_the_p_value_of_a_comparison_is_never_zero_and_is_one_when_nothing_differs():
+    assert score.p_value(spread(below=999)) == Fraction(2, 1000)             # 2 (0 + 1) / (B + 1)
+    assert score.p_value(spread(above=999)) == Fraction(2, 1000)             # two-sided
+    assert score.p_value(spread(below=980, above=19)) == Fraction(40, 1000)
+    assert score.p_value(spread(zero=999)) == 1                              # zero counts on both sides
+    assert score.p_value(spread(below=500, above=499)) == 1
+    assert score.p_value([]) is None
+
+
+def test_holm_tests_the_smallest_p_value_hardest_and_stops_at_the_first_that_fails():
+    a = score.ALPHA
+    assert score.holm([Fraction(4, 100)]) == [(Fraction(4, 100), a)]                         # alone it passes
+    alone, null, _ = score.holm([Fraction(4, 100), Fraction(1), Fraction(1)])
+    assert alone == (Fraction(12, 100), a / 3) and null == (Fraction(1), a / 3)              # among three it fails
+    stepped = score.holm([Fraction(4, 100), Fraction(2, 1000), Fraction(2, 100)])            # in the order given
+    assert stepped == [(Fraction(4, 100), a), (Fraction(6, 1000), a / 3), (Fraction(4, 100), a / 2)]
+    stopped = score.holm([Fraction(3, 100), Fraction(4, 100)])
+    assert stopped == [(Fraction(6, 100), a / 2), (Fraction(6, 100), a / 2)]                 # the second is not tested at 5 %
+    assert score.holm([Fraction(2, 1000), Fraction(2, 1000)]) == [(Fraction(4, 1000), a / 2)] * 2      # ties share a rank
+    assert score.holm([]) == []
+
+
+def read_one(diffs, lower_is_better=True, point=None):
+    point = sum(diffs) / len(diffs) if point is None else point
+    return score.reading({"x": diffs}, {"x": point}, lower_is_better)["x"]
+
+
+def test_a_system_identical_to_the_baseline_is_as_good_as_it_and_not_better():
+    r = read_one(spread(zero=999))
+    assert r["verdict"] == "as good as"
+    assert (r["p"], r["beyond_zero"], r["holm_ci"], r["bound"], r["half_width"]) == (1.0, False, [0.0, 0.0], 0.0, 0.0)
+
+
+def test_fewer_word_errors_on_every_resample_by_more_than_the_margin_is_better():
+    r = read_one(spread(below=999, size=0.02))
+    assert r["verdict"] == "better" and r["beyond_zero"] and r["as_good_as"]
+    assert r["holm_ci"] == [-0.02, -0.02] and r["p"] == pytest.approx(0.002) and r["level"] == pytest.approx(0.95)
+
+
+def test_a_gain_under_the_margin_is_not_better_however_sure():
+    r = read_one(spread(below=999, size=0.005))
+    assert r["beyond_zero"] and r["verdict"] == "as good as"
+    assert read_one(spread(below=999, size=0.01))["verdict"] == "better"     # at least 1.0 point: the margin itself counts
+
+
+def test_more_word_errors_beyond_the_margin_is_worse_and_never_not_told_apart():
+    r = read_one(spread(above=999, size=0.02))
+    assert r["verdict"] == "worse" and r["beyond_zero"] and not r["as_good_as"]
+    slightly = read_one(spread(above=999, size=0.005))                       # surely worse, by under the margin
+    assert slightly["beyond_zero"] and slightly["verdict"] == "as good as"
+
+
+def test_a_difference_the_resamples_put_on_both_sides_is_not_told_apart_and_its_half_width_is_given():
+    r = read_one(spread(below=500, above=499, size=0.03))
+    assert r["verdict"] == "not told apart at this size"
+    assert not r["beyond_zero"] and not r["as_good_as"]
+    assert r["holm_ci"] == [-0.03, 0.03] and r["half_width"] == pytest.approx(0.03)
+
+
+def test_as_good_as_rests_on_the_one_sided_bound_on_the_bad_side_being_under_the_margin():
+    over = read_one(spread(zero=949, above=50))                              # the 950th of 999 is +2 points
+    assert over["bound"] == 0.02 and not over["as_good_as"] and over["verdict"] == "not told apart at this size"
+    under = read_one(spread(zero=950, above=49))
+    assert under["bound"] == 0.0 and under["as_good_as"] and under["verdict"] == "as good as"
+    at = read_one(spread(zero=949, above=50, size=0.01))                     # "under +1.0 point": at it is not under
+    assert not at["as_good_as"]
+
+
+def test_for_a_measure_where_higher_is_better_the_signs_turn_round():
+    assert read_one(spread(above=999), lower_is_better=False)["verdict"] == "better"
+    assert read_one(spread(below=999), lower_is_better=False)["verdict"] == "worse"
+    assert read_one(spread(above=999, size=0.005), lower_is_better=False)["verdict"] == "as good as"
+    over = read_one(spread(below=50, zero=949), lower_is_better=False)       # the 50th of 999 is -2 points
+    assert over["bound"] == -0.02 and not over["as_good_as"]
+    under = read_one(spread(below=49, zero=950), lower_is_better=False)
+    assert under["bound"] == 0.0 and under["as_good_as"]
+    assert read_one(spread(below=49, zero=950), lower_is_better=True)["bound"] == 0.0        # the other end
+
+
+def test_a_borderline_comparison_passes_alone_and_fails_among_several():
+    edge, null = spread(below=980, above=19), spread(below=500, above=499)
+    alone = score.reading({"edge": edge}, {"edge": -0.02}, True)["edge"]
+    assert alone["p"] == pytest.approx(0.04) and alone["beyond_zero"] and alone["verdict"] == "better"
+    assert alone["holm_ci"][1] < 0
+    family = score.reading({"edge": edge, "n1": null, "n2": null}, {"edge": -0.02, "n1": 0.0, "n2": 0.0}, True)
+    among = family["edge"]
+    assert among["p"] == pytest.approx(0.04) and among["p_holm"] == pytest.approx(0.12)
+    assert not among["beyond_zero"] and among["verdict"] == "as good as"     # no longer better
+    assert among["holm_ci"][0] < 0 < among["holm_ci"][1]                     # read at 1 - 0.05 / 3
+    assert among["level"] == pytest.approx(1 - 0.05 / 3)
+    assert family["n1"]["verdict"] == "not told apart at this size"
+
+
+def test_holm_is_a_step_down_and_passes_what_one_level_for_all_would_not():
+    diffs = {"a": spread(below=999), "b": spread(below=990, above=9), "c": spread(below=980, above=19)}
+    family = score.reading(diffs, {n: -0.02 for n in diffs}, True)
+    assert [family[n]["beyond_zero"] for n in "abc"] == [True, True, True]   # p 0.002, 0.02, 0.04 at 0.05/3, /2, /1
+    assert [family[n]["level"] for n in "abc"] == [pytest.approx(1 - 0.05 / k) for k in (3, 2, 1)]
+    stopped = score.reading({"b": spread(below=985, above=14), "c": spread(below=980, above=19)}, {"b": -0.02, "c": -0.02}, True)
+    assert not stopped["b"]["beyond_zero"] and not stopped["c"]["beyond_zero"]        # 0.03 fails at 0.025: stop
+    assert stopped["c"]["holm_ci"][0] < 0 < stopped["c"]["holm_ci"][1]       # read at the level where it stopped
+
+
+def test_beyond_zero_after_holm_is_the_same_as_the_holm_interval_leaving_zero_out():
+    rng = random.Random(5)
+    for _ in range(200):
+        diffs = {}
+        for name in "abcde"[:rng.randint(1, 5)]:
+            centre, width = rng.choice([0, 0.01, -0.01, 0.02]), rng.choice([0.002, 0.005, 0.02])
+            diffs[name] = [round(rng.gauss(centre, width), 3) for _ in range(rng.choice([199, 400, 999]))]
+        for r in score.reading(diffs, {n: 0.0 for n in diffs}, True).values():
+            lo, hi = r["holm_ci"]
+            assert r["beyond_zero"] == (lo > 0 or hi < 0)
+
+
+def test_too_few_resamples_can_never_pass_and_the_number_needed_is_stated():
+    assert score.boot_needed(1) == 39 and score.boot_needed(6) == 239
+    six = lambda n: score.reading({name: spread(below=n) for name in "abcdef"}, {name: -0.02 for name in "abcdef"}, True)
+    assert all(r["beyond_zero"] and r["verdict"] == "better" for r in six(239).values())
+    short = six(238)
+    assert not any(r["beyond_zero"] for r in short.values())
+    assert short["a"]["holm_ci"] is None and short["a"]["half_width"] is None        # no interval at that level
+    assert short["a"]["verdict"] == "as good as"                             # the one-sided bound needs only 19
+    few = read_one(spread(below=18))
+    assert few["bound"] is None and few["verdict"] == "not told apart at this size"
+
+
+def test_a_measure_that_has_no_value_gets_no_reading():
+    r = score.reading({"x": [None] * 50, "y": spread(below=999)}, {"x": None, "y": -0.02}, True)
+    assert r["x"]["verdict"] is None and r["x"]["p"] is None and r["x"]["holm_ci"] is None
+    assert r["y"]["p_holm"] == pytest.approx(0.004)                          # still one of two comparisons
+
+
+def errs(ids, every=1, word="pain", wrong="pains"):
+    """GOOD with one word wrong on every `every`-th call, and no unit, box area or time touched."""
+    return {c: GOOD.replace(word, wrong) if i % every == 0 else GOOD for i, c in enumerate(ids)}
+
+
+def test_a_report_reads_word_errors_against_the_baseline(tmp_path):
+    d, ids = corpus(tmp_path, per_day=20)
+    base = system(tmp_path, "base", errs(ids))                               # one word error on every call
+    same = system(tmp_path, "same", errs(ids))
+    better = system(tmp_path, "better", {c: GOOD for c in ids})              # 1 of 19 words: 5.3 points
+    bit = system(tmp_path, "bit", {c: GOOD if i % 10 == 0 else t for i, (c, t) in enumerate(errs(ids).items())})
+    worse = system(tmp_path, "worse", {c: t.replace("chest", "chess") for c, t in errs(ids).items()})
+    rep = score.score(d, SPLITS, [base, same, better, bit, worse], boot=400)
+    read = rep["reading"]
+    assert (read["measure"], read["baseline"], read["comparisons"]) == ("wer", "base", 4)
+    assert (read["alpha"], read["margin_points"]) == (0.05, 1.0)
+    assert (read["boot_needed"], read["enough_resamples"]) == (159, True)
+    assert {n: r["verdict"] for n, r in read["systems"].items()} == {
+        "same": "as good as", "better": "better", "bit": "as good as", "worse": "worse"}
+    assert read["systems"]["better"]["diff"] == rep["against"]["better"]["wer"]["diff"] == pytest.approx(-1 / 19)
+    assert read["systems"]["bit"]["diff"] == pytest.approx(-4 / 760)         # half a point: under the margin
+    assert read["systems"]["better"]["holm_ci"][1] < 0 < read["systems"]["worse"]["holm_ci"][0]
+    assert read["guards_not_counted"] == ["short calls with words left empty", "text written past a cut"]
+    for name in ("same", "better", "bit", "worse"):                          # what was reported before is as it was
+        assert set(rep["against"][name]) == set(score.RATES)
+        assert set(rep["against"][name]["wer"]) == {"diff", "ci"}
+    alone = score.score(d, SPLITS, [base, better], boot=400)
+    assert alone["against"]["better"] == rep["against"]["better"]
+    assert alone["reading"]["comparisons"] == 1
+    assert "reading" not in score.score(d, SPLITS, [base], boot=400)         # nothing is compared
+
+
+def test_the_reading_is_the_same_for_the_same_seed(tmp_path):
+    d, ids = corpus(tmp_path, per_day=20)
+    systems = [system(tmp_path, "base", errs(ids, 2)), system(tmp_path, "other", errs(ids, 3))]
+    assert score.score(d, SPLITS, systems, boot=300, seed=7)["reading"] == score.score(d, SPLITS, systems, boot=300, seed=7)["reading"]
+
+
+def test_the_guards_the_scorer_counts_are_given_beside_the_reading_and_a_worse_one_is_named(tmp_path):
+    d, ids = corpus(tmp_path, per_day=20)
+    labels.add_label(d, ids[0], "", "gold", fields={"no_speech": True}, by="frank")
+    labels.add_label(d, ids[1], RETURN, "gold", by="frank")
+    base_texts = {**errs(ids), ids[0]: "", ids[1]: RETURN}
+    base = system(tmp_path, "base", base_texts)
+    loud = system(tmp_path, "loud", {**{c: GOOD for c in ids}, ids[0]: "Medic 708 respond",       # text on no speech,
+                                     ids[1]: RETURN + ", box area 0812, 1000"})                   # a false box area and time
+    rep = score.score(d, SPLITS, [base, loud], boot=200)
+    r = rep["reading"]["systems"]["loud"]
+    assert r["verdict"] == "better"                                          # on word errors alone
+    assert r["guards"] == {"wrong_units": [1, 0], "false_reports": [1, 0], "false_boxes": [1, 0], "false_times": [1, 0]}
+    assert r["guards_worse"] == ["wrong_units", "false_reports", "false_boxes", "false_times"]
+    text = score.render(rep)
+    assert "guards, loud against base: wrong units 1 against 0, worse" in text
+    assert "text on no-speech calls 1 against 0, worse" in text
+    quiet = score.score(d, SPLITS, [base, system(tmp_path, "quiet", {**base_texts, ids[2]: GOOD})], boot=200)
+    assert quiet["reading"]["systems"]["quiet"]["guards_worse"] == []
+    assert "worse" not in score.render(quiet).split("guards, quiet against base:")[1].splitlines()[0]
+
+
+def test_a_mean_of_seeds_gets_a_reading_without_guard_counts_and_a_note(tmp_path):
+    d, ids = corpus(tmp_path, per_day=10)
+    seeds = ",".join(system(tmp_path, "s%d" % n, {c: GOOD for c in ids}).split("=")[1] for n in (1, 2))
+    rep = score.score(d, SPLITS, [system(tmp_path, "base", errs(ids)), "arm=" + seeds], boot=200)
+    r = rep["reading"]["systems"]["arm"]
+    assert r["verdict"] == "better" and r["guards"] is None and r["guards_worse"] is None
+    text = score.render(rep)
+    assert "guards: not counted for a mean of seeds" in text and "within a seed" in text
+
+
+def test_the_command_prints_the_reading_and_the_json_holds_the_same(tmp_path, capsys):
+    d, ids = corpus(tmp_path, per_day=20)
+    out_file = tmp_path / "out.json"
+    rc = run(tmp_path, d, system(tmp_path, "a", errs(ids)), system(tmp_path, "b", {c: GOOD for c in ids}),
+             system(tmp_path, "c", errs(ids)), extra=["--boot", "400", "--json", str(out_file)])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "b - a, in points, paired by call: " in out                       # the lines from before stay
+    assert "How word errors read against a (ADR 0015 action 21): Holm over 2 comparisons at 5 %, margin 1.0 point" in out
+    assert "  b: better. -5.3 points; Holm interval -5.3 to -5.3 at 97.50 %, beyond zero (adjusted p 0.010)" in out
+    assert "  c: as good as. +0.0 points; Holm interval +0.0 to +0.0 at 95.00 %, not beyond zero (adjusted p 1.000); " \
+           "one-sided 95 % bound +0.0; half-width 0.0" in out
+    assert "short calls with words left empty, text written past a cut" in out
+    assert "too few" not in out
+    assert "Main Street" not in out and "chest pain" not in out
+    saved = json.loads(out_file.read_text())
+    assert saved["reading"]["systems"]["b"]["verdict"] == "better"
+    assert set(saved["reading"]["systems"]["b"]) == {
+        "diff", "resamples", "p", "p_holm", "level", "holm_ci", "beyond_zero", "half_width", "bound", "as_good_as",
+        "verdict", "guards", "guards_worse"}
+    assert "Main Street" not in out_file.read_text()
+
+
+def test_the_command_warns_when_the_resamples_are_too_few_for_the_correction_to_pass(tmp_path, capsys):
+    d, ids = corpus(tmp_path, per_day=20)
+    a, b = system(tmp_path, "a", errs(ids)), system(tmp_path, "b", {c: GOOD for c in ids})
+    assert run(tmp_path, d, a, b, extra=["--boot", "38"]) == 0
+    out = capsys.readouterr().out
+    assert "38 resamples are too few: nothing can be beyond zero after Holm over 1 comparison; --boot needs at least 39" in out
+    assert "  b: as good as. -5.3 points; Holm interval n/a at 95.00 %, not beyond zero" in out
+    assert run(tmp_path, d, a, b, extra=["--boot", "39"]) == 0
+    out = capsys.readouterr().out
+    assert "too few" not in out and "  b: better." in out
