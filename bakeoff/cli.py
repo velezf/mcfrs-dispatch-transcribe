@@ -2,11 +2,14 @@
 ADR 0009 archive and dataset build. Usage: bakeoff/README.md."""
 import argparse
 import os
+import pathlib
 import sys
 
 from bakeoff import archive, corpus, dataset, engines, fields, label_page, labels, refs_page, report, status
 
 DEFAULT_CORPUS = "corpus"     # gitignored in this repo
+# Shift days `select` keeps out of every corpus (ADR 0015 action 19); dataset.load_sealed reads it.
+SEALED_DAYS = pathlib.Path(__file__).resolve().parents[1] / "config" / "sealed-days.json"
 
 
 def _talkgroups(s):
@@ -34,6 +37,8 @@ def parse_args(argv):
                         "(IDs: mcfrs-scanner/config/mcfrs.tsv)")
     s.add_argument("--min-s", type=_seconds, help="drop clips shorter than this")
     s.add_argument("--max-s", type=_seconds, help="drop clips longer than this")
+    s.add_argument("--sealed", help="a file of shift days whose calls stay out of the corpus, held out and "
+                                    "not to be used yet (default: the repo's %s, if it is there)" % SEALED_DAYS.name)
     s.add_argument("--corpus", default=DEFAULT_CORPUS, help="corpus directory (default: %(default)s)")
 
     r = sub.add_parser("run", help="run engines from a config over every clip in the manifest")
@@ -84,6 +89,7 @@ def parse_args(argv):
     d.add_argument("--gold-repeat", type=int, default=1,
                    help="write each gold training line this many times (default: %(default)s)")
     d.add_argument("--no-silver", action="store_true", help="train on gold only")
+    d.add_argument("--sealed", help="the file of sealed shift days, which may have no clips (default: as for select)")
     d.add_argument("--short-empties", action="store_true",
                    help="keep the training calls under %d s without speech, which a build leaves out "
                         "(ADR 0015 action 6)" % dataset.SHORT_SECONDS)
@@ -110,9 +116,16 @@ def _err(msg):
     return 2
 
 
+def _sealed(a):
+    """The sealed shift days: the file named, else the repo's own if it is there."""
+    if a.sealed:
+        return dataset.load_sealed(a.sealed)
+    return dataset.load_sealed(SEALED_DAYS) if SEALED_DAYS.is_file() else []
+
+
 def cmd_select(a):
     tgs = set().union(*a.tg)
-    result = corpus.select(a.src, a.corpus, tgs, a.min_s, a.max_s)
+    result = corpus.select(a.src, a.corpus, tgs, a.min_s, a.max_s, sealed=_sealed(a))
     skipped = ", ".join("%s %d" % kv for kv in sorted(result.skipped.items())) or "none"
     print("selected %d clips into %s; skipped: %s" % (len(result.selected), a.corpus, skipped))
     print("reference transcripts to type: %s/refs/<clip>.txt (empty ones only)" % a.corpus)
@@ -196,7 +209,7 @@ def cmd_dataset(a):
     stats = dataset.build(a.corpus, splits, a.out, a.audio_prefix,
                           max_train_seconds=a.max_train_seconds, gold_repeat=a.gold_repeat,
                           silver=not a.no_silver, train_share=a.train_share, share_draw=a.share_draw,
-                          short_empties=a.short_empties)
+                          short_empties=a.short_empties, sealed=_sealed(a))
     for split in dataset.SPLITS:
         s = stats["splits"][split]
         print("%s %d clips, %d lines, %.2f h" % (split, s["clips"], s["lines"], s["seconds"] / 3600))

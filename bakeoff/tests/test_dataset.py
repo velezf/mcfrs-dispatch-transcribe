@@ -442,6 +442,32 @@ class DaysHeldOutAhead(BuildCase):
         self.assertEqual(self.ids_in("test.jsonl"), [self.test_clip])
         self.assertEqual(dataset.load_splits(self.out / "splits.json")["test"], ["2026-12-03", "2027-01-22", "2027-01-23"])
 
+    def test_a_sealed_day_may_have_no_clips_even_after_later_days_are_recorded(self):
+        # from 2027-01-22 on `select` keeps the sealed week out, while later days come in
+        self.label_all()
+        self.splits = {"test": ["2026-12-01", "2026-12-03"], "dev": ["2026-12-04"]}
+        with self.assertRaisesRegex(dataset.DatasetError, "2026-12-01"):
+            self.build()
+        stats = self.build(sealed=["2026-12-01"])
+        self.assertEqual((stats["days_sealed"], stats["days_not_recorded_yet"]), (["2026-12-01"], []))
+        self.assertEqual(self.ids_in("test.jsonl"), [self.test_clip])
+
+    def test_a_sealed_day_that_has_clips_is_refused(self):
+        # its calls should never have reached the corpus: say so rather than build on them
+        self.label_all()
+        with self.assertRaisesRegex(dataset.DatasetError, "sealed"):
+            self.build(sealed=["2026-12-03"])
+        self.assertFalse(self.out.exists())
+
+    def test_the_command_reads_the_repos_sealed_days(self):
+        self.label_all()
+        splits = self.root / "splits.json"
+        splits.write_text(json.dumps({"test": ["2026-12-03", "2027-01-22"], "dev": ["2026-12-04"]}))
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = cli.main(["dataset", "--corpus", str(self.dir), "--splits", str(splits), "--out", str(self.out)])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads((self.out / "stats.json").read_text())["days_sealed"], ["2027-01-22"])
+
     def test_with_every_day_recorded_none_is_listed(self):
         self.label_all()
         self.assertEqual(self.build()["days_not_recorded_yet"], [])

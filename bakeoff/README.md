@@ -290,6 +290,12 @@ per-user journal files need persistent storage.
 
 ## Labeling: drafts, then the correction page
 
+**Sealed days.** `config/sealed-days.json` lists held-out shift days that nothing may use
+until a model is frozen (ADR 0015 action 19; today the last full week of collecting).
+`select` leaves their calls in the archive and counts them as "sealed day", so no engine,
+merge or correction page sees them, and `dataset` accepts that they have no clips. A day is
+unsealed by taking it out of that file.
+
 ADR 0009, decisions 4 to 6. The labeling corpus is its own folder, `corpus/label`, selected
 from the archive (`select corpus/archive/7A2 --tg 4005 --min-s 8 --corpus corpus/label`).
 

@@ -28,6 +28,44 @@ class SpoolCase(unittest.TestCase):
         return json.loads((self.out / "manifest.json").read_text())
 
 
+class SealedDays(SpoolCase):
+    """ADR 0015 action 19: a held-out week is used for nothing until the final model is frozen.
+    Its calls stay in the archive and never enter a corpus, so no engine, merge or page sees them."""
+
+    def populate(self):
+        add_transmission(self.spool, utc(2027, 1, 22, 11, 30, 0), DISPATCH, 3.0)     # 06:30 EST: still shift day Jan 21
+        add_transmission(self.spool, utc(2027, 1, 22, 12, 30, 0), DISPATCH, 3.0)     # 07:30 EST: shift day Jan 22
+        add_transmission(self.spool, utc(2027, 1, 23, 11, 30, 0), DISPATCH, 3.0)     # 06:30 EST on the 23rd: Jan 22 too
+        add_transmission(self.spool, utc(2027, 1, 23, 12, 30, 0), DISPATCH, 3.0)     # shift day Jan 23
+
+    def test_calls_of_a_sealed_shift_day_are_left_out_and_counted(self):
+        self.populate()
+        result = corpus.select(self.spool, self.out, talkgroups={DISPATCH}, sealed={"2027-01-22"})
+        self.assertEqual([c["id"] for c in self.manifest()["clips"]],
+                         ["20270122T113000000Z_4005", "20270123T123000000Z_4005"])
+        self.assertEqual(result.skipped["sealed day"], 2)
+        self.assertEqual(sorted(p.name for p in (self.out / "clips").iterdir()),
+                         ["20270122T113000000Z_4005.wav", "20270123T123000000Z_4005.wav"])
+
+    def test_the_manifest_says_which_days_were_sealed(self):
+        self.populate()
+        corpus.select(self.spool, self.out, talkgroups={DISPATCH}, sealed={"2027-01-23", "2027-01-22"})
+        self.assertEqual(self.manifest()["selection"]["sealed"], ["2027-01-22", "2027-01-23"])
+
+    def test_with_no_sealed_day_nothing_changes(self):
+        self.populate()
+        result = corpus.select(self.spool, self.out, talkgroups={DISPATCH})
+        self.assertEqual(len(result.selected), 4)
+        self.assertNotIn("sealed", self.manifest()["selection"])
+        self.assertNotIn("sealed day", result.skipped)
+
+    def test_a_clip_selected_before_its_day_was_sealed_leaves_the_manifest(self):
+        self.populate()
+        corpus.select(self.spool, self.out, talkgroups={DISPATCH})
+        corpus.select(self.spool, self.out, talkgroups={DISPATCH}, sealed={"2027-01-22", "2027-01-23"})
+        self.assertEqual([c["id"] for c in self.manifest()["clips"]], ["20270122T113000000Z_4005"])
+
+
 class Select(SpoolCase):
     def populate(self):
         self.keep_wav, _ = add_transmission(self.spool, utc(2026, 12, 2, 0, 45, 12, 345000), DISPATCH, 3.0)

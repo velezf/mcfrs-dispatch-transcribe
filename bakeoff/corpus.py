@@ -33,6 +33,7 @@ BAD_VERSION = "unsupported sidecar version"
 BAD_WAV = "WAV unreadable or not as the sidecar says"
 TALKGROUP = "talkgroup"
 DURATION = "duration"
+SEALED = "sealed day"
 
 
 class SelectionError(Exception):
@@ -153,12 +154,19 @@ def _atomic_write_text(path, text):
     os.replace(tmp, path)
 
 
-def select(src, corpus_dir, talkgroups, min_s=None, max_s=None):
+def select(src, corpus_dir, talkgroups, min_s=None, max_s=None, sealed=()):
     """Select clips from `src` (a spool copy or one day folder) into `corpus_dir`.
 
     Writes clips/<id>.wav (audio copied unchanged), refs/<id>.txt (created empty, never
     touched if it exists) and manifest.json (replaced: it lists this selection only).
+
+    `sealed` names shift days (bakeoff/dataset.py) whose calls are left where they are and
+    counted: days held out to be used for nothing until a model is frozen (ADR 0015 action
+    19). A corpus is the one way calls reach the engines, the merge and the correction
+    page, so a day kept out here is seen by none of them.
     """
+    from bakeoff import dataset                # it imports this module, so not at the top
+    sealed = set(sealed)
     src, corpus_dir = pathlib.Path(src), pathlib.Path(corpus_dir)
     talkgroups = set(talkgroups)
     if not talkgroups:
@@ -177,6 +185,8 @@ def select(src, corpus_dir, talkgroups, min_s=None, max_s=None):
         elif (min_s is not None and meta["duration_s"] < min_s) or \
                 (max_s is not None and meta["duration_s"] > max_s):
             result.skipped[DURATION] += 1
+        elif sealed and dataset.shift_day(meta["start"]) in sealed:
+            result.skipped[SEALED] += 1
         else:
             chosen.append((meta["start"], str(wav_path), wav_path, meta, rate))
     chosen.sort(key=lambda c: (c[0], c[1]))     # source path only breaks ties; it is never written
@@ -205,7 +215,8 @@ def select(src, corpus_dir, talkgroups, min_s=None, max_s=None):
 
     manifest = {
         "format": MANIFEST_FORMAT,
-        "selection": {"talkgroups": sorted(talkgroups), "min_s": min_s, "max_s": max_s},
+        "selection": {"talkgroups": sorted(talkgroups), "min_s": min_s, "max_s": max_s,
+                      **({"sealed": sorted(sealed)} if sealed else {})},
         "clips": result.selected,
     }
     _atomic_write_text(corpus_dir / MANIFEST, json.dumps(manifest, indent=1) + "\n")
