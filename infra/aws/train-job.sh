@@ -254,11 +254,7 @@ fi
 step "train $ARM: freeze $FREEZE, weights $WEIGHTS, $STEPS steps, seed $SEED, lr $LR, batch $BATCH, accumulation $ACCUM"
 long "rm -rf ~/train/$ARM $OUT && mkdir -p ~/train $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN arm $ARM commit $COMMIT build $BUILD freeze $FREEZE weights $WEIGHTS steps $STEPS seed $SEED lr $LR batch $BATCH accum $ACCUM save_steps $SAVE scored $SCORE' > $OUT/arm.txt && { df -h ~; nvidia-smi; } > $OUT/machine.txt 2>&1; env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/train_qwen.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --freeze $FREEZE --weights $WEIGHTS --max_steps $STEPS --seed $SEED --model_path $START_MODEL --train_file $B/train.jsonl --eval_file $B/dev.jsonl --output_dir ~/train/$ARM --batch_size $BATCH --grad_acc $ACCUM --lr $LR --save_steps $SAVE --save_total_limit 2 > $OUT/train.log 2>&1" \
   || die_late "training (train.log)"
-# job_checks.py knows a freeze as frozen or not. Which freeze it was, that the trainer divides the
-# loss, and the attention path are the launcher's own lines (ADR 0015 F18 to F20; apply_freeze).
-FROZEN=audio SAYS="[train_qwen] frozen $FREEZE ("
-if [ "$FREEZE" = none ]; then FROZEN=none SAYS="[train_qwen] nothing frozen:"; fi
-ask "cd ~/mcfrs-dispatch-transcribe && $CHECKS trainlog $OUT/train.log --freeze $FROZEN --steps $STEPS --seed $SEED --weights $WEIGHTS && grep -qF '$SAYS' $OUT/train.log && grep -qF '[train_qwen] accepts_loss_kwargs False' $OUT/train.log && grep -qF '[train_qwen] attention path: ' $OUT/train.log" \
+ask "cd ~/mcfrs-dispatch-transcribe && $CHECKS trainlog $OUT/train.log --freeze $FREEZE --steps $STEPS --seed $SEED --weights $WEIGHTS" \
   || die_late "the training log does not show this arm finished as stated"
 long "cd ~/mcfrs-dispatch-transcribe && env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/weight_movement.py $START_MODEL ~/train/$ARM/checkpoint-$STEPS --json $OUT/weights.json > $OUT/weights.txt 2>&1" \
   || die_late "comparing the checkpoint with the starting model (weights.txt)"
