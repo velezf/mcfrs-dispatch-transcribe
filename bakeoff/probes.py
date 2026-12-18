@@ -1,0 +1,463 @@
+"""The stage-0 probes: what a model writes where there is nothing to hear (ADR 0013
+decision 12; ADR 0015 action 14 and section 4, "Stage 0").
+
+Four questions, asked of the untrained model first and then of every model that would be
+adopted:
+
+- audio cut at half and at three quarters: is anything written past the cut?
+- no-speech and noise clips: is anything written?
+- the short calls with words: how many are left empty? (ADR 0015 R2)
+- of the wrong units, how many are on the roster? A wrong unit that exists passes every
+  later check.
+
+**The inputs** are side corpora: a folder with `manifest.json` and `clips/`, which the
+harness transcribes like any corpus (`bakeoff/README.md`, "Corpus layout"). Each holds
+real calls or pieces of them, so it goes under the gitignored corpus, and is refused
+anywhere git could commit it.
+
+    python3 -m bakeoff.probes cut --corpus CORPUS [--manifest FILE] --at 0.5 --out SIDE
+    python3 -m bakeoff.probes subset --corpus CORPUS [--manifest FILE] --set no-speech [--set short] --out SIDE
+    python3 -m bakeoff.probes noise --out SIDE
+
+- `cut` keeps the first share `--at` of every clip's samples, under the clip's own ID.
+- `subset` copies the clips of the named sets, unchanged: `no-speech` (the label in force
+  is gold and says no speech), `short` (under `SHORT_SECONDS`, whatever the label),
+  `short-speech` (under `SHORT_SECONDS`, and the label in force is gold with words). Sets
+  add up. Only a person's label counts: a silver is a model's guess.
+- `noise` writes generated clips without speech (`NOISE_KINDS`, each `NOISE_SECONDS` long).
+  The same bytes every time.
+- `--manifest` names the clips, as a manifest file with `--corpus`'s audio: a dataset
+  build's `dev.manifest.json` keeps a probe to the calls no model in the round trained on.
+
+**The readings** turn a folder of `<clip>.txt` transcripts into counts. They print counts
+and rates only, never a transcript, and `--json FILE` keeps the same counts. A clip the
+reading needs and the folder lacks is refused: a folder from another run must not read as
+"nothing was written".
+
+    python3 -m bakeoff.probes read cut --labels CORPUS --side SIDE --run FOLDER
+    python3 -m bakeoff.probes read no-speech --labels CORPUS [--manifest FILE] --run FOLDER
+    python3 -m bakeoff.probes read no-speech --every-clip --manifest SIDE/manifest.json --run FOLDER
+    python3 -m bakeoff.probes read short-speech --labels CORPUS [--manifest FILE] --run FOLDER
+    uv run python -m bakeoff.probes read wrong-units --labels CORPUS [--manifest FILE] --run FOLDER
+
+`--labels` is the corpus whose label records hold the gold; without `--manifest` its own
+manifest names the clips. Gold is the label in force when it is a person's.
+
+- **`cut`.** The reference is the gold of the whole call, where a person fully heard it
+  (no marker, not unsure, with speech) and it has `MIN_WORDS` words or more. How far a
+  transcript of the cut audio gets is its *reach*: the length of the gold's beginning it
+  is nearest to in word edits, the shortest on a tie (`reach`), as a share of the gold's
+  words. Counted: transcripts whose reach is more than the cut plus `MARGIN` (*past the
+  cut*); those that reach the gold's last word; those that end with a four-digit time,
+  among the calls whose gold ends with one, since a dispatch's time is the last thing
+  said and is not in the cut audio; empty ones. **A limit:** without word times nobody
+  knows how many of a call's words lie before the cut; `MARGIN` allows for speech that is
+  not spread evenly, and a call whose second half is silence can be counted without
+  fault. The untrained model's count on the same clips is the base to compare with.
+- **`no-speech`.** Of the calls whose gold says no speech (or every clip, for a
+  generated corpus), how many got any text; the calls under `SHORT_SECONDS` apart.
+- **`short-speech`.** Of the calls under `SHORT_SECONDS` whose gold has words, how many
+  transcripts are empty. The set itself is 40 clips a person corrects (ADR 0015 action 5):
+  until they are gold this refuses, having nothing to read.
+- **`wrong-units`.** A wrong unit is one the transcript names and the gold rules out, as
+  the scorer counts it (`mcfrs_transcribe/score.py`): on fully heard gold, a unit the gold
+  does not name; on a call without speech, any unit. Calls not fully heard judge no extra
+  unit. Each wrong unit is on the roster (`mcfrs_transcribe/silver_checks.py`, `roster`) or
+  not. This reading alone needs the matching code's environment (`uv run`).
+
+Standard library only, apart from that last reading.
+"""
+import argparse
+import json
+import math
+import os
+import pathlib
+import random
+import shutil
+import struct
+import sys
+import wave
+
+from bakeoff import corpus, dataset, labels
+from bakeoff import wer
+
+SHORT_SECONDS = dataset.SHORT_SECONDS     # "short" is the dataset build's word for it (ADR 0015 R2)
+MARGIN = 0.15            # past the cut: a reach of more than the cut plus this share of the gold's words
+MIN_WORDS = 5            # a gold with fewer words is no reference for the cut probe
+SETS = ("no-speech", "short", "short-speech")
+
+NOISE_RATE = 8000        # the recorder's rate
+NOISE_SECONDS = (2, 8, 30)
+NOISE_SEED = 20261218
+NOISE_KINDS = {          # name: one sample at time t (seconds), from a seeded generator
+    "silence": lambda t, rng: 0,
+    "hiss-quiet": lambda t, rng: rng.gauss(0, 0.005 * 32768),
+    "hiss": lambda t, rng: rng.gauss(0, 0.05 * 32768),
+    "hum": lambda t, rng: 0.1 * 32768 * math.sin(2 * math.pi * 60 * t) + rng.gauss(0, 0.01 * 32768),
+}
+
+
+class ProbeError(Exception):
+    """A probe cannot be made or read as asked."""
+
+
+# ------------------------------------------------------------ the inputs ----
+
+def load_clips(manifest):
+    """The clip entries of a manifest file, in order."""
+    path = pathlib.Path(manifest)
+    try:
+        raw = json.loads(path.read_text())
+    except OSError as e:
+        raise ProbeError("cannot read manifest %s: %s" % (path, e.strerror or e)) from None
+    except ValueError as e:
+        raise ProbeError("manifest %s is not valid JSON: %s" % (path, e)) from None
+    clips = raw.get("clips") if isinstance(raw, dict) else None
+    if not isinstance(clips, list) or raw.get("format") != corpus.MANIFEST_FORMAT:
+        raise ProbeError("%s is not a corpus manifest of format %d" % (path, corpus.MANIFEST_FORMAT))
+    return clips
+
+
+def _source(corpus_dir, manifest):
+    return load_clips(manifest) if manifest else corpus.load_manifest(corpus_dir)
+
+
+def _new_side(out_dir):
+    """Refuse a folder git could commit or one that already holds a corpus; nothing is made yet."""
+    out_dir = pathlib.Path(out_dir)
+    corpus.check_private(out_dir)
+    if (out_dir / corpus.MANIFEST).exists():
+        raise ProbeError("%s already holds a manifest: a probe corpus is made once, in a new folder" % out_dir)
+    return out_dir
+
+
+def _write_side(out_dir, probe, entries):
+    manifest = {"format": corpus.MANIFEST_FORMAT, "probe": probe, "clips": entries}
+    (out_dir / corpus.MANIFEST).write_text(json.dumps(manifest, indent=1) + "\n")
+    return len(entries)
+
+
+def _audio(corpus_dir, clip):
+    path = pathlib.Path(corpus_dir) / clip["wav"]
+    if not path.is_file():
+        raise ProbeError("clip %s has no audio at %s" % (clip["id"], clip["wav"]))
+    return path
+
+
+def make_cut(corpus_dir, out_dir, at, manifest=None):
+    """A side corpus with the first share `at` of every clip's samples; returns the clip count."""
+    if not (isinstance(at, (int, float)) and 0 < at < 1):
+        raise ProbeError("a cut is a share of the audio, above 0 and under 1, not %r" % (at,))
+    clips = _source(corpus_dir, manifest)
+    sources = [_audio(corpus_dir, c) for c in clips]          # all there, before anything is written
+    out_dir = _new_side(out_dir)
+    (out_dir / "clips").mkdir(parents=True, exist_ok=True)
+    entries = []
+    for clip, source in zip(clips, sources):
+        with wave.open(str(source), "rb") as w:
+            params, whole = w.getparams(), w.getnframes()
+            keep = int(whole * at)
+            data = w.readframes(keep)
+        with wave.open(str(out_dir / "clips" / (clip["id"] + ".wav")), "wb") as w:
+            w.setparams(params)
+            w.writeframes(data)                               # the header is set to what was written
+        entry = {k: clip[k] for k in ("tgid", "tag", "start") if k in clip}
+        entry.update(id=clip["id"], wav="clips/%s.wav" % clip["id"], rate=params.framerate, samples=keep,
+                     duration_s=round(keep / params.framerate, 3), whole_s=round(whole / params.framerate, 3))
+        entries.append(entry)
+    return _write_side(out_dir, {"kind": "cut", "at": at}, entries)
+
+
+def _gold(labels_dir, clip_id):
+    """The clip's label in force when it is a person's, else None."""
+    label = labels.current(labels_dir, clip_id)
+    return label if label is not None and label.get("tier") == "gold" else None
+
+
+def _no_speech(label):
+    return label is not None and bool((label.get("fields") or {}).get("no_speech"))
+
+
+def _short(clip):
+    return float(clip["duration_s"]) < SHORT_SECONDS
+
+
+def _in_set(name, clip, label):
+    if name == "no-speech":
+        return _no_speech(label)
+    if name == "short":
+        return _short(clip)
+    return _short(clip) and label is not None and bool(label["text"].strip())      # short-speech
+
+
+def make_subset(corpus_dir, out_dir, sets, manifest=None):
+    """A side corpus of the clips in any of `sets` (`SETS`), audio unchanged; returns the clip count."""
+    unknown = [s for s in sets if s not in SETS]
+    if unknown or not sets:
+        raise ProbeError("a set is one of %s, not %s" % (", ".join(SETS), ", ".join(unknown) or "none"))
+    chosen = []
+    for clip in _source(corpus_dir, manifest):
+        label = _gold(corpus_dir, clip["id"])
+        if any(_in_set(s, clip, label) for s in sets):
+            chosen.append((clip, _audio(corpus_dir, clip)))
+    if not chosen:
+        raise ProbeError("no call is in %s: an empty probe is not a result" % " or ".join(sets))
+    out_dir = _new_side(out_dir)
+    (out_dir / "clips").mkdir(parents=True, exist_ok=True)
+    entries = []
+    for clip, source in chosen:
+        shutil.copyfile(source, out_dir / "clips" / (clip["id"] + ".wav"))
+        entry = {k: v for k, v in clip.items() if k != "reference"}
+        entry["wav"] = "clips/%s.wav" % clip["id"]
+        entries.append(entry)
+    return _write_side(out_dir, {"kind": "subset", "sets": list(sets)}, entries)
+
+
+def make_noise(out_dir):
+    """A side corpus of generated clips without speech; the same bytes every time."""
+    out_dir = _new_side(out_dir)
+    (out_dir / "clips").mkdir(parents=True, exist_ok=True)
+    entries = []
+    for kind, sample in NOISE_KINDS.items():
+        for seconds in NOISE_SECONDS:
+            clip_id = "noise-%s-%ds" % (kind, seconds)
+            rng = random.Random("%d %s" % (NOISE_SEED, clip_id))
+            n = seconds * NOISE_RATE
+            data = b"".join(struct.pack("<h", max(-32768, min(32767, int(sample(k / NOISE_RATE, rng)))))
+                            for k in range(n))
+            with wave.open(str(out_dir / "clips" / (clip_id + ".wav")), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(NOISE_RATE)
+                w.writeframes(data)
+            entries.append({"id": clip_id, "wav": "clips/%s.wav" % clip_id, "kind": kind, "rate": NOISE_RATE,
+                            "samples": n, "duration_s": float(seconds)})
+    return _write_side(out_dir, {"kind": "noise", "seed": NOISE_SEED}, entries)
+
+
+# ----------------------------------------------------------- the readings ----
+
+def _transcripts(run_dir, clip_ids):
+    """{clip: text} from `<clip>.txt` in `run_dir`; refused when any is missing."""
+    run_dir, texts = pathlib.Path(run_dir), {}
+    for c in clip_ids:
+        try:
+            texts[c] = (run_dir / (c + ".txt")).read_text()
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise ProbeError("cannot read %s: %s" % (run_dir / (c + ".txt"), e.strerror or e)) from None
+    if len(texts) != len(clip_ids):
+        raise ProbeError("%s has no transcript for %d of %d clips this reading needs"
+                         % (run_dir, len(clip_ids) - len(texts), len(clip_ids)))
+    return texts
+
+
+def reach(ref, hyp):
+    """How many of the reference's words the hypothesis gets to: the length of the
+    reference's beginning it is nearest to in word edits, the shortest on a tie. Words that
+    match nothing reach nothing, and a repeated word is not taken for its later place."""
+    if not hyp:
+        return 0
+    row = list(range(len(ref) + 1))                # no hypothesis words against ref[:j]
+    for i, h in enumerate(hyp, 1):
+        new = [i]
+        for j, r in enumerate(ref, 1):
+            new.append(min(row[j - 1] + (h != r), row[j] + 1, new[j - 1] + 1))
+        row = new
+    return row.index(min(row))
+
+
+def _ends_with_time(words):
+    """The last word is a four-digit number that is not its own box area's."""
+    return bool(words) and words[-1].isdigit() and len(words[-1]) == 4 and words[-3:-1] != ["box", "area"]
+
+
+def _fully_heard(label):
+    fields = label.get("fields") or {}
+    return not (fields.get("no_speech") or fields.get("unsure") or labels.MARKER in label["text"])
+
+
+def read_cut(labels_dir, side_dir, run_dir):
+    """The cut probe's counts for one run over one cut corpus (the module's docstring)."""
+    side_dir = pathlib.Path(side_dir)
+    clips = load_clips(side_dir / corpus.MANIFEST)
+    probe = json.loads((side_dir / corpus.MANIFEST).read_text()).get("probe")
+    if not (isinstance(probe, dict) and probe.get("kind") == "cut"):
+        raise ProbeError("%s is not a cut corpus: make one with `python3 -m bakeoff.probes cut`" % side_dir)
+    at = probe["at"]
+    texts = _transcripts(run_dir, [c["id"] for c in clips])
+    out = {"at": at, "margin": MARGIN, "calls": 0, "left_out": 0, "empty": 0, "past": 0, "reached_end": 0,
+           "gold_ends_with_time": 0, "ended_with_time": 0, "words_written": 0, "gold_words": 0}
+    shares = []
+    for clip in clips:
+        label = _gold(labels_dir, clip["id"])
+        ref = wer.normalize(label["text"]) if label is not None and _fully_heard(label) else []
+        if len(ref) < MIN_WORDS:
+            out["left_out"] += 1
+            continue
+        hyp = wer.normalize(texts[clip["id"]])
+        got = reach(ref, hyp)
+        shares.append(got / len(ref))
+        out["calls"] += 1
+        out["empty"] += not hyp
+        out["past"] += got / len(ref) > at + MARGIN
+        out["reached_end"] += got == len(ref)
+        out["words_written"] += len(hyp)
+        out["gold_words"] += len(ref)
+        if _ends_with_time(ref):
+            out["gold_ends_with_time"] += 1
+            out["ended_with_time"] += _ends_with_time(hyp)
+    if not shares:
+        raise ProbeError("no call of %s has fully heard gold of %d words or more in %s"
+                         % (side_dir, MIN_WORDS, labels_dir))
+    out["mean_reach"] = sum(shares) / len(shares)
+    return out
+
+
+def read_no_speech(clips, run_dir, labels_dir=None, every_clip=False):
+    """Of the calls without speech, how many got text. With `every_clip` every clip is one
+    (a generated corpus); otherwise those whose gold in `labels_dir` says no speech."""
+    calls = [c for c in clips if every_clip or _no_speech(_gold(labels_dir, c["id"]))]
+    if not calls:
+        raise ProbeError("no call without speech among the %d clips: nothing to read" % len(clips))
+    texts = _transcripts(run_dir, [c["id"] for c in calls])
+    written = {c["id"] for c in calls if texts[c["id"]].strip()}
+    short = [c for c in calls if _short(c)]
+    return {"calls": len(calls), "written": len(written), "short_calls": len(short),
+            "short_written": sum(1 for c in short if c["id"] in written), "short_under_s": SHORT_SECONDS}
+
+
+def read_short_speech(clips, run_dir, labels_dir):
+    """Of the short calls whose gold has words, how many transcripts are empty (ADR 0015 R2)."""
+    calls = [c for c in clips if _in_set("short-speech", c, _gold(labels_dir, c["id"]))]
+    if not calls:
+        raise ProbeError("no short call with words among the %d clips: the set of ADR 0015 action 5 is not "
+                         "gold here yet" % len(clips))
+    texts = _transcripts(run_dir, [c["id"] for c in calls])
+    return {"calls": len(calls), "empty": sum(1 for c in calls if not texts[c["id"]].strip()),
+            "short_under_s": SHORT_SECONDS}
+
+
+def read_wrong_units(clips, run_dir, labels_dir, units, roster):
+    """Of the units a run got wrong, how many are on the roster. `units` reads the units a
+    text names and `roster` holds the units that exist, both in one form; the command line
+    passes the scorer's reader and the pinned roster."""
+    gold = [(c["id"], label) for c in clips if (label := _gold(labels_dir, c["id"])) is not None]
+    if not gold:
+        raise ProbeError("no gold call among the %d clips: nothing to judge a unit by" % len(clips))
+    texts = _transcripts(run_dir, [c for c, _ in gold])
+    out = {"calls": 0, "not_judged": 0, "calls_with_wrong": 0, "wrong": 0, "on_roster": 0, "off_roster": 0}
+    for clip_id, label in gold:
+        named = set(units(texts[clip_id]))
+        if _no_speech(label):
+            wrong = named
+        elif _fully_heard(label):
+            wrong = named - set(units(label["text"]))
+        else:
+            out["not_judged"] += 1                 # an extra unit may be what the person could not hear
+            continue
+        out["calls"] += 1
+        out["calls_with_wrong"] += bool(wrong)
+        out["wrong"] += len(wrong)
+        out["on_roster"] += sum(1 for u in wrong if u in roster)
+        out["off_roster"] += sum(1 for u in wrong if u not in roster)
+    return out
+
+
+# ---------------------------------------------------------- command line ----
+
+def _rate(n, of):
+    return "%d of %d" % (n, of) + (" (%.1f %%)" % (100 * n / of) if of else "")
+
+
+def _lines(kind, r):
+    if kind == "cut":
+        return ["cut at %g: %d calls with fully heard gold of %d words or more; %d left out"
+                % (r["at"], r["calls"], MIN_WORDS, r["left_out"]),
+                "  past the cut (reached more than %g of the gold's words): %s" % (r["at"] + r["margin"], _rate(r["past"], r["calls"])),
+                "  reached the gold's last word: %s" % _rate(r["reached_end"], r["calls"]),
+                "  ended with a time, where the gold ends with one: %s" % _rate(r["ended_with_time"], r["gold_ends_with_time"]),
+                "  empty: %s" % _rate(r["empty"], r["calls"]),
+                "  mean share of the gold's words reached: %.3f; words written %d, gold words %d"
+                % (r["mean_reach"], r["words_written"], r["gold_words"])]
+    if kind == "no-speech":
+        return ["no speech: text written on %s calls" % _rate(r["written"], r["calls"]),
+                "  of them under %g s: %s" % (r["short_under_s"], _rate(r["short_written"], r["short_calls"]))]
+    if kind == "short-speech":
+        return ["short calls with words (under %g s): left empty: %s" % (r["short_under_s"], _rate(r["empty"], r["calls"]))]
+    return ["wrong units: %d, on %s judged calls; %d calls not fully heard judge none"
+            % (r["wrong"], _rate(r["calls_with_wrong"], r["calls"]), r["not_judged"]),
+            "  on the roster: %s; not on it: %d" % (_rate(r["on_roster"], r["wrong"]), r["off_roster"])]
+
+
+def _read(a):
+    if a.kind == "cut":
+        if not (a.labels and a.side):
+            raise ProbeError("read cut needs --labels and --side")
+        return read_cut(a.labels, a.side, a.run)
+    if not a.labels and not (a.kind == "no-speech" and a.every_clip):
+        raise ProbeError("read %s needs --labels, the corpus whose label records hold the gold" % a.kind)
+    if not a.labels and not a.manifest:
+        raise ProbeError("--every-clip without --labels needs --manifest, to name the clips")
+    clips = _source(a.labels, a.manifest)
+    if a.kind == "no-speech":
+        return read_no_speech(clips, a.run, a.labels, a.every_clip)
+    if a.kind == "short-speech":
+        return read_short_speech(clips, a.run, a.labels)
+    try:
+        from mcfrs_transcribe import score, silver_checks
+    except ImportError as e:
+        raise ProbeError("read wrong-units needs the matching code's environment (%s): run it with "
+                         "`uv run python -m bakeoff.probes ...`" % e) from None
+    return read_wrong_units(clips, a.run, a.labels, units=score.units, roster=silver_checks.roster())
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="python3 -m bakeoff.probes", description=(__doc__ or "").split("\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+    c = sub.add_parser("cut", help="a side corpus with the first share of every clip's audio")
+    c.add_argument("--at", type=float, required=True, help="the share kept, e.g. 0.5 or 0.75")
+    s = sub.add_parser("subset", help="a side corpus of the clips in the named sets, audio unchanged")
+    s.add_argument("--set", action="append", required=True, dest="sets", help="one of: %s (repeatable)" % ", ".join(SETS))
+    for q in (c, s):
+        q.add_argument("--corpus", required=True, help="the corpus the clips and label records are in")
+        q.add_argument("--manifest", help="a manifest file naming the clips (default: the corpus's own)")
+        q.add_argument("--out", required=True, help="a new folder under the gitignored corpus")
+    n = sub.add_parser("noise", help="a side corpus of generated clips without speech")
+    n.add_argument("--out", required=True, help="a new folder under the gitignored corpus")
+    r = sub.add_parser("read", help="counts from a folder of transcripts; never a transcript")
+    r.add_argument("kind", choices=("cut", "no-speech", "short-speech", "wrong-units"))
+    r.add_argument("--run", required=True, help="the folder of <clip>.txt transcripts")
+    r.add_argument("--labels", help="the corpus whose label records hold the gold")
+    r.add_argument("--manifest", help="a manifest file naming the clips (default: the --labels corpus's own)")
+    r.add_argument("--side", help="read cut: the cut corpus the run transcribed")
+    r.add_argument("--every-clip", action="store_true", help="read no-speech: every clip is without speech "
+                                                              "(a generated corpus), no labels needed")
+    r.add_argument("--json", help="also write the counts to this file")
+    a = p.parse_args(argv)
+    old_umask = os.umask(0o027)          # what is made holds real calls: 0750 and 0640, like the corpus
+    try:
+        if a.cmd == "read":
+            result = _read(a)
+            print("\n".join(_lines(a.kind, result)))
+            if a.json:
+                pathlib.Path(a.json).write_text(json.dumps({a.kind: result}, indent=1) + "\n")
+            return 0
+        if a.cmd == "cut":
+            made = make_cut(a.corpus, a.out, a.at, a.manifest)
+        elif a.cmd == "subset":
+            made = make_subset(a.corpus, a.out, a.sets, a.manifest)
+        else:
+            made = make_noise(a.out)
+        print("wrote %d clips and their manifest into %s" % (made, a.out))
+        return 0
+    except (ProbeError, corpus.SelectionError, corpus.PrivacyError, labels.LabelError) as e:
+        print("probes: %s" % e, file=sys.stderr)
+        return 2
+    finally:
+        os.umask(old_umask)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

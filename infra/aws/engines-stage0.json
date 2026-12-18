@@ -1,0 +1,274 @@
+{
+ "about": "What stage 0 serves, for bakeoff.machine_run (ADR 0015 section 4, \"Stage 0\", and follow-up action 14). A template like engine-checkpoint.json: fill in STAGE0_NAME (b0 for qwen3-asr-p25-0.6B as it is, or an arm's name) and STAGE0_MODEL (a model folder: {asr}/models/qwen3-asr-p25-0.6b, or a checkpoint) with sed, then pick entries with --engine. Every entry is served as section 4 holds fixed: bakeoff.serve on the qwen backend, 512 new tokens, English forced except in the language-open entry, token scores kept beside each transcript in runs/<engine>/out/<clip>.scores.json. The context entries read {corpus}/context/ten.json and {corpus}/context/roster.json, which map clip ID to that call's context words (bakeoff/client.py); the files are inputs, made elsewhere. The windows entries are for the stock models only (ADR 0015 F18). Not in engines-gpu.json, whose every entry a plain run transcribes.",
+ "engines": [
+  {
+   "name": "STAGE0_NAME-run1",
+   "port": 18031,
+   "timeout_s": 120,
+   "server": [
+    "env",
+    "-u",
+    "LD_LIBRARY_PATH",
+    "{asr}/venv-qwen/bin/python",
+    "-m",
+    "bakeoff.serve",
+    "--backend",
+    "qwen",
+    "--model",
+    "STAGE0_MODEL",
+    "--port",
+    "{port}",
+    "--language",
+    "English",
+    "--max-new-tokens",
+    "512",
+    "--token-scores"
+   ],
+   "client": [
+    "--scores",
+    "{out}.scores.json"
+   ],
+   "notes": "B0 (or a checkpoint): as it is, first run"
+  },
+  {
+   "name": "STAGE0_NAME-run2",
+   "port": 18032,
+   "timeout_s": 120,
+   "server": [
+    "env",
+    "-u",
+    "LD_LIBRARY_PATH",
+    "{asr}/venv-qwen/bin/python",
+    "-m",
+    "bakeoff.serve",
+    "--backend",
+    "qwen",
+    "--model",
+    "STAGE0_MODEL",
+    "--port",
+    "{port}",
+    "--language",
+    "English",
+    "--max-new-tokens",
+    "512",
+    "--token-scores"
+   ],
+   "client": [
+    "--scores",
+    "{out}.scores.json"
+   ],
+   "notes": "the same again: the difference from run1 is the noise between identical models"
+  },
+  {
+   "name": "STAGE0_NAME-context-ten",
+   "port": 18033,
+   "timeout_s": 120,
+   "server": [
+    "env",
+    "-u",
+    "LD_LIBRARY_PATH",
+    "{asr}/venv-qwen/bin/python",
+    "-m",
+    "bakeoff.serve",
+    "--backend",
+    "qwen",
+    "--model",
+    "STAGE0_MODEL",
+    "--port",
+    "{port}",
+    "--language",
+    "English",
+    "--max-new-tokens",
+    "512",
+    "--token-scores"
+   ],
+   "client": [
+    "--scores",
+    "{out}.scores.json",
+    "--context-file",
+    "{corpus}/context/ten.json",
+    "--clip",
+    "{clip}"
+   ],
+   "notes": "S3: each call's own context words, from context/ten.json in the corpus"
+  },
+  {
+   "name": "STAGE0_NAME-context-roster",
+   "port": 18034,
+   "timeout_s": 120,
+   "server": [
+    "env",
+    "-u",
+    "LD_LIBRARY_PATH",
+    "{asr}/venv-qwen/bin/python",
+    "-m",
+    "bakeoff.serve",
+    "--backend",
+    "qwen",
+    "--model",
+    "STAGE0_MODEL",
+    "--port",
+    "{port}",
+    "--language",
+    "English",
+    "--max-new-tokens",
+    "512",
+    "--token-scores"
+   ],
+   "client": [
+    "--scores",
+    "{out}.scores.json",
+    "--context-file",
+    "{corpus}/context/roster.json",
+    "--clip",
+    "{clip}"
+   ],
+   "notes": "S3's control: one list for every call, from context/roster.json in the corpus"
+  },
+  {
+   "name": "STAGE0_NAME-language-open",
+   "port": 18035,
+   "timeout_s": 120,
+   "server": [
+    "env",
+    "-u",
+    "LD_LIBRARY_PATH",
+    "{asr}/venv-qwen/bin/python",
+    "-m",
+    "bakeoff.serve",
+    "--backend",
+    "qwen",
+    "--model",
+    "STAGE0_MODEL",
+    "--port",
+    "{port}",
+    "--max-new-tokens",
+    "512",
+    "--token-scores"
+   ],
+   "client": [
+    "--scores",
+    "{out}.scores.json"
+   ],
+   "notes": "S4: the language not forced"
+  },
+  {
+   "name": "s1-qwen3-asr-0.6b",
+   "port": 18036,
+   "timeout_s": 120,
+   "server": [
+    "env",
+    "-u",
+    "LD_LIBRARY_PATH",
+    "{asr}/venv-qwen/bin/python",
+    "-m",
+    "bakeoff.serve",
+    "--backend",
+    "qwen",
+    "--model",
+    "{asr}/models/qwen3-asr-0.6b",
+    "--port",
+    "{port}",
+    "--language",
+    "English",
+    "--max-new-tokens",
+    "512",
+    "--token-scores"
+   ],
+   "client": [
+    "--scores",
+    "{out}.scores.json"
+   ],
+   "notes": "S1: stock Qwen/Qwen3-ASR-0.6B as it is"
+  },
+  {
+   "name": "s2-qwen3-asr-1.7b",
+   "port": 18037,
+   "timeout_s": 120,
+   "server": [
+    "env",
+    "-u",
+    "LD_LIBRARY_PATH",
+    "{asr}/venv-qwen/bin/python",
+    "-m",
+    "bakeoff.serve",
+    "--backend",
+    "qwen",
+    "--model",
+    "{asr}/models/qwen3-asr-1.7b",
+    "--port",
+    "{port}",
+    "--language",
+    "English",
+    "--max-new-tokens",
+    "512",
+    "--token-scores"
+   ],
+   "client": [
+    "--scores",
+    "{out}.scores.json"
+   ],
+   "notes": "S2: stock Qwen/Qwen3-ASR-1.7B as it is"
+  },
+  {
+   "name": "s5-qwen3-asr-0.6b-windows",
+   "port": 18038,
+   "timeout_s": 120,
+   "server": [
+    "env",
+    "-u",
+    "LD_LIBRARY_PATH",
+    "{asr}/venv-qwen/bin/python",
+    "-m",
+    "bakeoff.serve",
+    "--backend",
+    "qwen",
+    "--model",
+    "{asr}/models/qwen3-asr-0.6b",
+    "--port",
+    "{port}",
+    "--language",
+    "English",
+    "--max-new-tokens",
+    "512",
+    "--token-scores",
+    "--encoder-windows"
+   ],
+   "client": [
+    "--scores",
+    "{out}.scores.json"
+   ],
+   "notes": "S5: S1 with the encoder's windows applied by block mask"
+  },
+  {
+   "name": "s5-qwen3-asr-1.7b-windows",
+   "port": 18039,
+   "timeout_s": 120,
+   "server": [
+    "env",
+    "-u",
+    "LD_LIBRARY_PATH",
+    "{asr}/venv-qwen/bin/python",
+    "-m",
+    "bakeoff.serve",
+    "--backend",
+    "qwen",
+    "--model",
+    "{asr}/models/qwen3-asr-1.7b",
+    "--port",
+    "{port}",
+    "--language",
+    "English",
+    "--max-new-tokens",
+    "512",
+    "--token-scores",
+    "--encoder-windows"
+   ],
+   "client": [
+    "--scores",
+    "{out}.scores.json"
+   ],
+   "notes": "S5: S2 with the encoder's windows applied by block mask"
+  }
+ ]
+}

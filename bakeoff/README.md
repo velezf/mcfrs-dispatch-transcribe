@@ -94,6 +94,8 @@ corpus/
   runs/<engine>/<clip>.txt       transcript (only when the clip's status is ok)
   runs/<engine>/<clip>.fields.json   matched fields of that transcript (matching step)
   runs/<engine>/out/             the engine's own files, stdout and stderr per clip
+  runs/<engine>/out/<clip>.scores.json   the model's token scores for that transcript, where the
+                                 engine was run to keep them ("Resident-model engines")
   labels/<clip>.jsonl            label records: engine transcripts and label revisions,
                                  appended, never rewritten (format: bakeoff/labels.py)
   datasets/<build>/              one dataset build: Qwen JSONL, NeMo manifests, stats.json
@@ -120,7 +122,8 @@ running it, so stale fields are never scored against a new transcript.
 - `command`: argv list, run without a shell. Placeholders (the list is `PLACEHOLDERS`
   in `bakeoff/engines.py`): `{wav}` the clip's audio, absolute path; `{out}` an output
   path stem for this clip under `runs/<name>/out/`; `{out_dir}` that directory;
-  `{clip}` the clip ID. Any other `{lowercase}` is a config error; other braces are
+  `{clip}` the clip ID; `{corpus}` the corpus folder, for a file that goes with the
+  corpus. Any other `{lowercase}` is a config error; other braces are
   left alone. For environment variables or a pipeline, put them in a wrapper script.
 - `transcript`: `"stdout"` (default), or a path template such as `"{out}.txt"` for an
   engine that writes a file. The file is deleted before each clip runs; if the engine
@@ -160,6 +163,57 @@ running service would see. Peak RSS covers only the client, so read GPU
 memory with `nvidia-smi` during the run. The server's own transcription time
 for each clip is in its reply (`infer_s`), and `GET /health` counts the clips
 it has transcribed.
+
+What stage 0 of the training bake-off needs (ADR 0015 action 14); each is off unless
+asked for, and without them the server, the client and the transcripts are as before.
+The docstrings of `bakeoff/serve.py` and `bakeoff/client.py` are the statement of each:
+
+- **Context words for a call.** `python3 -m bakeoff.client URL {wav} --context-file
+  FILE --clip {clip}` sends the words FILE gives for the clip (JSON, clip ID to a list of
+  words; `"*"` for every other clip). The qwen backend gives them to the model as
+  context: words, never an instruction. A clip the file does not cover fails, and so
+  does a server that does not answer that it used them. Which words is decided where
+  the file is made.
+- **The language not forced.** Start the server without `--language`.
+- **Token scores.** `python3 -m bakeoff.serve ... --token-scores` returns each token's
+  log-probability and the entropy of the model's choice; the client's `--scores
+  {out}.scores.json` files them under `runs/<engine>/out/`. The transcript files do
+  not change. The file holds the call's words: it is as private as the transcript.
+- **The encoder's windows.** `--encoder-windows` applies the qwen audio encoder's
+  windows by the library's own block mask (ADR 0015 F18). Read in the library's code
+  and tested with stand-ins; not yet run on a GPU.
+
+In a machine's engine list (`bakeoff/machine_run.py`) a server engine's `client` key
+holds those client arguments; `infra/aws/engines-stage0.json` is the list for stage 0.
+
+## Probes
+
+`python3 -m bakeoff.probes` asks what a model writes where there is nothing to hear
+(ADR 0013 decision 12; ADR 0015 action 14). Its docstring is the statement of what each
+probe counts and of its limits.
+
+```
+python3 -m bakeoff.probes cut --corpus corpus/label --manifest corpus/label/datasets/v1/dev.manifest.json --at 0.5 --out corpus/probe-cut50
+python3 -m bakeoff.probes subset --corpus corpus/label --set no-speech --set short --out corpus/probe-quiet
+python3 -m bakeoff.probes noise --out corpus/probe-noise
+python3 -m bakeoff.probes read cut --labels corpus/label --side corpus/probe-cut50 --run corpus/probe-cut50/runs/<engine>
+python3 -m bakeoff.probes read no-speech --labels corpus/label --run <folder of transcripts>
+python3 -m bakeoff.probes read short-speech --labels corpus/label --run <folder of transcripts>
+uv run python -m bakeoff.probes read wrong-units --labels corpus/label --run <folder of transcripts>
+```
+
+- **The first three make side corpora** (a manifest and clips) that the harness
+  transcribes like any corpus: every clip cut at a share of its length; the clips
+  without speech or the short ones; generated noise. They hold real calls, so they go
+  under the gitignored corpus and are refused elsewhere.
+- **The readings print counts and rates only,** never a transcript: text past a cut,
+  text on calls without speech, short calls with words left empty, and how many of the
+  wrong units are on the roster. A transcript a reading needs and does not find is
+  refused.
+- **The short-speech reading** reads gold label records of calls under `SHORT_SECONDS`
+  (`bakeoff/dataset.py`). The set itself is corrected by a person (ADR 0015 action 5).
+- **The wrong-units reading** uses the scorer's unit reader and the pinned roster, so it
+  alone needs `uv run`.
 
 ## Scoring
 

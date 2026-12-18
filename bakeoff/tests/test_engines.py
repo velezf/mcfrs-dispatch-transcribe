@@ -377,6 +377,16 @@ class RunEngine(TempCase):
         self.assertEqual(argv, [str((self.corpus / "clips" / "c1.wav").resolve()),
                                 str(run / "out" / "c1"), str(run / "out"), "c1"])
 
+    def test_the_corpus_placeholder_is_the_corpus_folder(self):
+        # for a file that goes with the corpus, such as each call's context words
+        e = self.engine("""
+            import sys
+            print(sys.argv[1])
+        """, args=("{corpus}/context/words.json",))
+        engines.run_engine(e, self.corpus, self.CLIPS[:1])
+        self.assertEqual((self.corpus / "runs" / "fake" / "c1.txt").read_text().strip(),
+                         str(self.corpus.resolve() / "context" / "words.json"))
+
     def test_missing_clip_audio_is_an_error_for_that_clip(self):
         (self.corpus / "clips" / "c1.wav").unlink()
         e = self.engine("print('fine')\n")

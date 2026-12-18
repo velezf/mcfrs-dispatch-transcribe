@@ -23,6 +23,7 @@ The protocol, the identity and the machines are `docs/adr/0007-aws-bakeoff-proto
 | `recipe_plan.py` | The bake-off of training recipes as commands: the dataset builds to make on the Pi and one plan per fold for `train-run.sh`. Its `ARMS` is the statement of the arms. |
 | `remote-step.sh` | Sourced by `run-job.sh` and `train-job.sh`: long steps run detached on the instance, so a dropped connection delays a job and does not fail it. |
 | `engines-gpu.json`, `engines-arm.json` | Each machine's engine list for `python3 -m bakeoff.machine_run`. |
+| `engines-stage0.json` | What stage 0 of the training bake-off serves (ADR 0015 section 4 and action 14), as a template like `engine-checkpoint.json`: the model as it is, twice; with each call's context words and with one list for every call; with the language not forced; the two stock models, and the same with the encoder's windows applied. Fill in `STAGE0_NAME` and `STAGE0_MODEL` with sed and pick entries with `--engine`. Every entry keeps token scores beside its transcripts. The context files it reads from the corpus (`context/ten.json`, `context/roster.json`) are inputs made elsewhere. Tested with stand-ins; not run on a GPU yet. |
 | `hf_fetch.py` | Downloads model files at a pinned revision (stdlib only). |
 
 From the Mac:
