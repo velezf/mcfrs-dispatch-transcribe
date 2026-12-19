@@ -91,7 +91,7 @@ class FakeBench:
     """What gate_memory touches, with a card whose peak grows by 1 GB each optimizer step."""
     cuda = True
 
-    def __init__(self, first_gb):
+    def __init__(self, first_gb, fails_at=None, error=None):
         bench = self
         self.steps, self.first_gb = 0, first_gb
 
@@ -106,7 +106,10 @@ class FakeBench:
 
         class Optimizer:
             def __init__(self, params, lr): pass
-            def step(self): bench.steps += 1
+            def step(self):
+                if fails_at is not None and bench.steps + 1 == fails_at:
+                    raise error
+                bench.steps += 1
             def zero_grad(self, set_to_none=True): pass
 
         class Loss:
@@ -165,3 +168,92 @@ class TestMemoryGate(unittest.TestCase):
         bench.cuda = False
         self.assertFalse(self.gates.gate_memory(bench, self.rows, 2, None, False, steps=3)["pass"])
         self.assertTrue(self.gates.gate_memory(bench, self.rows, 2, None, True, steps=3)["pass"])
+
+
+class OutOfMemory(RuntimeError):
+    """As torch.OutOfMemoryError is: a RuntimeError of its own class."""
+
+
+class TestAGateThatRunsOutOfMemory(unittest.TestCase):
+    """ADR 0015, M2: the 1.7B model may not fit the card at batch 8. Its gate is there to say
+    so: a traceback and no gates.json says nothing of how far it got (Frank, 2026-12-18: it
+    must fail safe)."""
+    def setUp(self):
+        self.gates = tool("rehearsal_gates")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.rows = []
+        for i in range(4):
+            wav = pathlib.Path(self.tmp.name) / ("c%d.wav" % i)
+            write_wav(wav, seconds=1 + i)
+            self.rows.append({"audio": str(wav), "text": "x"})
+
+    def bench(self, error, fails_at=2):
+        bench = FakeBench(first_gb=40.0, fails_at=fails_at, error=error)
+        bench.torch.OutOfMemoryError = OutOfMemory
+        return bench
+
+    def test_running_out_of_memory_is_a_failed_gate_with_what_it_reached(self):
+        result = self.gates.gate_memory(self.bench(OutOfMemory("CUDA out of memory. Tried to allocate 2.00 GiB")),
+                                        self.rows, 2, 35.6, False, steps=3)
+        self.assertFalse(result["pass"])
+        self.assertTrue(result["out_of_memory"])
+        self.assertEqual(result["optimizer_steps_done"], 1)
+        self.assertEqual(result["peak_gb_after_first_step"], 40.0)
+        self.assertEqual(result["peak_gb"], 40.0)
+        self.assertEqual(result["batch"], 2)
+        self.assertEqual(result["trainable_parameters"], 10)
+
+    def test_running_out_before_the_first_step_ends_is_a_failed_gate_too(self):
+        result = self.gates.gate_memory(self.bench(OutOfMemory("CUDA out of memory."), fails_at=1), self.rows, 2, 35.6, False, steps=3)
+        self.assertFalse(result["pass"])
+        self.assertTrue(result["out_of_memory"])
+        self.assertEqual(result["optimizer_steps_done"], 0)
+        self.assertIsNone(result["peak_gb_after_first_step"])
+
+    def test_an_older_library_says_it_in_a_plain_runtime_error(self):
+        bench = self.bench(RuntimeError("CUDA out of memory. Tried to allocate 20.00 MiB"))
+        del bench.torch.OutOfMemoryError
+        self.assertTrue(self.gates.gate_memory(bench, self.rows, 2, 35.6, False, steps=3)["out_of_memory"])
+
+    def test_another_error_is_not_swallowed(self):
+        with self.assertRaisesRegex(RuntimeError, "shape mismatch"):
+            self.gates.gate_memory(self.bench(RuntimeError("shape mismatch")), self.rows, 2, 35.6, False, steps=3)
+
+    def test_a_gate_that_fits_says_it_did_not_run_out(self):
+        result = self.gates.gate_memory(FakeBench(first_gb=10.0), self.rows, 2, 35.6, False, steps=3)
+        self.assertFalse(result["out_of_memory"])
+        self.assertEqual(result["optimizer_steps_done"], 3)
+
+    def test_the_overfit_gate_is_not_run_on_a_model_that_did_not_fit(self):
+        ran = []
+        memory = {"pass": False, "out_of_memory": True}
+        result = self.gates.overfit_unless_out_of_memory(memory, lambda: ran.append(1) or {"pass": True})
+        self.assertEqual(ran, [])
+        self.assertFalse(result["pass"])
+        self.assertIn("out of memory", result["not_run"])
+        self.assertEqual(self.gates.overfit_unless_out_of_memory({"pass": True, "out_of_memory": False}, lambda: {"pass": True}),
+                         {"pass": True})
+
+    def test_the_lines_say_out_of_memory_and_that_the_overfit_gate_was_not_run(self):
+        memory = self.gates.gate_memory(self.bench(OutOfMemory("CUDA out of memory.")), self.rows, 2, 35.6, False, steps=3)
+        report = {"padding": {"pass": True, "rows_starting_with_padding": 0, "rows": []}, "memory": memory,
+                  "overfit": self.gates.overfit_unless_out_of_memory(memory, None)}
+        lines = self.gates.lines(report)
+        self.assertEqual(len(lines), 4)
+        self.assertIn("FAIL", lines[1])
+        self.assertIn("ran out of memory at optimizer step 2 of 3", lines[1])
+        self.assertIn("40.0 GB", lines[1])
+        self.assertIn("not run", lines[2])
+        self.assertEqual(lines[3], "[gate] A GATE FAILED")
+
+    def test_the_lines_of_gates_that_passed_are_as_they_were(self):
+        memory = self.gates.gate_memory(FakeBench(first_gb=10.0), self.rows, 2, 35.6, False, steps=3)
+        overfit = {"pass": True, "calls": 10, "steps": 40, "learning_rate": 1e-4, "loss_before": 2.0, "loss_after": 0.05,
+                   "token_accuracy_before": 0.5, "token_accuracy_after": 0.99}
+        lines = self.gates.lines({"padding": {"pass": True, "rows_starting_with_padding": 0, "rows": []},
+                                  "memory": memory, "overfit": overfit})
+        self.assertIn("longest batch: PASS; 2 calls of 3 to 4 s; after the first optimizer step 10.0 GB, peak over 3 steps 12.0 GB, "
+                      "limit 35.6 GB; 10 trainable parameters in torch.float32", lines[1])
+        self.assertIn("ten-call overfit: PASS; 10 calls, 40 steps at 0.0001; loss 2.000 to 0.050", lines[2])
+        self.assertEqual(lines[3], "[gate] ALL GATES PASSED")
