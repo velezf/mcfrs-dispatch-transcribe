@@ -228,8 +228,18 @@ In short:
 - **The other seven steps were run by hand after that failure,** on the same instance and
   under the same cap, because they train nothing. Frank was told at once.
 
+**The padding check was fixed that afternoon** (`fix/padding-check-few-tokens`, merged, written
+in the main thread, COMPLETED): it judges the shortest, the middle and the longest call with at
+least 20 label tokens and names any it passes over. Fed the session's own losses, the old
+check fails as it did and the new one passes. **Owed:** the gate run again on a GPU, as the
+first step of section 4's run, which stops on it.
+
+**ADR 0016 (PROPOSED)** records what that session showed, Frank's word that going on after
+the failed gate was right, the four routes for M2 with what a bigger card would take, and ten
+questions for research with the cheapest test of each.
+
 **Not started:** making the two ten-unit files; the builds for `mcfrs-asr-3` (P6: after the
-listening); the fix to the padding check.
+listening).
 
 **Labeling update 10** (`mcfrs-asr-label-10`, 2026-12-19 08:17 to 09:20 Eastern, one
 `g6.xlarge` from the kept image, ended by itself):
