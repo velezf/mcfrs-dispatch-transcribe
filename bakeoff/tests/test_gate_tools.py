@@ -257,3 +257,116 @@ class TestAGateThatRunsOutOfMemory(unittest.TestCase):
                       "limit 35.6 GB; 10 trainable parameters in torch.float32", lines[1])
         self.assertIn("ten-call overfit: PASS; 10 calls, 40 steps at 0.0001; loss 2.000 to 0.050", lines[2])
         self.assertEqual(lines[3], "[gate] ALL GATES PASSED")
+
+
+class Leading:
+    """What gate_padding asks of a batch's attention mask: how many rows start with padding."""
+    def __init__(self, n): self.n = n
+    def __getitem__(self, key): return self
+    def __eq__(self, other): return self
+    def sum(self): return self.n
+
+
+class PaddingBench:
+    """What gate_padding touches: label tokens and losses by a row's audio path, alone and in a batch."""
+    def __init__(self, tokens, alone, together, leading=0):
+        self.tokens, self.alone, self.together, self.leading, self.batches = tokens, alone, together, leading, []
+
+    def batch(self, rows):
+        self.batches.append([r["audio"] for r in rows])
+        return {"attention_mask": Leading(self.leading), "rows": rows}
+
+    def per_row(self, batch):
+        losses = self.alone if len(batch["rows"]) == 1 else self.together
+        return [(losses[r["audio"]], self.tokens[r["audio"]], 1.0) for r in batch["rows"]]
+
+    def target_tokens(self, row):
+        return self.tokens[row["audio"]]
+
+
+class TestThePaddingCheckAndRowsWithFewLabelTokens(unittest.TestCase):
+    """2026-12-19, run mcfrs-asr-4: the longest training call was one without speech, 4 label tokens.
+    Its mean loss was 1.443 alone and 1.506 in the batch, where it is not padded at all; the two
+    padded rows agreed within 0.008. A mean over 4 tokens moves with bfloat16 arithmetic far more
+    than one over 40, so such a row is no measure of what padding does (docs/first-session-2026-12-19.md)."""
+    def setUp(self):
+        self.gates = tool("rehearsal_gates")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.rows = []
+        for i in range(7):                                              # by length, as rows_by_length gives them
+            wav = pathlib.Path(self.tmp.name) / ("c%d.wav" % i)
+            write_wav(wav, seconds=1 + i)
+            self.rows.append({"audio": str(wav), "text": "x"})
+        self.path = [r["audio"] for r in self.rows]
+
+    def pick(self, tokens, least=20):
+        three, passed = self.gates.padding_rows(self.rows, lambda row: tokens[self.path.index(row["audio"])], least)
+        return [self.path.index(r["audio"]) for r in three], [self.path.index(r["audio"]) for r in passed]
+
+    def test_the_shortest_the_middle_and_the_longest_call_when_each_has_enough_label_tokens(self):
+        self.assertEqual(self.pick([43, 30, 30, 63, 30, 30, 79]), ([0, 3, 6], []))
+
+    def test_a_longest_call_with_few_label_tokens_gives_way_to_the_next_longest_and_is_named(self):
+        self.assertEqual(self.pick([43, 30, 30, 63, 30, 30, 4]), ([0, 3, 5], [6]))
+        self.assertEqual(self.pick([43, 30, 30, 63, 30, 4, 4]), ([0, 3, 4], [6, 5]))
+
+    def test_a_shortest_or_a_middle_call_with_few_gives_way_to_its_neighbour(self):
+        self.assertEqual(self.pick([4, 30, 30, 63, 30, 30, 79]), ([1, 3, 6], [0]))
+        self.assertEqual(self.pick([43, 30, 30, 4, 30, 30, 79]), ([0, 4, 6], [3]))       # the longer neighbour first
+        self.assertEqual(self.pick([43, 30, 30, 4, 4, 30, 79]), ([0, 2, 6], [3, 4]))
+
+    def test_no_call_is_taken_twice(self):
+        three, _ = self.pick([43, 4, 4, 4, 4, 30, 79])
+        self.assertEqual(three, [0, 5, 6])
+        self.assertEqual(len(set(three)), 3)
+
+    def test_fewer_than_three_calls_with_enough_label_tokens_is_no_check(self):
+        with self.assertRaisesRegex(self.gates.TooFewRows, "2 of 7"):
+            self.pick([43, 4, 4, 4, 4, 4, 79])
+
+    def bench(self, tokens, alone, together, **kw):
+        by = lambda values: dict(zip(self.path, values))
+        return PaddingBench(by(tokens), by(alone), by(together), **kw)
+
+    def test_the_gate_judges_the_rows_with_enough_tokens_and_records_the_one_it_passed_over(self):
+        # the losses of 2026-12-19 on the three rows first taken; the next longest agrees as the others do
+        bench = self.bench([43, 30, 30, 63, 30, 79, 4], [1.156, 1, 1, 0.962, 1, 0.555, 1.443], [1.164, 1, 1, 0.968, 1, 0.558, 1.506])
+        result = self.gates.gate_padding(bench, self.rows, 0.03)
+        self.assertTrue(result["pass"])
+        self.assertEqual([r["target_tokens"] for r in result["rows"]], [43, 63, 79])
+        self.assertEqual(result["passed_over"], [{"seconds": 7.0, "target_tokens": 4}])
+        self.assertEqual(result["least_tokens"], 20)
+        self.assertEqual(bench.batches[0], [self.path[0], self.path[3], self.path[5]])       # the batch is the judged rows
+
+    def test_a_row_with_enough_tokens_whose_loss_moves_still_fails_the_gate(self):
+        bench = self.bench([43, 30, 30, 63, 30, 30, 79], [1.156, 1, 1, 0.962, 1, 1, 0.555], [1.164, 1, 1, 0.968, 1, 1, 0.655])
+        self.assertFalse(self.gates.gate_padding(bench, self.rows, 0.03)["pass"])
+        leading = self.bench([43, 30, 30, 63, 30, 30, 79], [1] * 7, [1] * 7, leading=1)
+        self.assertFalse(self.gates.gate_padding(leading, self.rows, 0.03)["pass"])           # a row that starts with padding
+
+    def test_too_few_such_rows_is_a_failed_gate_that_says_so_and_not_a_crash(self):
+        bench = self.bench([43, 4, 4, 4, 4, 4, 79], [1] * 7, [1] * 7)
+        result = self.gates.gate_padding(bench, self.rows, 0.03)
+        self.assertFalse(result["pass"])
+        self.assertIn("2 of 7", result["not_judged"])
+        report = {"padding": result, "memory": self.gates.gate_memory(FakeBench(first_gb=10.0), self.rows[:4], 2, 35.6, False, steps=3),
+                  "overfit": {"pass": True, "calls": 10, "steps": 40, "learning_rate": 1e-4, "loss_before": 2.0, "loss_after": 0.05,
+                              "token_accuracy_before": 0.5, "token_accuracy_after": 0.99}}
+        lines = self.gates.lines(report)
+        self.assertIn("padding invariance: FAIL; not judged: ", lines[0])
+        self.assertEqual(lines[3], "[gate] A GATE FAILED")
+
+    def test_the_line_names_what_was_passed_over(self):
+        bench = self.bench([43, 30, 30, 63, 30, 79, 4], [1.156, 1, 1, 0.962, 1, 0.555, 1.443], [1.164, 1, 1, 0.968, 1, 0.558, 1.506])
+        padding = self.gates.gate_padding(bench, self.rows, 0.03)
+        line = self.gates.lines({"padding": padding, "memory": self.gates.gate_memory(FakeBench(first_gb=10.0), self.rows[:4], 2, 35.6, False, steps=3),
+                                 "overfit": {"pass": False, "not_run": "x"}})[0]
+        self.assertIn("padding invariance: PASS; 0 rows start with padding; supervised alone/in batch/target 43/43/43, 63/63/63, 79/79/79", line)
+        self.assertIn("1 call passed over, under 20 label tokens (4 tokens at 7 s): not judged", line)
+
+    def test_the_least_label_tokens_can_be_stated(self):
+        with self.assertRaises(SystemExit):
+            self.gates.main(["--script", "sft.py", "--model", "m", "--train", "t.jsonl", "--freeze", "none", "--weights", "fp32",
+                             "--padding-min-tokens", "many"])
+        self.assertEqual(self.gates.PADDING_MIN_TOKENS, 20)
