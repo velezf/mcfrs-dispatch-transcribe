@@ -1870,6 +1870,20 @@ By number:
   - 24: no comment upstream.
 - **Waiting on Frank's listening,** in this order: 4, 5, 9, 20, then 2 and 3, blind or not as 4
   turns out.
+  - **Action 4, the blind check, is dropped** (Frank, 2026-12-19, after typing 4 of its 40
+    calls). His reason: the point of speech recognition is that it does better than a person
+    transcribing, and a person plainly leans toward the transcript being corrected; two hours
+    of typing are not needed to prove that. This sets aside ADR 0013 decision 2 and section
+    4's P1.
+    - *What it means:* the lean of the gold toward its draft is taken as given and its size
+      is not measured. Held-out gold goes on being corrected from the plain merge of the
+      three engines (action 15), and the top-ups (2, 3) are done that way.
+    - *What Claude adds:* a transcript typed cold from radio audio is not a better truth
+      than a corrected one, so the check could not have told the draft's pull from typing
+      errors, and its rule would likely have fired on those alone. What stays open is
+      whether the lean favors arms that start from the drafting engine's own family over
+      arms that do not (M1, M2): ADR 0016, Q11.
+    - The tool stays in the repository, unused (`mcfrs_transcribe/blind_check.py`).
 - **After those:** 14, then 10, 11, 18 and 17.
 - **Open:** 12, whether a paper is a goal.
 

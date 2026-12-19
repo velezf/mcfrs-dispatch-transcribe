@@ -170,6 +170,18 @@ Each: why it matters, what is known, the cheapest test.
   calls that have one. The share that then names one station through the county's list is
   not counted yet; it needs no GPU.
 
+- **Q11. Does gold corrected from a draft favor the family of the engine that drafted it?**
+  Frank dropped the blind check on 2026-12-19 (ADR 0015, "The word given"): the lean is
+  plain, and a person typing cold is not the better reference.
+  - *Why it still matters:* one of the three engines whose merge drafts the held-out calls
+    is qwen3-asr-p25-0.6B, the start of every arm but M1 and M2. If gold keeps that
+    engine's wording where the audio leaves a choice, those arms get an edge that is not
+    theirs.
+  - *Tests that cost none of Frank's time:* score each arm on the held-out calls by how
+    much of the gold's wording the drafting engine's own transcript already had; or draft a
+    share of a new held-out day from the other two engines alone and compare arms across
+    the two shares.
+
 ## Consequences
 
 - Section 4's run cannot start until the padding check passes on the reference model: the
