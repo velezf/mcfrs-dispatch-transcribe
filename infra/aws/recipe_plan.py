@@ -3,7 +3,7 @@
 on the Pi, the plan file of one `g6e.xlarge` session for train-run.sh, and stage 2's later.
 
     python3 infra/aws/recipe_plan.py builds --run mcfrs-asr-3
-    python3 infra/aws/recipe_plan.py plan --run mcfrs-asr-3 --stats FOLDER [--context-ten FILE] > mcfrs-asr-3.plan
+    python3 infra/aws/recipe_plan.py plan --run mcfrs-asr-3 --stats FOLDER [--context-ten FILE [--context-given FILE]] > mcfrs-asr-3.plan
     python3 infra/aws/recipe_plan.py first --run mcfrs-asr-N --stats FOLDER > first.plan
     python3 infra/aws/recipe_plan.py stage2 --run mcfrs-asr-3 --stats FOLDER --arm l2 [--arm m1] > mcfrs-asr-3-stage2.plan
 
@@ -72,6 +72,12 @@ time is an estimate (`--m2-min`), so nothing waits behind it.
   (the units of the first-due station for the box area a first transcript of the call names;
   Frank, 2026-12-18), not here: give its path with `--context-ten`. Without it the steps that
   need it are printed as comment lines that say so, and the rest of the plan runs.
+- **S3 may have a second arm** (Frank, 2026-12-18): `--context-given FILE` names a second
+  ten-unit file, one in which a box area was given for the calls that have one (`bakeoff.probes
+  context ten --boxes`) where the first reads every box from a transcript. It is served
+  exactly as the first is, in steps named `s3-given` for `s3-units`, each right after the
+  first arm's own, and the two are scored in the one command. It says what knowing a call's
+  box area is worth. It needs the first arm, which it is read against.
 - **Two rules the driver does not check,** because each needs a score read on the Pi between
   steps: B0's two transcriptions more than 1 point apart stops the session, and S5 decides how
   M1 and M2 train. The plan prints the first as a command to run as soon as both are back.
@@ -332,8 +338,9 @@ def gate_line(name, run, start, words="", batch=RECIPE["batch"]):
 # transcripts of the dev calls whole (what the scoring command at the end names).
 Step = collections.namedtuple("Step", "line minutes scored")
 # What stage 0 is made for: the run, the dev calls a build names, and the two context files of S3
-# (`ten` is None when the file of each call's own units was not given).
-Session = collections.namedtuple("Session", "run calls ten roster")
+# (`ten` is None when the file of each call's own units was not given), and the second ten-unit file,
+# in which a box was given for the calls that have one (`given`; None for no second arm).
+Session = collections.namedtuple("Session", "run calls ten roster given", defaults=(None,))
 
 
 def name_of(step):
@@ -404,6 +411,26 @@ def with_ten(s, steps, readings=()):
     return [not_written(step, NO_TEN) for step in steps]
 
 
+def second_arm(s, steps, readings=()):
+    """The same steps and readings for S3's second arm, or nothing: each `s3-units` step again
+    as `s3-given`, with the file in which a box was given, needing its own arm's run."""
+    if not s.given:
+        return []
+    again = lambda text: text.replace("s3-units", "s3-given")
+    return ([Step(again(step.line).replace(" --context %s" % s.ten, " --context %s" % s.given), step.minutes, step.scored)
+             for step in steps] + [again(line) for line in readings])
+
+
+def interleaved(first, second):
+    """Each step of the first arm followed by the second arm's own, then what is left of either."""
+    out = []
+    for n, item in enumerate(first):
+        out.append(item)
+        if n < len(second) and isinstance(item, Step):
+            out.append(second[n])
+    return out + [item for item in second[len(first):]]
+
+
 def cut_probe(s, suffix, engine, model, context=None, words=" --optional"):
     """The cut probe on one model: (its steps, the lines that read them)."""
     names = ["probe-cut%d-%s" % (cut, suffix) for cut in CUTS]
@@ -460,7 +487,12 @@ def stage0(s):
     yield ("# s3-units: S3, B0 with ten or fewer context units per call, as words and never as an instruction. The words "
            "are in the file given with --context-ten, which `bakeoff.probes context ten` makes: the units of the first-due "
            "station for the box area a first transcript of the call names (Frank, 2026-12-18).")
-    yield from with_ten(s, [serve_step(s, "s3-units", WITH_TEN, P25, context=ten)])
+    units = [serve_step(s, "s3-units", WITH_TEN, P25, context=ten)]
+    yield from with_ten(s, units)
+    if s.given:
+        yield ("# s3-given: S3's second arm, served as s3-units is, with the file in which a box area was given for the "
+               "calls that have one (`context ten --boxes`). Read against s3-units, it says what knowing the box is worth.")
+    yield from second_arm(s, units)
     yield "# s3-roster: S3's control, B0 with the whole roster as every call's context, expected to fail (G7)."
     yield serve_step(s, "s3-roster", WITH_ROSTER, P25, context=s.roster)
     yield ("# s4-language: S4, B0 with the language not forced. It serves all the dev calls; the calls without speech and "
@@ -492,7 +524,8 @@ def stage0(s):
     yield reading(s, "wrong-units", "b0-1", "probe-units-b0")
     yield "# probe-cut-s3: the cut probe again with S3's context in place (R9). A cut keeps its calls' IDs, so S3's files serve it."
     steps, readings = cut_probe(s, "s3-units", WITH_TEN, P25, ten, " --optional --needs s3-units")
-    yield from with_ten(s, steps, readings)
+    again = second_arm(s, steps, readings)
+    yield from with_ten(s, interleaved(steps, again[:len(steps)]), readings + again[len(steps):])
     steps, readings = cut_probe(s, "s3-roster", WITH_ROSTER, P25, s.roster, " --optional --needs s3-roster")
     yield from steps + readings
     yield ("# probe-nospeech-s3: the no-speech probe again with S3's context in place (R9). The dev calls without speech "
@@ -500,6 +533,8 @@ def stage0(s):
     yield serve_step(s, "probe-noise-s3-roster", WITH_ROSTER, P25, "noise", s.roster, " --optional --needs s3-roster")
     if s.ten:
         yield reading(s, "no-speech", "s3-units", "s3-units.no-speech")
+    if s.given:
+        yield reading(s, "no-speech", "s3-given", "s3-given.no-speech")
     yield reading(s, "no-speech", "s3-roster", "s3-roster.no-speech")
     yield reading(s, "noise", "probe-noise-s3-roster")
     yield ("#   probe-noise-s3-units is not a step: a noise clip has no box area, and what a clip without one gets from "
@@ -513,7 +548,9 @@ def after_a0(s, checkpoint):
     yield ("# What stage 0 repeats on A0's checkpoint, %s, which a0-s1 left on the instance (--keep-weights) and these "
            "steps leave there. The dev calls themselves A0 has transcribed already: a0-s1." % checkpoint)
     yield "# s3-units-a0: S3 on A0's checkpoint, with the context units of s3-units."
-    yield from with_ten(s, [serve_step(s, "s3-units-a0", WITH_TEN, checkpoint, context=s.ten or TEN_HERE, words=words)])
+    units = [serve_step(s, "s3-units-a0", WITH_TEN, checkpoint, context=s.ten or TEN_HERE, words=words)]
+    yield from with_ten(s, units)
+    yield from second_arm(s, units)
     steps, readings = cut_probe(s, "a0", RUN1, checkpoint, words=words)
     yield "# probe-cut-a0: the cut probe on A0's checkpoint."
     yield from steps + readings
@@ -553,6 +590,12 @@ def before_launch(s):
                "transcript a labeling update left is that model's own first pass, and names the call's box area. BOX-AREAS "
                "is the county's list of box areas, a JSON file: a written box names a station only through it.")
         yield "#   python3 -m bakeoff.probes context check %s/%s --manifest %s --at-most 10" % (LABEL, s.ten, manifest)
+    if s.given:
+        yield ("#   uv run python -m bakeoff.probes context ten --labels %s --manifest %s --engine ENGINE --box-areas BOX-AREAS "
+               "--boxes BOXES --form FORM --out %s/%s" % (LABEL, manifest, LABEL, s.given))
+        yield ("# the second arm's file, made the same way and once: BOXES gives a box area for the calls that have one "
+               "(JSON, clip ID to box area), and wins over the transcript's.")
+        yield "#   python3 -m bakeoff.probes context check %s/%s --manifest %s --at-most 10" % (LABEL, s.given, manifest)
 
 
 def train_minutes(a, m2_min):
@@ -617,9 +660,9 @@ def serving_said():
            "has run on a GPU: read its figure as a guess, and set the cap by the whole estimate, not by the ADR's 45")
 
 
-def plan(run, stats, m2_min=M2_MIN, m2=None, ten=None, roster=ROSTER):
+def plan(run, stats, m2_min=M2_MIN, m2=None, ten=None, roster=ROSTER, given=None):
     recipes = recipes_for(stats, m2 or {})
-    s = Session(run, dev_calls(stats), ten, roster)
+    s = Session(run, dev_calls(stats), ten, roster, given)
     takes_m2 = " --optional --needs %s --takes %d" % (GATE_M2, m2_min)
     gates = [train_step(gate_line(GATE_REF, run, P25), GATES_MIN),
              train_step(gate_line(GATE_M2, run, STOCK_LARGE, " --optional", recipes["m2"]["batch"]), GATES_MIN)]
@@ -798,6 +841,10 @@ def main(argv=None):
                               help="S3: the file of each call's ten or fewer context units, by its path under %s on the "
                                    "Pi. Not made here: which words a call gets is not this tool's to decide. Without it "
                                    "the steps that need it are printed as comment lines" % LABEL)
+    made["plan"].add_argument("--context-given", type=_context,
+                              help="S3's second arm: a second ten-unit file, in which a box area was given for the calls "
+                                   "that have one (`bakeoff.probes context ten --boxes`), by its path under %s on the Pi. "
+                                   "Needs --context-ten" % LABEL)
     made["plan"].add_argument("--context-roster", type=_context, default=ROSTER,
                               help="S3's control: the whole roster as one list for every call (default: %(default)s; "
                                    "made by `bakeoff.probes context roster`)")
@@ -806,6 +853,10 @@ def main(argv=None):
     a = p.parse_args(argv)
     if a.what == "stage2" and not (1 <= len(a.arm) <= 2 and len(set(a.arm)) == len(a.arm)):
         made["stage2"].error("stage 2 is for one or two arms, each named once (ADR 0015 section 4)")
+    if a.what == "plan" and a.context_given and not a.context_ten:
+        made["plan"].error("--context-given is S3's second arm, read against the first: it needs --context-ten")
+    if a.what == "plan" and a.context_given and a.context_given == a.context_ten:
+        made["plan"].error("--context-given names the file --context-ten names: one file twice is one arm run twice")
     try:
         if a.what == "builds":
             lines = list(builds(a.run))
@@ -813,7 +864,7 @@ def main(argv=None):
             lines = list(first(a.run, {"a0": load_build(a.run, a.stats, "a0")}))
         else:
             stats, m2 = load_builds(a.run, a.stats), {"batch": a.m2_batch, "accum": a.m2_accum}
-            lines = list(plan(a.run, stats, a.m2_min, m2, a.context_ten, a.context_roster) if a.what == "plan"
+            lines = list(plan(a.run, stats, a.m2_min, m2, a.context_ten, a.context_roster, a.context_given) if a.what == "plan"
                          else stage2(a.run, stats, a.arm, a.m2_min, m2))
     except PlanError as e:
         print("recipe_plan: %s" % e, file=sys.stderr)

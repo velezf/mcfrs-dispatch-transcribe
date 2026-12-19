@@ -483,6 +483,64 @@ class Plan(PlanCase):
         self.assertEqual(len(self.steps("plan", "--context-ten", TEN)), 34)
         self.assertEqual([l for l in self.text("plan", "--context-ten", TEN).splitlines()[:12] if "--context-ten" in l], [])
 
+    GIVEN = "context/ten-given.json"
+    WITH_GIVEN = ["s3-given", "probe-cut50-s3-given", "probe-cut75-s3-given", "s3-given-a0"]
+
+    def test_a_second_ten_unit_file_is_a_second_arm_of_s3_served_as_the_first_is(self):
+        # Frank, 2026-12-18: two arms. The first reads each call's box area from a transcript; in the second a
+        # box was given for the calls that have one (`context ten --boxes`), which says what knowing it is worth.
+        s = self.steps("plan", "--context-ten", TEN, "--context-given", self.GIVEN)
+        for name in self.WITH_GIVEN:
+            first = s[name.replace("given", "units")]
+            self.assertEqual(served(s[name]), dict(served(first), **{"--context": self.GIVEN}), name)
+            self.assertIn("--optional", s[name])
+        for cut in ("cut50", "cut75"):
+            self.assertEqual(option(s["probe-%s-s3-given" % cut], "--needs"), "s3-given")
+        self.assertEqual(option(s["s3-given-a0"], "--needs"), "a0-s1")
+        self.assertNotIn("--needs", s["s3-given"])                       # it does not wait on the first arm
+        names = list(s)
+        for name in self.WITH_GIVEN:                                    # each right after the first arm's own step
+            self.assertEqual(names[names.index(name) - 1], name.replace("given", "units"), name)
+        self.assertEqual(len(s), 38)
+
+    def test_without_a_second_file_the_plan_is_as_it_was_and_says_nothing_of_one(self):
+        text = self.text("plan", "--context-ten", TEN)
+        self.assertEqual(len(self.steps("plan", "--context-ten", TEN)), 34)
+        self.assertNotIn("s3-given", text)
+        self.assertNotIn("--boxes", text)
+
+    def test_the_second_arm_is_read_against_the_first_so_it_needs_the_first(self):
+        p = self.tool("plan", "--run", RUN, "--stats", str(self.stats), "--context-given", self.GIVEN)
+        self.assertEqual((p.returncode, p.stdout), (2, ""))
+        self.assertIn("--context-ten", p.stderr)
+        same = self.tool("plan", "--run", RUN, "--stats", str(self.stats), "--context-ten", TEN, "--context-given", TEN)
+        self.assertEqual((same.returncode, same.stdout), (2, ""))       # one file twice is one arm run twice
+        bad = self.tool("plan", "--run", RUN, "--stats", str(self.stats), "--context-ten", TEN, "--context-given", "../x.json")
+        self.assertEqual(bad.returncode, 2)
+
+    def test_the_second_file_is_made_and_checked_before_the_launch_and_its_runs_are_read_and_scored(self):
+        text = self.text("plan", "--context-ten", TEN, "--context-given", self.GIVEN)
+        before = text.split("\ngates-ref ")[0]
+        manifest = "--manifest corpus/label/datasets/%s-a0/dev.manifest.json" % RUN
+        self.assertIn("uv run python -m bakeoff.probes context ten --labels corpus/label %s --engine ENGINE --box-areas "
+                      "BOX-AREAS --boxes BOXES --form FORM --out corpus/label/%s" % (manifest, self.GIVEN), before)
+        self.assertIn("python3 -m bakeoff.probes context check corpus/label/%s %s --at-most 10" % (self.GIVEN, manifest), before)
+        readings = self.commands("bakeoff.probes read", "--context-ten", TEN, "--context-given", self.GIVEN)
+        for name in ("probe-cut50-s3-given", "probe-cut75-s3-given"):
+            self.assertEqual(len([r for r in readings if r.startswith("python3 -m bakeoff.probes read cut ")
+                                  and ("%s/%s/transcripts" % (FOLDER, name)) in r]), 1, name)
+        self.assertEqual(len([r for r in readings if "read no-speech" in r and "/s3-given/transcripts" in r]), 1)
+        score = text.splitlines()[-1]
+        for name in ("s3-units", "s3-given", "s3-units-a0", "s3-given-a0"):
+            self.assertIn("--system %s=%s/%s/transcripts" % (name, FOLDER, name), score)
+
+    def test_the_estimate_counts_the_second_arms_steps(self):
+        minutes = lambda *more: int(re.search(r"about (\d+) minutes", self.text("plan", *more).splitlines()[0]).group(1))
+        m = module()
+        added = 2 * m.serve_minutes(DEV_CALLS) + m.serve_minutes(DEV_CALLS, share=0.5) + m.serve_minutes(DEV_CALLS, share=0.75)
+        self.assertAlmostEqual(minutes("--context-ten", TEN, "--context-given", self.GIVEN) - minutes("--context-ten", TEN),
+                               added, delta=1)
+
     def test_a_noise_clip_gets_no_words_from_the_ten_unit_file_until_someone_decides_what_it_gets(self):
         for more in ((), ("--context-ten", TEN)):
             s, text = self.steps("plan", *more), self.text("plan", *more)
@@ -970,6 +1028,14 @@ if __name__ == "__main__":
         job.write_text('#!/bin/bash\necho "$*" >> "$FAKE_JOBS"\ncase "$* " in\n%s  esac\necho "=== JOB OK"\n' % cases)
         job.chmod(0o755)
         self.env["TRAIN_JOB"] = str(job)
+
+    def test_the_driver_takes_a_plan_with_the_second_arm_of_s3_as_written(self):
+        more = ("plan", "--context-ten", TEN, "--context-given", Plan.GIVEN)
+        code, out, jobs = self.drive(self.text(*more))
+        self.assertEqual(code, 0, out)
+        self.assertEqual([j.split("--arm ")[1].split()[0] for j in jobs], list(self.steps(*more)))
+        given = [j for j in jobs if "--context %s" % Plan.GIVEN in j]
+        self.assertEqual(len(given), 4)
 
     def test_the_driver_takes_the_first_session_as_written(self):
         code, out, jobs = self.drive(self.text("first"))
