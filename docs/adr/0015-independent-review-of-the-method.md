@@ -1873,8 +1873,59 @@ By number:
 Since that evening the block is sealed: `config/sealed-days.json` lists its days, and
 `bakeoff select` keeps their calls out of every corpus, so that it is "used for nothing" as
 action 19 says. The same evening 14, 21 and the code of 10 were written (the run plan, stage 0
-as its steps, the readout); none of it has run on a GPU. `docs/RESUME.md` has where each stands
-and what is left for Frank to decide before the run.
+as its steps, the readout); none of it has run on a GPU. `docs/RESUME.md` has where each stands.
+
+**Later that evening Frank decided the three things section 4 left unsaid.** Each was put to him
+with its alternatives, by number.
+
+- **S3's words: the box area comes from a first transcript of the call.** Section 4 gives a
+  call "the units of the first-due stations for the box area", and a call's box area is not
+  known before it is transcribed.
+  - *Decided:* the box is the one the same model's own first transcript of the call names. A
+    product would do this with two passes. A box given for a call from elsewhere wins over the
+    transcript's, where there is one.
+  - *The station* is read through the county's list of box areas, not from the written
+    digits alone. A dispatcher says a box as its two numbers ("twenty-five one" for 2501), so a
+    transcript often writes fewer than four digits, and "251" may be 0251 or 2501. A written
+    box names a station only when every box on the list that is said that way has the same
+    one; otherwise the call gets no words. This is also a fact for action 9: the short forms
+    in the gold are how the box was said.
+  - *The units* are that one station's on the pinned roster, in the roster's order, ten at
+    most, written in the form the whole-roster control is written in.
+  - *Made by* `bakeoff.probes context ten`; the plan takes the file with `--context-ten`.
+  - *What it can reach* (measured that evening on the Pi, dev days, counts only): of 144 gold
+    dev calls, 104 name a box area. The untrained model's first transcript names a box on 61
+    of those, and the same number as the gold on 42. So the arm gives words to under half the
+    dispatches before the station rule drops any, which is part of what S3 measures.
+  - *Rejected:* the box from the gold label (the label would help the model it scores; at
+    most a ceiling); one fixed short list for every call (simple, and no test of the
+    hypothesis that the right ten matter).
+- **M2's batch is measured before it is chosen, and whatever happens fails safe.**
+  - *Decided:* a short first session runs the 1.7B model's gates at batch 8, 4 and 2. M2
+    trains at the largest batch whose gate passes, with the accumulation that keeps an
+    optimizer step at 8 lines; that batch is written here before the run. If none passes, M2
+    is left out and the base-model question stays open on this card.
+  - *His condition:* nothing may crash the session or lose data. So a gate that runs out of
+    memory ends as a failed gate with the step it reached and the peak before it on file,
+    every rung is optional and none waits on another, and `m2-s1` is optional as its gate is:
+    whatever the 1.7B model does, what ran before it is on the Pi and the instance is ended.
+  - *Why a ladder and not batch 4 outright:* weights, gradients and the optimizer's two
+    averages take 16 bytes a parameter in float32. For the 0.6B model that is about 12.5 of
+    its 27.5 GB peak (`docs/rehearsal-2026-12-15.md`). For a model near 2 billion parameters it would
+    be near 32 GB of a 46 GB card before any audio, so halving the batch may not be enough.
+    This is arithmetic, not a measurement; the ladder is the measurement.
+  - *Not decided:* what M2 does if no batch fits (bfloat16 weights at batch 8 is the
+    candidate: the first rehearsal could not tell the precisions apart on 85 calls). And one
+    more A0 run at M2's batch and accumulation, to show accumulation alone changes nothing,
+    if M2 trains with it.
+  - *Made by* `recipe_plan.py first`, under a run name of its own.
+- **`b0-plain`, `b0-saved` and the reading "worse" stay.** The two steps show what section 4
+  assumes: that keeping token scores changes no transcript, and that the route an arm's
+  checkpoint takes to disk changes none. Both are optional and together cost about ten
+  minutes. "worse" is a fourth reading for action 21: a system whose Holm interval lies wholly
+  on the bad side of zero and that is not "as good as". Without it the whole-roster control, if
+  it fails clearly as G7 expects, would read "not told apart at this size". Neither word adopts
+  an arm, so no decision rule changes.
 
 ## Alternatives considered
 
