@@ -8,26 +8,27 @@ this checkout, AWS and the Pi now: labels by shift day, gold saved in the last
 Frank corrects calls while a session runs; a count from an hour ago is not a
 fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
 
-**As measured 2026-12-18, 13:38 Eastern** (re-measure, do not quote):
+**As measured 2026-12-19, 10:43 Eastern** (re-measure, do not quote):
 - **Gold:** train 239, dev 144 (2026-12-04: 70, 2026-12-09: 56, 2026-12-15: 18, 2026-12-18: 0),
   test 254 (2026-12-06: 103, 2026-12-11: 124, 2026-12-16: 27). Usable: dev 114 of the 100
-  wanted, test 213 of 200, train 189.
-- **Checked silver on training days:** 1,782 calls, 198 of them short calls without speech
-  marked by rule (ADR 0014). Since that afternoon a build leaves those short ones out unless
-  told to keep them (ADR 0015 action 6).
-- **The label corpus ends 2026-12-18 07:14 Eastern** (labeling update 9): 5,466 calls in the
-  manifest, 312 of them short calls (2 to 8 s) without speech or with a dispatcher's tone.
-- **Backed up 2026-12-18 09:01 Eastern.** Labels were written after it that afternoon (509
-  held-out drafts, below): the next backup carries them.
+  wanted, test 213 of 200, train 189. The newest gold was saved 2026-12-17.
+- **Checked silver on training days:** 1,790 calls, 198 of them short calls without speech
+  marked by rule (ADR 0014), which a build leaves out unless told to keep them (ADR 0015
+  action 6).
+- **The label corpus ends 2026-12-19 08:11 Eastern** (labeling update 10): 5,904 calls in the
+  manifest, 371 of them short calls (2 to 8 s): those without speech or with a dispatcher's
+  tone, and the 40 of the short-speech set that wait to be heard.
+- **Backed up 2026-12-19 09:47 Eastern;** no label changed since.
 - **AWS:** nothing alive; one kept image, which serves `g6.xlarge` and
   `g6e.xlarge`. Checkpoints in the labels bucket: four under
   `checkpoints/mcfrs-asr-1/`, two under `checkpoints/mcfrs-asr-2/`.
-- **The correction page serves a list first** (`--first corpus/label/first.txt`), brings back
-  saved calls to check again (`--review`; 21 were waiting that morning, 13 on test days) and
-  shows notes on drafts (`--hints`), on training days only since that afternoon;
-  `bakeoff/README.md`, "Labeling".
-- **2026-12-18 (dev) is in `config/splits.json`** since that morning, before any of its calls
-  was labeled. It is the first held-out day drawn at random within the day.
+- **The correction page serves a list first** (`--first corpus/label/first.txt`): that
+  morning the 40 short-speech calls, the 40 empty silvers, then the 25 random calls of
+  2026-12-18. It brings back saved calls to check again (`--review`; 21 waiting) and shows
+  notes on drafts (`--hints`) on training days only; `bakeoff/README.md`, "Labeling".
+- **A second page serves the blind check** on port 8097 of the Pi: 0 of 40 typed.
+- **2026-12-18 (dev)** is the first held-out day drawn at random within the day; none of its
+  calls is gold yet.
 
 **2026-12-18, afternoon: Frank's word on ADR 0015, and eight branches merged.** The ADR's "The
 word given, 2026-12-18" says which of the 24 actions have it. The ADR stays PROPOSED: section 4
@@ -80,14 +81,15 @@ has not run. What is on `main` since then, each written test first:
   checks after each update put in the manifest.
 
 **Waiting on Frank's listening,** in this order (ADR 0015):
-1. the blind check (4): `blind_check draw` on the Pi, a second page over the side corpus,
-   40 calls, about 2 hours;
-2. the short-speech probe set (5): no list drawn yet;
+1. the blind check (4): drawn on 2026-12-19 and waiting on the second page (port 8097 of the
+   Pi), 40 calls, about 2 hours;
+2. the short-speech probe set (5): drawn on 2026-12-19, 40 at a time at the top of the page's
+   list until 40 with words are saved;
 3. the box area (9): six dev calls where a trained arm of the rehearsals ends with a
    four-digit box area and the gold has two or three digits. The county's list writes every
    box with four digits (738 of them). Dev gold has 36 box areas of four digits, 35 of
    three, 15 of two and 1 of one. The written form is his to decide after hearing them;
-4. 40 of the empty silvers that train (20);
+4. 40 of the empty silvers that train (20): drawn on 2026-12-19, at the top of the page's list;
 5. the top-ups of the dev and test days (2, 3), blind or not as the blind check turns out.
 
 **2026-12-18, evening: eight more branches merged** (Frank's word for each), all test first:
@@ -178,8 +180,65 @@ matching.
   0251 or 2501. The tool names a station only when the county's list leaves one. This bears
   on action 9, the written form.
 
-**Not started:** the short-speech probe set's draw (5); making the ten-unit file itself; the
-builds for `mcfrs-asr-3` (P6: after the listening); the first GPU session.
+**2026-12-19, morning** (Frank's word for each):
+
+- **S3 has two arms** (ADR 0015, "The word given"). `recipe_plan.py plan --context-given FILE`
+  names the second ten-unit file, in which a box area was given for the calls that have one;
+  merged that morning (`feat/s3-second-arm`, COMPLETED, written in the main thread). With
+  both arms and invented call counts the run's plan is 38 steps, about 211 minutes and
+  $6.54.
+- **The short first session is `mcfrs-asr-4`.** Its reference build, `mcfrs-asr-4-a0`, is on
+  the Pi (144 dev calls to score), and the plan from it is 8 steps, about 67 minutes and
+  $2.08 on one `g6e.xlarge`. It waits on Frank's word; nothing in it depends on the gold.
+- **The blind check is drawn** (action 4): `corpus/blind-1` on the Pi, 30 random and 10 hard
+  calls from the 133 dev gold calls with speech, about 8 minutes of audio. A second
+  correction page serves it on port 8097 of the Pi (the transient user unit
+  `mcfrs-label-trial`; reach it by SSH tunnel as the first page). It shows no draft, no
+  engine's transcript and no note. Read it with `blind_check score` once all 40 are typed.
+- **The 40 empty silvers that train are drawn** (action 20) and go to the top of the page's
+  list. All 40 are short calls: 197 of the 198 such silvers are, and a labeling update takes
+  the short calls out of the manifest until the checks after it put them back.
+- **The short-speech set is drawn** (action 5). `bakeoff.probes short-set`, with `draw`,
+  `bring` and `count`, was merged that morning (`feat/short-speech-draw`, COMPLETED, written
+  in the main thread). It draws every short call of the dev days in an order no engine and
+  no label has a say in, and brings them to the page a batch at a time with no draft; the
+  set is the first 40 a person finds words in. The draw is `corpus/label/short-speech.txt`
+  on the Pi: 1,072 short calls of the four dev days, of which 45 already carry a label
+  without speech (8 gold, 37 by the rule of ADR 0014); the first 40 in the draw have no
+  label. **`bring` has to be run again after each labeling update,** after the checks that
+  put the short calls without speech back.
+- **These short calls become dev calls,** so once gold they also count in the dev word
+  errors. Say so in any score, as for the short calls without speech.
+
+**The first session ran that morning** (run `mcfrs-asr-4`, 09:52 to 10:41 Eastern, one
+`g6e.xlarge`, 49 minutes, about $1.51). The full account is `docs/first-session-2026-12-19.md`.
+In short:
+
+- **Shown:** two runs of the untrained model give the same bytes on all 144 dev calls;
+  keeping token scores changes no transcript; the serve-only step works end to end.
+- **The untrained model on today's dev gold:** 23.6 % word errors on 114 fully heard calls,
+  unit coverage 65.8 %, text on 11 of 11 calls without speech and on 12 of 12 noise clips.
+- **Qwen/Qwen3-ASR-1.7B passes its gate at no batch** in float32: 38.0 GB is in use whatever
+  the batch, over the gate's limit of 35.6 GB. Batch 4 does run (39.3 GB peak). By the rule
+  of 2026-12-18 M2 is left out; **Frank's to decide** what it does instead.
+- **The reference gates failed on the padding check,** on a long call without speech whose
+  label is 4 tokens. The numbers point at the check's tolerance, not at the padding. **Owed
+  before section 4's run:** the check fixed, test first, and the gate run again; the
+  session stops on that gate.
+- **The other seven steps were run by hand after that failure,** on the same instance and
+  under the same cap, because they train nothing. Frank was told at once.
+
+**Not started:** making the two ten-unit files; the builds for `mcfrs-asr-3` (P6: after the
+listening); the fix to the padding check.
+
+**Labeling update 10** (`mcfrs-asr-label-10`, 2026-12-19 08:17 to 09:20 Eastern, one
+`g6.xlarge` from the kept image, ended by itself):
+- 379 new calls of 8 s or more and 283 new short ones, three engines each; the corpus now
+  ends 2026-12-19 08:11 Eastern.
+- 56 minutes from launch to verified transcripts on the Pi: setup 10, audio copy 2, engines 35
+  for the long corpus and 6 for the short one. GPU use: mean 11 %, peak memory 5,354 MiB.
+- Merge: one batch of 379 drafts, all written. Free checks: 166 passed.
+- The checks after it ended at 09:50 with a backup in which both buckets match the Pi.
 
 **Labeling update 9** (`mcfrs-asr-label-9`, 2026-12-18 07:24 to 08:24 Eastern, one
 `g6.xlarge` from the kept image, ended by itself):
