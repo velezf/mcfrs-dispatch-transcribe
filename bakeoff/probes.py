@@ -65,6 +65,30 @@ manifest names the clips. Gold is the label in force when it is a person's.
   unit. Each wrong unit is on the roster (`mcfrs_transcribe/silver_checks.py`, `roster`) or
   not. This reading alone needs the matching code's environment (`uv run`).
 
+**The short-speech set** (ADR 0015 action 5; section 4, P3) is 40 short dev clips with words,
+corrected by ear. Which short calls hold words is not known before they are heard, and the
+label corpus holds calls of 8 seconds or more, so the set is made in steps:
+
+    python3 -m bakeoff.probes short-set draw --short SHORT-CORPUS --splits config/splits.json --out LIST
+    python3 -m bakeoff.probes short-set bring --corpus corpus/label --short SHORT-CORPUS --list LIST [--first FILE]
+    python3 -m bakeoff.probes short-set count --corpus corpus/label --list LIST
+
+- **`draw`** writes, once, every short call of the dev shift days in an order of its own: by
+  a hash of `SHORT_SEED` and the call's ID, taking turns across the days. No engine's
+  transcript and no label has a say in it, so the set is a fair sample of the short calls
+  with words, not of the ones some model failed on.
+- **`bring`** puts the next calls of that order into the label corpus (their manifest entry
+  and audio, no draft and no engine's transcript: they are typed from the audio alone), so
+  that `SHORT_OPEN` of them wait on the correction page at a time. A call heard and found
+  without speech is saved as that and stays a dev call. **The set is the first `SHORT_SET`
+  calls in the draw's order that a person found words in;** once it is whole nothing more is
+  brought. With `--first FILE` the waiting calls go to the top of that list of the page's.
+- **A labeling update rewrites the label corpus's manifest** without the short calls
+  (`bakeoff select`), so run `bring` again after each: it puts the heard ones and the waiting
+  ones back, and does nothing twice. Labels are never touched.
+- **`count`** says how far it is. The `short-speech` reading then reads every short gold call
+  with words among a build's dev calls, the set and any other.
+
 **The context files** of stage 0's S3 are inputs to a run (`bakeoff/client.py` reads them:
 clip ID to that call's words, `"*"` for every clip without an entry). Three commands:
 
@@ -112,6 +136,7 @@ clip ID to that call's words, `"*"` for every clip without an entry). Three comm
 Standard library only, apart from the wrong-units reading, `context roster` and `context ten`.
 """
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -131,6 +156,9 @@ MIN_WORDS = 5            # a gold with fewer words is no reference for the cut p
 SETS = ("no-speech", "short", "short-speech")
 FORMS = ("words", "dispatch")     # how a context file writes a unit: the style guide's words, or the roster's own form
 TEN = 10                 # "ten or fewer context units per call" (ADR 0015 section 4, S3)
+SHORT_SET = 40           # "a probe set of 40 short dev clips with words" (ADR 0015 action 5)
+SHORT_OPEN = 40          # how many drawn calls wait on the correction page at a time
+SHORT_SEED = "adr-0015-action-5"
 
 NOISE_RATE = 8000        # the recorder's rate
 NOISE_SECONDS = (2, 8, 30)
@@ -409,6 +437,114 @@ def read_wrong_units(clips, run_dir, labels_dir, units, roster):
         out["on_roster"] += sum(1 for u in wrong if u in roster)
         out["off_roster"] += sum(1 for u in wrong if u not in roster)
     return out
+
+
+# -------------------------------------------------- the short-speech set ----
+
+def draw_short(clips, split_of, seed=SHORT_SEED):
+    """Every short call of the dev shift days among `clips`, in the draw's order: by a hash
+    of the seed and the call's ID within a day, the days taking turns. `split_of` is shift
+    day to split, for the held-out days."""
+    by_day = {}
+    for clip in clips:
+        day = dataset.shift_day(clip["start"])
+        if split_of.get(day) == "dev" and _short(clip):
+            by_day.setdefault(day, []).append(clip["id"])
+    if not by_day:
+        raise ProbeError("no short call (under %g s) on a dev day among the %d clips" % (SHORT_SECONDS, len(clips)))
+    rank = lambda clip_id: hashlib.sha256(("%s:%s" % (seed, clip_id)).encode()).hexdigest()
+    queues = [sorted(ids, key=rank) for _, ids in sorted(by_day.items())]
+    out = []
+    while any(queues):
+        out += [queue.pop(0) for queue in queues if queue]
+    return out
+
+
+def short_state(ids, corpus_dir, want=SHORT_SET):
+    """Where the set stands: the calls of the draw a person has heard, with and without words,
+    and the set itself, the first `want` with words in the draw's order."""
+    out = {"listed": len(ids), "heard": 0, "with_words": 0, "without": 0, "set": []}
+    for clip_id in ids:
+        label = _gold(corpus_dir, clip_id)
+        if label is None:
+            continue
+        out["heard"] += 1
+        words = bool(label["text"].strip())
+        out["with_words" if words else "without"] += 1
+        if words and len(out["set"]) < want:
+            out["set"].append(clip_id)
+    out["complete"] = len(out["set"]) >= want
+    return out
+
+
+def _replace(path, text):
+    new = path.with_name(path.name + ".new")
+    new.write_text(text)
+    os.replace(new, path)
+
+
+def bring_short(corpus_dir, short_dir, ids, want=SHORT_SET, open_=SHORT_OPEN, first=None):
+    """Put the draw's heard calls, and the next `open_` still to hear, into the label corpus:
+    manifest entry and audio, nothing else. Returns `short_state`'s counts with how many wait
+    (`open`) and how many entries were added (`brought`). Once the set is whole none waits.
+    `first`: a list of the page's, which then starts with the waiting calls."""
+    corpus_dir, short_dir = pathlib.Path(corpus_dir), pathlib.Path(short_dir)
+    short = {c["id"]: c for c in corpus.load_manifest(short_dir)}
+    missing = [i for i in ids if i not in short]
+    if missing:
+        raise ProbeError("%d of the list's %d calls are not in the short corpus %s; the first: %s"
+                         % (len(missing), len(ids), short_dir, missing[0]))
+    out = short_state(ids, corpus_dir, want)
+    keep, waiting = [], []
+    for clip_id in ids:
+        if _gold(corpus_dir, clip_id) is not None:
+            keep.append(clip_id)
+        elif not out["complete"] and len(waiting) < open_:
+            waiting.append(clip_id)
+    path = corpus_dir / corpus.MANIFEST
+    manifest = json.loads(path.read_text())
+    here = {c["id"] for c in manifest["clips"]}
+    new = [short[i] for i in keep + waiting if i not in here]
+    for clip in new:
+        target = corpus_dir / clip["wav"]
+        if not target.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(_audio(short_dir, clip), target)
+    if new:
+        manifest["clips"] = sorted(manifest["clips"] + new, key=lambda c: (c["start"], c["id"]))
+        _replace(path, json.dumps(manifest, indent=1) + "\n")
+    if first is not None:
+        first, drawn = pathlib.Path(first), set(ids)
+        rest = [i for i in (first.read_text().split() if first.exists() else []) if i not in drawn]
+        _replace(first, "".join(i + "\n" for i in waiting + rest))
+    return dict(out, open=len(waiting), brought=len(new))
+
+
+def _short_set(a):
+    """The `short-set` commands' lines. Counts only: never a call's ID or a word of it."""
+    if a.what == "draw":
+        out = pathlib.Path(a.out)
+        if out.exists():
+            raise ProbeError("%s is already there: the draw is made once" % out)
+        split_of = {day: name for name, days in dataset.load_splits(a.splits).items() for day in days}
+        ids = draw_short(corpus.load_manifest(a.short), split_of)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("".join(i + "\n" for i in ids))
+        return ["drew %d short calls of the dev days into %s, in an order of its own" % (len(ids), out),
+                "  the set is the first %d of them a person finds words in: `short-set bring` puts them on the page" % SHORT_SET]
+    try:
+        ids = pathlib.Path(a.list).read_text().split()
+    except OSError as e:
+        raise ProbeError("cannot read the draw %s: %s" % (a.list, e.strerror or e)) from None
+    if a.what == "bring":
+        r = bring_short(a.corpus, a.short, ids, a.want, a.open, a.first)
+        moved = ["  put into the label corpus now: %d; waiting on the page: %d%s"
+                 % (r["brought"], r["open"], "" if a.first is None else ", at the top of %s" % a.first)]
+    else:
+        r, moved = short_state(ids, a.corpus, a.want), []
+    return (["short-speech set: %d of the %d it needs; %s" % (len(r["set"]), a.want, "whole" if r["complete"] else "not whole yet"),
+             "  of the %d calls drawn, heard %d: %d with words, %d without" % (r["listed"], r["heard"], r["with_words"], r["without"])]
+            + moved)
 
 
 # ------------------------------------------------------ the context files ----
@@ -707,6 +843,21 @@ def main(argv=None):
     r.add_argument("--every-clip", action="store_true", help="read no-speech: every clip is without speech "
                                                               "(a generated corpus), no labels needed")
     r.add_argument("--json", help="also write the counts to this file")
+    z = sub.add_parser("short-set", help="the short-speech set (ADR 0015 action 5): draw it, bring it to the page, count it"
+                       ).add_subparsers(dest="what", required=True)
+    zd = z.add_parser("draw", help="every short call of the dev days, in the draw's order, written once")
+    zd.add_argument("--short", required=True, help="the corpus of the short calls")
+    zd.add_argument("--splits", required=True, help="the splits file that names the dev days")
+    zd.add_argument("--out", required=True, help="the list to write; one that is there is not replaced")
+    zb = z.add_parser("bring", help="put the heard calls and the next ones to hear into the label corpus")
+    zb.add_argument("--short", required=True, help="the corpus of the short calls")
+    zb.add_argument("--first", help="a list of the page's: the waiting calls go to its top")
+    zb.add_argument("--open", type=int, default=SHORT_OPEN, help="how many wait on the page at a time (default: %(default)s)")
+    zc = z.add_parser("count", help="how far the set is")
+    for q in (zb, zc):
+        q.add_argument("--corpus", required=True, help="the label corpus")
+        q.add_argument("--list", required=True, help="the draw")
+        q.add_argument("--want", type=int, default=SHORT_SET, help="the set's size (default: %(default)s)")
     x = sub.add_parser("context", help="the context files of stage 0's S3: make the control, check any").add_subparsers(
         dest="what", required=True)
     o = x.add_parser("roster", help='{"*": [every unit]} from the pinned roster: one list for every call')
@@ -739,6 +890,9 @@ def main(argv=None):
             return 0
         if a.cmd == "context":
             print("\n".join(_context(a)))
+            return 0
+        if a.cmd == "short-set":
+            print("\n".join(_short_set(a)))
             return 0
         if a.cmd == "cut":
             made = make_cut(a.corpus, a.out, a.at, a.manifest)

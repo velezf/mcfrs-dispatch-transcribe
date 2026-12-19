@@ -214,7 +214,18 @@ python3 -m bakeoff.probes context check corpus/label/context/roster.json --manif
   wrong units are on the roster. A transcript a reading needs and does not find is
   refused.
 - **The short-speech reading** reads gold label records of calls under `SHORT_SECONDS`
-  (`bakeoff/dataset.py`). The set itself is corrected by a person (ADR 0015 action 5).
+  (`bakeoff/dataset.py`). The set itself is corrected by a person (ADR 0015 action 5), and
+  `short-set` makes it: `draw` writes every short call of the dev days once, in an order no
+  engine and no label has a say in; `bring` puts the next ones into the label corpus, with
+  no draft and no engine's transcript, `SHORT_OPEN` waiting on the page at a time; the set
+  is the first `SHORT_SET` a person finds words in. A labeling update takes the short calls
+  out of the manifest again, so `bring` is run after each; `count` says how far it is.
+
+  ```
+  python3 -m bakeoff.probes short-set draw --short corpus/label-short --splits config/splits.json --out corpus/label/short-speech.txt
+  python3 -m bakeoff.probes short-set bring --corpus corpus/label --short corpus/label-short --list corpus/label/short-speech.txt --first corpus/label/first.txt
+  python3 -m bakeoff.probes short-set count --corpus corpus/label --list corpus/label/short-speech.txt
+  ```
 - **The wrong-units reading** uses the scorer's unit reader and the pinned roster, so it
   needs `uv run`.
 - **The context files** (`bakeoff/client.py`, `--context-file`) are inputs to a run.
