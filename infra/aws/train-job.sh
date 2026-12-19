@@ -21,6 +21,9 @@
 #   --arm       names this run's folder and its transcripts: small letters, digits, dashes
 #   --freeze, --weights, --steps, --seed, --lr   stated for every arm; none has a default
 #               (--gates-only needs only --freeze and --weights of these)
+#   --memory-share with --gates-only alone: the share of the card the longest batch may use,
+#               in place of the gates' own (rehearsal_gates.py). For a model whose part that
+#               does not depend on the batch is above that share (ADR 0016: M2's gate)
 #   --freeze    audio: the audio encoder frozen, its projector left to train. audio+projector:
 #               the whole audio part frozen, which is what audio meant before ADR 0015 (F20).
 #               none: nothing frozen. train_qwen.py is the authority (FREEZES)
@@ -128,7 +131,7 @@ RAW_BUCKET=mcfrs-transcribe-raw-data               # as RAW_BUCKET in infra/pi/b
 PROFILE=${MCFRS_AWS_PROFILE:-mcfrs-transcribe}     # the project's profile on the Mac
 HERE=$(cd "$(dirname "$0")" && pwd)
 IP= RUN= COMMIT= BUILD= ARM= FREEZE= WEIGHTS= STEPS= SEED= LR= BATCH=8 ACCUM=1 SAVE=50 SCORE=dev START=qwen3-asr-p25-0.6b
-SETUP=1 SETUP_ONLY=0 GATES_ONLY=0 KEEP=0 KEEP_S3=0 AUDIO_S3=0 TERMINATE=
+SETUP=1 SETUP_ONLY=0 GATES_ONLY=0 KEEP=0 KEEP_S3=0 AUDIO_S3=0 TERMINATE= SHARE=
 SERVE_ONLY=0 ENGINE= MODEL= CORPUS= CONTEXT= ENTRY_PORT= ENTRY_MODEL= ENTRY_CONTEXT= ENTRY_SCORES=1 MODEL_DIR= SPEC_MODEL=
 usage() { sed -n '2,115p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
@@ -155,6 +158,7 @@ while [ $# -gt 0 ]; do
     --lr) LR=$2 ;;
     --start) START=$2 ;;
     --batch) BATCH=$2 ;;
+    --memory-share) SHARE=$2 ;;
     --accum) ACCUM=$2 ;;
     --save-steps) SAVE=$2 ;;
     --score) SCORE=$2 ;;
@@ -225,6 +229,9 @@ if [ "$SETUP_ONLY" = 0 ]; then
   case " $STARTS " in *" $START "*) ;; *) usage ;; esac
   [ "$SCORE" = dev ] || [ "$SCORE" = test ] || usage
   whole "$BATCH" && [ "$BATCH" -ge 1 ] || usage
+  if [ -n "$SHARE" ]; then                            # the gates' option, and a share: 1, or 0.N above 0
+    [ "$GATES_ONLY" = 1 ] && [[ "$SHARE" =~ ^(1|0\.[0-9]*[1-9][0-9]*)$ ]] || usage
+  fi
   if [ "$GATES_ONLY" = 0 ] && [ "$SERVE_ONLY" = 0 ]; then   # the gates use the freeze, the weights and the batch only
     [[ "$LR" =~ ^[0-9]+(\.[0-9]+)?(e-?[0-9]+)?$ ]] || usage
     whole "$STEPS" && whole "$SEED" && whole "$ACCUM" && whole "$SAVE" || usage
@@ -344,7 +351,7 @@ finish() {
 
 if [ "$GATES_ONLY" = 1 ]; then
   step "gates on the real model $START: freeze $FREEZE, weights $WEIGHTS, batch $BATCH"
-  long "rm -rf $OUT && mkdir -p $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN gates $ARM commit $COMMIT start $START build $BUILD freeze $FREEZE weights $WEIGHTS batch $BATCH' > $OUT/arm.txt && env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/rehearsal_gates.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --model $START_MODEL --train $B/train.jsonl --freeze $FREEZE --weights $WEIGHTS --batch $BATCH --json $OUT/gates.json > $OUT/gates.log 2>&1" \
+  long "rm -rf $OUT && mkdir -p $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN gates $ARM commit $COMMIT start $START build $BUILD freeze $FREEZE weights $WEIGHTS batch $BATCH${SHARE:+ memory share $SHARE}' > $OUT/arm.txt && env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/rehearsal_gates.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --model $START_MODEL --train $B/train.jsonl --freeze $FREEZE --weights $WEIGHTS --batch $BATCH${SHARE:+ --memory-share $SHARE} --json $OUT/gates.json > $OUT/gates.log 2>&1" \
     || die_late "a gate failed, or could not run (gates.log)"
   step "the gates' numbers back"
   copy_back() {

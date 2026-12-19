@@ -23,7 +23,9 @@ means here what it means there; ADR 0015 F20), and checks, in this order:
    `--memory-steps` rounds of forward, backward and optimizer step; AdamW allocates its
    state on the first, and memory is read after it and again at the end. The learning rate
    is 0, so no weight changes. Then the longest call alone, as evaluation runs it. Peak GPU
-   memory must stay under `--max-gb`, by default `MEMORY_SHARE` of the card it runs on:
+   memory must stay under `--max-gb`, by default `MEMORY_SHARE` of the card it runs on
+   (`--memory-share` states another share, for a model whose part that does not depend on
+   the batch is already above that: ADR 0016):
    on 2026-12-14 one step at 18.2 GB passed a 21 GB limit on a 22 GB card and the arm ran
    out of memory at its third step. A batch that runs out of memory here fails the gate
    and is in the numbers with the step it reached and the peak before it (ADR 0015, M2: the
@@ -294,6 +296,16 @@ def gate_overfit(bench, rows, steps, lr, loss_under, accuracy_over):
             "loss_under": loss_under, "accuracy_over": accuracy_over}
 
 
+def _share(value):
+    try:
+        share = float(value)
+    except ValueError:
+        share = 0.0
+    if not 0 < share <= 1:
+        raise argparse.ArgumentTypeError("a share of the card is above 0 and at most 1, not %r" % value)
+    return share
+
+
 ALL_PASSED, ONE_FAILED = "[gate] ALL GATES PASSED", "[gate] A GATE FAILED"
 
 
@@ -346,6 +358,8 @@ def main(argv=None):
     p.add_argument("--freeze", required=True, choices=LAUNCHER.FREEZES)
     p.add_argument("--weights", required=True, choices=("bf16", "fp32"))
     p.add_argument("--batch", type=int, default=8)
+    p.add_argument("--memory-share", type=_share, default=MEMORY_SHARE,
+                   help="the share of this card the longest batch may use (default: %(default)s)")
     p.add_argument("--max-gb", type=float, help="the most the longest batch may use (default: %d %%%% of this card)" % (100 * MEMORY_SHARE))
     p.add_argument("--memory-steps", type=int, default=MEMORY_STEPS, help="optimizer steps on the longest batch (default: %(default)s)")
     p.add_argument("--loss-tolerance", type=float, default=0.03)
@@ -365,7 +379,8 @@ def main(argv=None):
     report = {"model": a.model, "freeze": a.freeze, "frozen": bench.frozen, "weights": a.weights, "gpu": bench.cuda,
               "training_calls": len(rows)}
     report["padding"] = gate_padding(bench, rows, a.loss_tolerance, a.padding_min_tokens)
-    report["memory"] = gate_memory(bench, rows, a.batch, memory_limit_gb(a.max_gb, card_gb(bench)), a.no_gpu_ok, a.memory_steps)
+    report["memory"] = gate_memory(bench, rows, a.batch, memory_limit_gb(a.max_gb, card_gb(bench), a.memory_share), a.no_gpu_ok,
+                                   a.memory_steps)
     report["overfit"] = overfit_unless_out_of_memory(report["memory"], lambda: gate_overfit(
         bench, rows, a.overfit_steps, a.overfit_lr, a.overfit_loss, a.overfit_accuracy))
     if a.json:

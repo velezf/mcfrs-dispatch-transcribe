@@ -2,7 +2,9 @@
 gates themselves need torch and the real model: they were run on a tiny random model on a
 CPU when written (2026-12-14), with and without the padding fix, and are proven on the
 instance by `train-job.sh --gates-only`."""
+import contextlib
 import importlib.util
+import io
 import json
 import pathlib
 import tempfile
@@ -150,6 +152,14 @@ class TestMemoryGate(unittest.TestCase):
         self.assertAlmostEqual(self.gates.memory_limit_gb(None, 44.7), 35.76)
         self.assertEqual(self.gates.memory_limit_gb(30.0, 44.7), 30.0)
         self.assertIsNone(self.gates.memory_limit_gb(None, None))              # no GPU: nothing to compare with
+        self.assertAlmostEqual(self.gates.memory_limit_gb(None, 44.4, 0.9), 39.96)    # a stated share (ADR 0016, M2's gate)
+        self.assertEqual(self.gates.memory_limit_gb(30.0, 44.4, 0.9), 30.0)
+
+    def test_the_share_of_the_card_is_above_0_and_at_most_1(self):
+        for bad in ("0", "1.2", "-0.5", "most"):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                self.gates.main(["--script", "sft.py", "--model", "m", "--train", "t.jsonl", "--freeze", "none", "--weights", "fp32",
+                                 "--memory-share", bad])
 
     def test_the_peak_is_read_after_several_optimizer_steps_not_one(self):
         bench = FakeBench(first_gb=16.0)
