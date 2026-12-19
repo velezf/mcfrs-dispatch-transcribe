@@ -131,14 +131,12 @@ has not run. What is on `main` since then, each written test first:
   long one: that `generate` gives logits under transformers 4.57.6 (every arm now depends on
   it), that token scores change no transcript, that two runs of one model give the same
   bytes.
-- **Frank's to decide before the run:**
-  - which context words a call gets (S3). The ADR says the units of the first-due stations
-    for the box area, which is not known before a call is transcribed. The plan takes the
-    file by path (`--context-ten`); without it four steps are comment lines;
-  - M2's batch if Qwen/Qwen3-ASR-1.7B does not fit at batch 8 in float32 (`--m2-batch`,
-    `--m2-accum`);
-  - whether `b0-plain` and `b0-saved`, two optional steps the ADR does not list, stay;
-  - whether the scorer's fourth reading, "worse", stays. The ADR names three.
+- **Frank decided these that night** (ADR 0015, "The word given", last part):
+  - S3's context words: the units of the first-due station for the box area that the same
+    model's first transcript of the call names;
+  - M2's batch: measured first by a ladder (the 1.7B model's gates at batch 8, 4 and 2), and
+    everything about it fails safe;
+  - `b0-plain`, `b0-saved` and the scorer's fourth reading, "worse", stay.
 - **What the plan cannot do:** stop by itself when B0's two transcriptions differ by more
   than 1 point, or decide on the windows before stage 1 (both need a score on the Pi in the
   middle of a plan: it prints the rule and the command); train with the encoder's windows
@@ -150,8 +148,38 @@ has not run. What is on `main` since then, each written test first:
   today. Fixed that evening (`fix/unit-prefixes`): a type's words mean the prefix the
   roster's units carry.
 
-**Not started:** the short-speech probe set's draw (5); the ten-unit context file; the builds
-for `mcfrs-asr-3` (P6: after the listening); the first GPU session.
+**2026-12-18, night: three branches for those decisions, merged** (Frank's word), each test
+first, written in the main thread. All three are COMPLETED; their worktrees are removed and
+the branches kept. On the merged `main`: 961 harness tests (3 skipped for want of torch), 304
+matching.
+
+| What | Branch |
+|---|---|
+| A gate that runs out of memory is a failed gate with its numbers in `gates.json`, not a traceback; the overfit gate is then not run | `fix/gates-out-of-memory` |
+| `recipe_plan.py first`: the short first session with the 1.7B model's ladder; `m2-s1` optional | `feat/first-session-plan` |
+| `bakeoff.probes context ten`: each call's ten or fewer units from its box area | `feat/context-ten` |
+
+- **The first session** (`recipe_plan.py first --run mcfrs-asr-N --stats FOLDER`): the
+  reference's gates, B0 twice, `b0-plain`, the noise probe, then the 1.7B model's gates at
+  batch 8, 4 and 2. With invented call counts: 8 steps, about 68 minutes, $2.11 on one
+  `g6e.xlarge`; a rung of the ladder is guessed at 12 minutes. It needs a run name of its
+  own (the run's plan has steps of the same names) and that run's reference build
+  (`<run>-a0`), which can be made today: it measures nothing that depends on the gold.
+- **What fails safe, and how it was shown:** with a fake job that fails, the driver runs every
+  rung of the ladder, ends the run as FINISHED with the instance ended, and names what was
+  passed over; the same for `m2-s1` failing while it trains. Before, `m2-s1` was not
+  optional and a failure in it would have left the instance up until its cap. Not shown
+  until a GPU runs it: that the library's out-of-memory error is the class the gate catches.
+- **The ten-unit file** needs the county's box areas as a JSON list on the Pi (the county
+  publishes them; 738) and the label records' name for the model B0 is. On dev gold today
+  the untrained model's first transcript names a box on 61 of the 104 calls whose gold names
+  one, and the same number on 42.
+- **A box area is said as its two numbers** ("twenty-five one"), so a written "251" may be
+  0251 or 2501. The tool names a station only when the county's list leaves one. This bears
+  on action 9, the written form.
+
+**Not started:** the short-speech probe set's draw (5); making the ten-unit file itself; the
+builds for `mcfrs-asr-3` (P6: after the listening); the first GPU session.
 
 **Labeling update 9** (`mcfrs-asr-label-9`, 2026-12-18 07:24 to 08:24 Eastern, one
 `g6.xlarge` from the kept image, ended by itself):
