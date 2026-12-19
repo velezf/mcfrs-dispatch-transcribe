@@ -1900,6 +1900,12 @@ with its alternatives, by number.
   - *Rejected:* the box from the gold label (the label would help the model it scores; at
     most a ceiling); one fixed short list for every call (simple, and no test of the
     hypothesis that the right ten matter).
+  - *Two arms* (Frank, 2026-12-19). The first is the one above, the box read from a
+    transcript for every call. The second is served the same way with a file in which a box
+    area was given for the calls that have one (`context ten --boxes`), and reads the
+    transcript's for the rest. Read against the first, it says what knowing a call's box
+    area is worth. The plan takes it with `--context-given`; each of its steps (`s3-given`)
+    runs right after the first arm's own, and both are scored in the one command.
 - **M2's batch is measured before it is chosen, and whatever happens fails safe.**
   - *Decided:* a short first session runs the 1.7B model's gates at batch 8, 4 and 2. M2
     trains at the largest batch whose gate passes, with the accumulation that keeps an
@@ -1918,7 +1924,15 @@ with its alternatives, by number.
     candidate: the first rehearsal could not tell the precisions apart on 85 calls). And one
     more A0 run at M2's batch and accumulation, to show accumulation alone changes nothing,
     if M2 trains with it.
-  - *Made by* `recipe_plan.py first`, under a run name of its own.
+  - *Made by* `recipe_plan.py first`, under a run name of its own: `mcfrs-asr-4` (Frank,
+    2026-12-19). `mcfrs-asr-3` stays the name of section 4's run, though it comes later.
+  - *Measured 2026-12-19* (`docs/first-session-2026-12-19.md`): no rung passed. The model
+    has 2,038,052,480 parameters, and 38.0 GB is in use after the first optimizer step
+    whatever the batch, against a limit of 35.6 GB (four fifths of the card). Batch 8 ran out
+    of memory at the second step; batch 4 ran three steps and peaked at 39.3 GB; batch 2 at
+    38.0 GB. By the rule above M2 is left out. What it does instead is still Frank's to
+    decide: batch 4 with the gate's margin waived for this arm, bfloat16 weights at batch 8,
+    or no M2 on this card.
 - **`b0-plain`, `b0-saved` and the reading "worse" stay.** The two steps show what section 4
   assumes: that keeping token scores changes no transcript, and that the route an arm's
   checkpoint takes to disk changes none. Both are optional and together cost about ten
