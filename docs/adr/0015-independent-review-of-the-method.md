@@ -1242,7 +1242,9 @@ gold is done blind from then on, with the test days' gold heard blind a second t
   - Qwen's script through `infra/aws/train_qwen.py`;
   - nothing frozen, float32 weights with bfloat16 arithmetic;
   - rate 2e-5, linear schedule, 2 % warmup;
-  - batch 8, no accumulation (F19), padding on the right.
+  - batch 8, no accumulation (F19), padding on the right. **M2 and its control A1 alone
+    depart from this** (Frank, 2026-12-19): batch 4 with accumulation 2, an optimizer step
+    still 8 lines. "The word given" says why.
 - **Steps are stated as passes over the arm's own training set** (F6). The reference uses the
   passes that 300 steps of 8 give on the whole build (about 1.3 with 1,800 calls), and every
   subset uses the same number of passes.
@@ -1275,7 +1277,7 @@ gold is done blind from then on, with the test days' gold heard blind a second t
 
   With S3, the first two are run again with the context in place (R9).
 
-### Stage 1: nine runs
+### Stage 1: ten runs
 
 | Arm | Differs from A0 in | Hypothesis | Decision it feeds |
 |---|---|---|---|
@@ -1284,7 +1286,8 @@ gold is done blind from then on, with the test days' gold heard blind a second t
 | L2 | every draft without a marker, plus gold | more, noisier calls beat fewer, cleaner ones at this size | where label effort goes |
 | L3 | A0 without the short empty calls | no worse on dispatch, better on short speech | R2 |
 | M1 | starts from stock `Qwen/Qwen3-ASR-0.6B` | after in-domain training, the P25 start is worth under 1 point | what another county starts from |
-| M2 | starts from stock `Qwen/Qwen3-ASR-1.7B`; memory gate first | the larger model gains more than 1 point | the model's size |
+| M2 | starts from stock `Qwen/Qwen3-ASR-1.7B`, at batch 4 with accumulation 2; memory gate first, at nine tenths of the card | the larger model gains more than 1 point | the model's size |
+| A1 | batch 4 with accumulation 2 (added 2026-12-19: M2's control) | as good as A0: putting a step's 8 lines through in two halves changes nothing | whether M2 can be read against A0 |
 | T1 | about 2.5 passes | more passes help with nothing frozen (rehearsal 2's dev loss was still falling) | the final model's steps |
 
 Every arm but A0 runs seed 1 and is compared with A0's seed 1. A seed here sets only the order of
@@ -1930,9 +1933,21 @@ with its alternatives, by number.
     has 2,038,052,480 parameters, and 38.0 GB is in use after the first optimizer step
     whatever the batch, against a limit of 35.6 GB (four fifths of the card). Batch 8 ran out
     of memory at the second step; batch 4 ran three steps and peaked at 39.3 GB; batch 2 at
-    38.0 GB. By the rule above M2 is left out. What it does instead is still Frank's to
-    decide: batch 4 with the gate's margin waived for this arm, bfloat16 weights at batch 8,
-    or no M2 on this card.
+    38.0 GB. By the rule above M2 would be left out.
+  - *Decided 2026-12-19, after that measurement* (Frank, on Claude's recommendation; the
+    routes are in ADR 0016): **M2 trains at batch 4 with accumulation 2 on this card.**
+    - The gate's margin is waived for this arm alone: M2's gate allows nine tenths of the
+      card where the others allow four fifths. Batch 4 was measured at 88 %.
+    - **A1 is added as its control:** A0 trained at batch 4 with accumulation 2. Read
+      against A0 it says what that alone does; M2 read against A1 differs in its start
+      alone. Stage 1 is ten runs.
+    - *Rejected:* a bigger card (`g7e.2xlarge`, 96 GB, about $3.36 an hour) for the whole
+      run, which pays about twice the rate for arms that barely use the GPU; a bigger card
+      for M2 alone, which needs the launch policy, the launcher and the image changed
+      first and an A0 on that card besides; bfloat16 weights, a departure in precision
+      where this one is in how a batch is split.
+    - If M2's training runs out of memory all the same, it is an optional step: the rest
+      of the run is on the Pi and the instance is ended.
 - **`b0-plain`, `b0-saved` and the reading "worse" stay.** The two steps show what section 4
   assumes: that keeping token scores changes no transcript, and that the route an arm's
   checkpoint takes to disk changes none. Both are optional and together cost about ten

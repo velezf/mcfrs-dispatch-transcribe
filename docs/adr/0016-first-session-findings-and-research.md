@@ -109,6 +109,14 @@ when no gate passes; Frank asked whether a bigger card is the answer.
 - **Claude's recommendation:** A with its control. It keeps the card, costs two short runs,
   and answers the question M2 was written for. C is the route if the answer is close enough
   that the departure could matter; then the whole of stage 1 belongs on that card.
+- **Decided (Frank, 2026-12-19): route A with its control.** He asked what a bigger card
+  costs and whether it is wasted on the smaller models. In dollars little: about $12 for
+  the whole run on `g7e.2xlarge` against $6.50, or about $4 for M2 alone with its controls.
+  For the 0.6B models it is mostly wasted: they peak at 29.3 GB of 44.4, and the GPU was
+  busy in half the samples of this session. So M2 trains at batch 4 with accumulation 2,
+  its gate allows nine tenths of the card, and A1, the reference trained the same way, joins
+  stage 1 (ADR 0015 section 4 and "The word given"; `recipe_plan.py`, `M2_BATCH`,
+  `M2_ACCUM`, `M2_MEMORY_SHARE`, `CONTROL`).
 
 ## Questions for research
 
@@ -127,8 +135,9 @@ Each: why it matters, what is known, the cheapest test.
   - *Why:* it decides whether any setting of the optimizer brings batch 4 under the limit.
   - *Test:* the memory gate with the allocator's summary after each phase; the optimizer's
     per-tensor and fused paths; whether the evaluation pass adds to the peak.
-- **Q3. Which route for M2?** (the table above) *Test for A:* M2 at batch 4 and accumulation
-  2, and A0 the same way; if that A0 is as good as A0, accumulation is not what M2 measures.
+- **Q3. Does accumulation change what M2 measures?** Route A is decided; A1 is the test. If
+  A1 is as good as A0, accumulation is not what M2 measures. If it is not, M2 is read
+  against A1 alone, and the bigger card of route C is the way to the recipe as written.
 - **Q4. How far does "the same bytes" reach?** (F1)
   - Within a session on one card: yes. Across sessions: `b0-3` of section 4's stage 2.
     Across cards: no (2026-12-15).
@@ -165,8 +174,8 @@ Each: why it matters, what is known, the cheapest test.
 
 - Section 4's run cannot start until the padding check passes on the reference model: the
   fixed check has to run on a GPU first, as the run's own first step.
-- M2 is out of the plan until Frank chooses a route. `recipe_plan.py plan --m2-batch 4
-  --m2-accum 2` already writes route A; its gate would still fail on the limit as it stands.
+- M2 is in the plan by route A. Stage 1 is ten runs; with both arms of S3 and invented call
+  counts the plan is 39 steps, about 217 minutes and $6.74.
 - The estimate for a rung of the ladder was three times too high; the serving guesses held.
 
 ## Alternatives considered

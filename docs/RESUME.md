@@ -219,8 +219,12 @@ In short:
 - **The untrained model on today's dev gold:** 23.6 % word errors on 114 fully heard calls,
   unit coverage 65.8 %, text on 11 of 11 calls without speech and on 12 of 12 noise clips.
 - **Qwen/Qwen3-ASR-1.7B passes its gate at no batch** in float32: 38.0 GB is in use whatever
-  the batch, over the gate's limit of 35.6 GB. Batch 4 does run (39.3 GB peak). By the rule
-  of 2026-12-18 M2 is left out; **Frank's to decide** what it does instead.
+  the batch, over the gate's limit of 35.6 GB. Batch 4 does run (39.3 GB peak).
+  **Decided that afternoon (Frank): M2 trains at batch 4 with accumulation 2,** its gate
+  allows nine tenths of the card, and A1, the reference trained the same way, joins stage 1
+  as its control (ADR 0015 section 4; ADR 0016). Merged that afternoon
+  (`feat/m2-batch-4-and-control`, COMPLETED, written in the main thread). With both arms of
+  S3 and invented call counts the plan is 39 steps, about 217 minutes and $6.74.
 - **The reference gates failed on the padding check,** on a long call without speech whose
   label is 4 tokens. The numbers point at the check's tolerance, not at the padding. **Owed
   before section 4's run:** the check fixed, test first, and the gate run again; the
