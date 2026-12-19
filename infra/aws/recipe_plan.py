@@ -68,9 +68,10 @@ time is an estimate (`--m2-min`), so nothing waits behind it.
   route alone changes is seen once.
 - **The context files of S3 are inputs** (`bakeoff/client.py`), by their paths under
   `corpus/label` on the Pi. The whole roster, the control, is made by `bakeoff.probes context
-  roster`. The file of each call's ten or fewer units is not made here and not decided here:
-  give its path with `--context-ten`. Without it the steps that need it are printed as
-  comment lines that say so, and the rest of the plan runs.
+  roster`. The file of each call's ten or fewer units is made by `bakeoff.probes context ten`
+  (the units of the first-due station for the box area a first transcript of the call names;
+  Frank, 2026-12-18), not here: give its path with `--context-ten`. Without it the steps that
+  need it are printed as comment lines that say so, and the rest of the plan runs.
 - **Two rules the driver does not check,** because each needs a score read on the Pi between
   steps: B0's two transcriptions more than 1 point apart stops the session, and S5 decides how
   M1 and M2 train. The plan prints the first as a command to run as soon as both are back.
@@ -457,7 +458,8 @@ def stage0(s):
     yield ("# S1 and S2: stock Qwen/Qwen3-ASR-0.6B and Qwen/Qwen3-ASR-1.7B as they are. S2 does not wait on the 1.7B "
            "model's training gate: serving trains nothing.")
     yield ("# s3-units: S3, B0 with ten or fewer context units per call, as words and never as an instruction. The words "
-           "are in the file given with --context-ten; which words a call gets is decided where that file is made.")
+           "are in the file given with --context-ten, which `bakeoff.probes context ten` makes: the units of the first-due "
+           "station for the box area a first transcript of the call names (Frank, 2026-12-18).")
     yield from with_ten(s, [serve_step(s, "s3-units", WITH_TEN, P25, context=ten)])
     yield "# s3-roster: S3's control, B0 with the whole roster as every call's context, expected to fail (G7)."
     yield serve_step(s, "s3-roster", WITH_ROSTER, P25, context=s.roster)
@@ -545,6 +547,11 @@ def before_launch(s):
            "control differs from it in more than its size.")
     yield "#   python3 -m bakeoff.probes context check %s/%s --manifest %s" % (LABEL, s.roster, manifest)
     if s.ten:
+        yield ("#   uv run python -m bakeoff.probes context ten --labels %s --manifest %s --engine ENGINE --box-areas BOX-AREAS "
+               "--form FORM --out %s/%s" % (LABEL, manifest, LABEL, s.ten))
+        yield ("# once, if it is not there, in the same FORM. ENGINE is the label records' name for the model B0 is: the "
+               "transcript a labeling update left is that model's own first pass, and names the call's box area. BOX-AREAS "
+               "is the county's list of box areas, a JSON file: a written box names a station only through it.")
         yield "#   python3 -m bakeoff.probes context check %s/%s --manifest %s --at-most 10" % (LABEL, s.ten, manifest)
 
 
@@ -641,9 +648,9 @@ def plan(run, stats, m2_min=M2_MIN, m2=None, ten=None, roster=ROSTER):
     if not ten:
         lacking = [item.split()[1] for item in zero + after if not isinstance(item, Step) and NO_TEN in item]
         yield ("#   NOT IN THIS PLAN: %s. They need the file of each call's ten or fewer context units: give its path under "
-               "%s on the Pi with --context-ten. Which words a call gets is Frank's to decide: ADR 0015 says the units of "
-               "the first-due stations for the box area, and a call's box area is not known before it is transcribed"
-               % (", ".join(lacking), LABEL))
+               "%s on the Pi with --context-ten. `bakeoff.probes context ten` makes it (Frank, 2026-12-18): the units of "
+               "the first-due station for the box area, which is not known before a call is transcribed, so it is the one a "
+               "first transcript of the call names" % (", ".join(lacking), LABEL))
     yield from head(run, stats, recipes)
     yield "#"
     yield from before_launch(s)

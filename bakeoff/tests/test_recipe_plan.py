@@ -466,7 +466,7 @@ class Plan(PlanCase):
         self.assertEqual(option(self.steps()["s3-roster"], "--context"), "context/roster.json")       # where it is unless stated
 
     def test_without_the_ten_unit_file_its_steps_are_comment_lines_that_say_what_is_missing_and_the_rest_runs(self):
-        # which words a call gets is Frank's to decide: the box area of a call is not known before it is transcribed
+        # the file is made by `bakeoff.probes context ten` (Frank, 2026-12-18), never by the plan
         s, text = self.steps(), self.text()
         for name in self.NEED_TEN:
             self.assertNotIn(name, s)
@@ -477,7 +477,7 @@ class Plan(PlanCase):
         self.assertEqual(len(missing), 1, text.splitlines()[:12])       # said at the top, with the steps it leaves out
         for name in self.NEED_TEN:
             self.assertIn(name, missing[0])
-        self.assertIn("Frank", missing[0])
+        self.assertIn("`bakeoff.probes context ten` makes it", missing[0])
         self.assertIn("s3-roster", s)                                   # the control and every other step still run
         self.assertEqual(len(s), 30)
         self.assertEqual(len(self.steps("plan", "--context-ten", TEN)), 34)
@@ -556,7 +556,8 @@ class Plan(PlanCase):
                 continue
             self.assertEqual(code, 2, line)                             # taken, then refused for want of the files
             self.assertRegex(err.getvalue(), r"cannot read|no manifest|needs the matching code|is not a|No such file", line)
-        self.assertEqual(seen, {"read cut", "read no-speech", "read short-speech", "read wrong-units", "context roster", "context check"})
+        self.assertEqual(seen, {"read cut", "read no-speech", "read short-speech", "read wrong-units", "context roster", "context ten",
+                                "context check"})
 
     def test_the_context_files_are_made_and_checked_on_the_pi_before_the_launch(self):
         before = self.text("plan", "--context-ten", TEN).split("\ngates-ref ")[0]
@@ -564,6 +565,9 @@ class Plan(PlanCase):
         manifest = "--manifest corpus/label/datasets/%s-a0/dev.manifest.json" % RUN
         self.assertIn("python3 -m bakeoff.probes context check corpus/label/context/roster.json %s" % manifest, before)
         self.assertIn("python3 -m bakeoff.probes context check corpus/label/%s %s --at-most 10" % (TEN, manifest), before)
+        self.assertIn("uv run python -m bakeoff.probes context ten --labels corpus/label %s --engine ENGINE --box-areas "
+                      "BOX-AREAS --form FORM --out corpus/label/%s" % (manifest, TEN), before)    # made as the control is, once
+        self.assertNotIn("context ten --labels", self.text().split("\ngates-ref ")[0])          # named, but no command to run
         self.assertNotIn("--at-most", self.text().split("\ngates-ref ")[0])                # no ten-unit file, nothing of it to check
 
     def test_the_arms_adr_0015_left_out_are_gone(self):

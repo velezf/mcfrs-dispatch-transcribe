@@ -201,6 +201,7 @@ python3 -m bakeoff.probes read no-speech --labels corpus/label --run <folder of 
 python3 -m bakeoff.probes read short-speech --labels corpus/label --run <folder of transcripts>
 uv run python -m bakeoff.probes read wrong-units --labels corpus/label --run <folder of transcripts>
 uv run python -m bakeoff.probes context roster --form words --out corpus/label/context/roster.json
+uv run python -m bakeoff.probes context ten --labels corpus/label --manifest corpus/label/datasets/v1/dev.manifest.json --engine <engine> --box-areas <the county's box areas, a JSON list> --form words --out corpus/label/context/ten.json
 python3 -m bakeoff.probes context check corpus/label/context/roster.json --manifest corpus/label/datasets/v1/dev.manifest.json
 ```
 
@@ -219,9 +220,16 @@ python3 -m bakeoff.probes context check corpus/label/context/roster.json --manif
 - **The context files** (`bakeoff/client.py`, `--context-file`) are inputs to a run.
   `context roster` writes one list for every call, the whole pinned roster, in a stated
   form: the style guide's words ("Ambulance 708 Bravo") or the roster's own ("A708B"). It
-  needs `uv run` and replaces no file. `context check` says whether a file gives every
-  clip of a manifest its words, and with `--at-most N` that no call's list is longer. It
-  prints counts, never a word. Which words a call gets is decided where its file is made.
+  needs `uv run` and replaces no file. `context ten` writes each call's ten or fewer
+  units: those of the first-due station its box area names, on the pinned roster, in the
+  same stated form (Frank, 2026-12-18). The box area is the one `--engine`'s transcript
+  in the call's label record names, since a call's box is not known before it is
+  transcribed; `--boxes FILE` gives a call's box from elsewhere and wins. A box is said
+  as its two numbers, so what is written ("251") may be 0251 or 2501: it names a station
+  only when every box on the county's list (`--box-areas`) that is said that way has the
+  same one. A call whose box names no station gets no words on purpose. `context check` says whether a file
+  gives every clip of a manifest its words, and with `--at-most N` that no call's list is
+  longer. Each prints counts, never a word.
 
 ## Scoring
 

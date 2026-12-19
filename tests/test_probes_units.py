@@ -115,3 +115,82 @@ def test_the_client_sends_the_roster_file_as_one_line_for_any_call(tmp_path):
     line = client.context_for(out, "20261204T150000000Z_4005")
     assert line.split(", ") == sorted(silver_checks.roster())
     assert probes.main(["context", "roster", "--form", "dispatch", "--out", str(out)]) == 2      # made once
+
+
+# Each call's own units (ADR 0015 section 4, S3): `context ten`, from the same pinned roster.
+
+def _station():
+    """A station under 10 and one of two digits, each with units on the pinned roster."""
+    from mcfrs_api import reference
+    by = {s.number: [a.unit for a in s.apparatus_parsed] for s in reference.stations() if s.apparatus_parsed}
+    return by, min(n for n in by if n < 10), min(n for n in by if n >= 10)
+
+
+def _known(tmp_path, small, large):
+    """The county's box areas as a file: invented, two for each station."""
+    path = tmp_path / "box-areas.json"
+    path.write_text(json.dumps(["%02d04" % large, "%02d13" % large, "%02d04" % small, "%02d13" % small]))
+    return str(path)
+
+
+def test_each_call_gets_its_first_due_stations_units_from_the_box_its_own_transcript_names(tmp_path, capsys):
+    by, small, large = _station()
+    root, (a, b, c, d) = _corpus(tmp_path, [("", {"no_speech": True})] * 4)
+    labels.add_transcript(root, a, "engine-one", "respond to 100 Main Street, box area %02d04, 1432" % large)
+    labels.add_transcript(root, b, "engine-one", "respond to 100 Main Street, box area %d13" % small)       # three digits
+    labels.add_transcript(root, c, "engine-one", "respond to 100 Main Street")
+    labels.add_transcript(root, a, "engine-two", "respond to 100 Main Street, box area %02d13" % small)      # not the one named
+    out = tmp_path / "context" / "ten.json"
+    assert probes.main(["context", "ten", "--labels", str(root), "--engine", "engine-one", "--form", "dispatch",
+                        "--box-areas", _known(tmp_path, small, large), "--out", str(out)]) == 0
+    table = json.loads(out.read_text())
+    assert table == {a: by[large][:10], b: by[small][:10], c: [], d: []}
+    said = capsys.readouterr().out
+    assert "4 calls" in said and "2 read from engine-one's transcript" in said and "2 without a box area" in said
+    assert "1 have no transcript of engine-one" in said
+    assert "Main" not in said and by[large][0] not in said
+    assert probes.main(["context", "check", str(out), "--manifest", str(root / "manifest.json"), "--at-most", "10"]) == 0
+
+
+def test_a_box_given_for_a_call_wins_and_the_units_can_be_written_as_words(tmp_path, capsys):
+    from mcfrs_api.parsers.unit import parse_unit
+    by, small, large = _station()
+    root, (a, b) = _corpus(tmp_path, [("", {"no_speech": True})] * 2)
+    labels.add_transcript(root, a, "engine-one", "box area %02d04" % large)
+    labels.add_transcript(root, b, "engine-one", "box area %02d04" % large)
+    boxes = tmp_path / "boxes.json"
+    boxes.write_text(json.dumps({a: "%02d13" % small}))
+    out = tmp_path / "ten.json"
+    assert probes.main(["context", "ten", "--labels", str(root), "--engine", "engine-one", "--form", "words",
+                        "--box-areas", _known(tmp_path, small, large), "--boxes", str(boxes), "--out", str(out)]) == 0
+    table = json.loads(out.read_text())
+    assert len(table[a]) == min(10, len(by[small])) and len(table[b]) == min(10, len(by[large]))
+    first = parse_unit(by[small][0])
+    assert table[a][0].endswith(str(first.number)) or str(first.number) in table[a][0]
+    assert table[a][0] != by[small][0]                                  # words, not the roster's form
+    assert "1 given (--boxes)" in capsys.readouterr().out
+
+
+def test_the_ten_unit_file_is_made_once_and_a_boxes_file_that_is_not_one_is_refused(tmp_path, capsys):
+    _, small, large = _station()
+    root, (a,) = _corpus(tmp_path, [("", {"no_speech": True})])
+    out = tmp_path / "ten.json"
+    args = ["context", "ten", "--labels", str(root), "--engine", "engine-one", "--form", "dispatch",
+            "--box-areas", _known(tmp_path, small, large), "--out", str(out)]
+    assert probes.main(args) == 0
+    assert probes.main(args) == 2 and "already" in capsys.readouterr().err
+    bad = tmp_path / "boxes.json"
+    bad.write_text("[1, 2]")
+    assert probes.main(args[:-1] + [str(tmp_path / "other.json"), "--boxes", str(bad)]) == 2
+    assert "clip ID" in capsys.readouterr().err
+
+
+def test_the_countys_box_areas_are_a_list_of_four_digit_numbers_or_it_is_refused(tmp_path, capsys):
+    root, (a,) = _corpus(tmp_path, [("", {"no_speech": True})])
+    for n, bad in enumerate(('{"0513": 1}', '["513"]', "[]", "not json")):
+        path = tmp_path / ("areas-%d.json" % n)
+        path.write_text(bad)
+        assert probes.main(["context", "ten", "--labels", str(root), "--engine", "engine-one", "--form", "dispatch",
+                            "--box-areas", str(path), "--out", str(tmp_path / ("ten-%d.json" % n))]) == 2, bad
+        assert "box areas" in capsys.readouterr().err
+        assert not (tmp_path / ("ten-%d.json" % n)).exists()
