@@ -62,6 +62,180 @@ class ProbeCase(unittest.TestCase):
         return path
 
 
+class TestShortSet(unittest.TestCase):
+    """ADR 0015 action 5: 40 short dev clips with words, corrected by ear. Which short calls hold
+    words is not known before they are heard, so the draw is an order over every short call of the
+    dev days, and the set is the first 40 in it that a person found words in."""
+
+    SPLITS = {"dev": ["2026-12-04", "2026-12-09"], "test": ["2026-12-06"]}
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = pathlib.Path(self._tmp.name)
+        self.spool, self.label, self.short = self.root / "spool", self.root / "label", self.root / "short"
+        for day in (4, 9):                                              # two dev days: six short calls and a long one each
+            for n in range(6):
+                add_transmission(self.spool, utc(2026, 12, day, 15, n, 0), DISPATCH, 3.0 + n / 2, tag="Test Disp")
+            add_transmission(self.spool, utc(2026, 12, day, 16, 0, 0), DISPATCH, 20.0, tag="Test Disp")
+        add_transmission(self.spool, utc(2026, 12, 4, 17, 0, 0), DISPATCH, 1.0, tag="Test Disp")         # under 2 s: in no corpus
+        for n in range(3):
+            add_transmission(self.spool, utc(2026, 12, 5, 15, n, 0), DISPATCH, 4.0, tag="Test Disp")     # a training day
+            add_transmission(self.spool, utc(2026, 12, 6, 15, n, 0), DISPATCH, 4.0, tag="Test Disp")     # a test day
+        self.select()
+        corpus.select(self.spool, self.short, {DISPATCH}, min_s=2, max_s=8)
+        self.splits = self.root / "splits.json"
+        self.splits.write_text(json.dumps(self.SPLITS))
+        self.split_of = {day: name for name, days in self.SPLITS.items() for day in days}
+        self.list = self.label / "short-speech.txt"
+
+    def select(self):
+        corpus.select(self.spool, self.label, {DISPATCH}, min_s=8)       # as a labeling update does: the manifest anew
+
+    def ids(self, folder):
+        return [c["id"] for c in corpus.load_manifest(folder)]
+
+    def drawn(self):
+        return probes.draw_short(corpus.load_manifest(self.short), self.split_of)
+
+    def bring(self, ids, **kw):
+        return probes.bring_short(self.label, self.short, ids, **kw)
+
+    def hear(self, clip, text):
+        labels.add_label(self.label, clip, text, "gold", {"quality": "clear"} if text else {"no_speech": True}, by="test")
+
+    def test_the_draw_is_every_short_call_of_the_dev_days_once_in_an_order_of_its_own(self):
+        ids = self.drawn()
+        dev = [c["id"] for c in corpus.load_manifest(self.short) if c["start"][:10] in ("2026-12-04", "2026-12-09")]
+        self.assertEqual(sorted(ids), sorted(dev))
+        self.assertEqual(len(ids), 12)
+        self.assertNotEqual(ids, sorted(ids))                           # not the order of the day
+        self.assertEqual(ids, self.drawn())                             # the same on any machine
+
+    def test_the_draw_takes_turns_across_the_dev_days(self):
+        days = [i[:8] for i in self.drawn()]
+        for n in range(2, 13, 2):
+            self.assertEqual(days[:n].count("20261204"), n // 2, days[:n])
+
+    def test_no_engine_and_no_label_has_a_say_in_the_draw(self):
+        before = self.drawn()
+        self.hear(before[3], "Medic 799, copy")
+        (self.short / "runs" / "an-engine").mkdir(parents=True)
+        (self.short / "runs" / "an-engine" / (before[0] + ".txt")).write_text("Hello, how are you doing today?\n")
+        self.assertEqual(self.drawn(), before)
+
+    def test_a_corpus_without_a_short_call_on_a_dev_day_is_refused(self):
+        with self.assertRaisesRegex(probes.ProbeError, "no short call"):
+            probes.draw_short(corpus.load_manifest(self.short), {"2027-01-01": "dev"})
+        with self.assertRaisesRegex(probes.ProbeError, "no short call"):
+            probes.draw_short(corpus.load_manifest(self.label), self.split_of)       # only calls of 8 s or more
+
+    def test_bring_puts_the_first_calls_of_the_draw_on_the_page_with_their_audio_and_nothing_else(self):
+        ids, long = self.drawn(), self.ids(self.label)
+        counts = self.bring(ids, open_=4)
+        now = corpus.load_manifest(self.label)
+        self.assertEqual(sorted(c["id"] for c in now), sorted(long + ids[:4]))
+        self.assertEqual([c["id"] for c in now], [c["id"] for c in sorted(now, key=lambda c: (c["start"], c["id"]))])
+        for clip in ids[:4]:
+            entry = next(c for c in now if c["id"] == clip)
+            self.assertEqual(frames(self.label / entry["wav"]), frames(self.short / entry["wav"]))
+            self.assertIsNone(labels.current(self.label, clip))         # heard by ear: no draft
+            self.assertEqual(labels.transcripts(self.label, clip), {})  # and no engine's transcript beside it
+        self.assertEqual((counts["open"], counts["brought"], counts["heard"], counts["with_words"]), (4, 4, 0, 0))
+        self.assertFalse(counts["complete"])
+
+    def test_as_calls_are_heard_the_next_ones_come_and_the_heard_ones_stay(self):
+        ids = self.drawn()
+        self.bring(ids, open_=4)
+        self.hear(ids[0], "Medic 799, copy")
+        self.hear(ids[1], "")
+        self.hear(ids[3], "Engine 799, responding")
+        counts = self.bring(ids, open_=4)
+        self.assertEqual(sorted(set(self.ids(self.label)) & set(ids)), sorted(ids[:7]))       # 3 heard, 4 open
+        self.assertEqual((counts["heard"], counts["with_words"], counts["without"], counts["open"], counts["brought"]),
+                         (3, 2, 1, 4, 3))
+
+    def test_the_set_is_the_first_calls_with_words_and_once_it_is_whole_nothing_more_comes(self):
+        ids = self.drawn()
+        self.bring(ids, want=2, open_=3)
+        self.hear(ids[0], "Medic 799, copy")
+        self.hear(ids[1], "")
+        self.hear(ids[2], "Engine 799, responding")
+        counts = self.bring(ids, want=2, open_=3)
+        self.assertTrue(counts["complete"])
+        self.assertEqual((counts["with_words"], counts["open"], counts["brought"]), (2, 0, 0))
+        self.assertEqual(sorted(set(self.ids(self.label)) & set(ids)), sorted(ids[:3]))
+        self.assertEqual(counts["set"], [ids[0], ids[2]])
+
+    def test_a_labeling_update_takes_them_out_of_the_manifest_and_bring_puts_them_back(self):
+        ids = self.drawn()
+        self.bring(ids, open_=4)
+        self.hear(ids[0], "Medic 799, copy")
+        self.select()                                                   # the manifest anew: calls of 8 s or more only
+        self.assertEqual(set(self.ids(self.label)) & set(ids), set())
+        self.assertEqual(labels.current(self.label, ids[0])["text"], "Medic 799, copy")      # the label is not lost
+        counts = self.bring(ids, open_=4)
+        self.assertEqual(sorted(set(self.ids(self.label)) & set(ids)), sorted(ids[:5]))
+        self.assertEqual(counts["brought"], 5)
+        again = self.bring(ids, open_=4)
+        self.assertEqual((again["brought"], again["open"]), (0, 4))     # run twice, done once
+
+    def test_the_open_calls_go_to_the_top_of_the_pages_list_in_the_draws_order(self):
+        ids = self.drawn()
+        first = self.label / "first.txt"
+        first.write_text("some-call\n%s\nanother-call\n%s\n" % (ids[2], ids[9]))
+        self.bring(ids, open_=3)
+        self.hear(ids[1], "")
+        self.bring(ids, open_=3, first=first)
+        self.assertEqual(first.read_text().split(), [ids[0], ids[2], ids[3], "some-call", "another-call"])   # no drawn call twice
+        self.hear(ids[0], "Medic 799, copy")
+        self.bring(ids, want=1, open_=3, first=first)
+        self.assertEqual(first.read_text().split(), ["some-call", "another-call"])                           # whole: none on top
+
+    def test_a_list_that_names_a_call_the_short_corpus_lacks_is_refused_before_anything_is_written(self):
+        before = (self.label / "manifest.json").read_text()
+        with self.assertRaisesRegex(probes.ProbeError, "not in the short corpus"):
+            self.bring(self.drawn()[:2] + ["20270101T000000000Z_4005"])
+        self.assertEqual((self.label / "manifest.json").read_text(), before)
+
+    def test_the_commands_draw_once_bring_and_count_and_print_no_call(self):
+        code, out, err = main("short-set", "draw", "--short", self.short, "--splits", self.splits, "--out", self.list)
+        self.assertEqual(code, 0, err)
+        ids = self.list.read_text().split()
+        self.assertEqual(ids, self.drawn())
+        self.assertIn("12 short calls", out)
+        code, _, err = main("short-set", "draw", "--short", self.short, "--splits", self.splits, "--out", self.list)
+        self.assertEqual(code, 2)
+        self.assertIn("already", err)
+        first = self.label / "first.txt"
+        code, out, err = main("short-set", "bring", "--corpus", self.label, "--short", self.short, "--list", self.list,
+                              "--first", first, "--open", "4")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(first.read_text().split(), ids[:4])
+        self.hear(ids[0], "Medic 799, copy")
+        self.hear(ids[1], "")
+        code, out, err = main("short-set", "count", "--corpus", self.label, "--list", self.list)
+        self.assertEqual(code, 0, err)
+        self.assertIn("heard 2: 1 with words, 1 without", out)
+        self.assertIn("1 of the 40", out)
+        for clip in ids:
+            self.assertNotIn(clip, out)
+        self.assertNotIn("Medic", out)
+
+    def test_the_short_speech_reading_finds_the_set_once_it_is_gold(self):
+        ids = self.drawn()
+        self.bring(ids, open_=4)
+        self.hear(ids[0], "Medic 799, copy")
+        self.hear(ids[1], "")
+        self.hear(ids[2], "Engine 799, responding")
+        run = self.root / "run"
+        run.mkdir()
+        for clip, text in zip(ids[:3], ("Medic 799 copy", "", "")):
+            (run / (clip + ".txt")).write_text(text + "\n")
+        got = probes.read_short_speech(corpus.load_manifest(self.label), run, self.label)
+        self.assertEqual((got["calls"], got["empty"]), (2, 1))
+
+
 # ------------------------------------------------------------ the inputs ----
 
 class TestCut(ProbeCase):
