@@ -4,6 +4,7 @@ on the Pi, the plan file of one `g6e.xlarge` session for train-run.sh, and stage
 
     python3 infra/aws/recipe_plan.py builds --run mcfrs-asr-3
     python3 infra/aws/recipe_plan.py plan --run mcfrs-asr-3 --stats FOLDER [--context-ten FILE] > mcfrs-asr-3.plan
+    python3 infra/aws/recipe_plan.py first --run mcfrs-asr-N --stats FOLDER > first.plan
     python3 infra/aws/recipe_plan.py stage2 --run mcfrs-asr-3 --stats FOLDER --arm l2 [--arm m1] > mcfrs-asr-3-stage2.plan
 
 It replaced ADR 0013's plan (a fold per day, eight arms of three seeds), which ADR 0015 action 10
@@ -78,6 +79,23 @@ time is an estimate (`--m2-min`), so nothing waits behind it.
   2026-12-15); how that splits into the load and the calls, the 1.7B model's times and the
   time around a step are guesses, named as such in the plan's head.
 
+**`first`** prints a short session to run before the run itself, under a run name of its own
+and with that run's reference build alone (`<run>-a0`, made as `builds` says):
+
+- **What only a GPU can show:** the reference's gates, B0 twice, `b0-plain` and the noise
+  probe, each written as `plan` writes it. Nothing here trains an arm.
+- **The 1.7B model's ladder (Frank, 2026-12-18):** its gates at each batch of `LADDER`, last.
+  Every rung runs whatever the others say, because each leaves the memory it reached; a rung
+  that fails, by running out of memory or otherwise, leaves its numbers on the Pi under
+  `<step>.failed` and stops nothing. M2 then trains at the largest batch whose gate passed,
+  with the accumulation that keeps an optimizer step at the recipe's lines (`--m2-batch`,
+  `--m2-accum` of `plan`), written into ADR 0015 before the run. If none passes, M2 is left
+  out. A rung's time is a guess: the reference's gates, times `SLOWER_LARGE`.
+
+**M2 fails safe (the same day):** `m2-s1` is `--optional` as its gate is. Whatever the 1.7B
+model does while it trains, the steps before it are on the Pi and train-run.sh ends the
+instance; a step that is not optional would leave it up until its cap.
+
 **`stage2`** prints a second session: seeds 2 and 3 for at most two named arms, after that
 session's own gate and one more transcription of the starting model, so the two sessions can be
 compared (docs/rehearsal-2026-12-15.md, lessons 3 and 4). Its gates have other names than the
@@ -136,6 +154,7 @@ ARMS = {
     "t1": {"passes": T1_PASSES},
 }
 GATE_REF, GATE_M2 = "gates-ref", "gates-m2"
+LADDER = (8, 4, 2)                     # `first`: the batches the 1.7B model's gate is run at; M2 trains at the largest that passed
 
 # What stage 0 serves: entries of infra/aws/engines-stage0.json, as train-job.sh --serve-only names them.
 RUN1, RUN2, PLAIN = "run1", "run2", "plain"        # the model as it is, twice; and once without token scores
@@ -217,32 +236,39 @@ def builds(run):
                "--out corpus/label/datasets/%s" % (AUDIO_PREFIX, flags, build_name(run, build)))
 
 
+def made_how(run):
+    return "make the builds with `recipe_plan.py builds --run %s`, on the Pi, in one go" % run
+
+
+def load_build(run, folder, build):
+    """One build's stats, checked: made as `builds` says for its arm, with dev calls to score."""
+    made, name = made_how(run), build_name(run, build)
+    path = pathlib.Path(folder) / name / "stats.json"
+    try:
+        stats = json.loads(path.read_text())
+        options, sums = stats["options"], stats["sha256"]
+        to_score = stats["splits"]["dev"]["calls_to_score"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise PlanError("build %s: no readable stats.json at %s (%s: %s); %s" % (name, path, type(e).__name__, e, made)) from None
+    training_lines(stats)
+    for key, want in {**BUILD_OPTIONS[build], **WRITTEN_ONCE}.items():
+        if key not in options:
+            raise PlanError("build %s: its stats.json records no %s option: it was made before that option existed; %s"
+                            % (name, key, made))
+        if options[key] != want or isinstance(options[key], bool) != isinstance(want, bool):     # True is not a 1
+            raise PlanError("build %s was made with %s %r, and arm %s needs %r; %s" % (name, key, options[key], build, want, made))
+    if not to_score:
+        raise PlanError("build %s has no dev calls to score" % name)
+    if any(held not in sums for held in HELD_OUT):
+        raise PlanError("build %s: its stats.json lacks the hash of a held-out file (%s)" % (name, ", ".join(HELD_OUT)))
+    return stats
+
+
 def load_builds(run, folder):
     """{build: its stats} for the four builds, checked: made as `builds` says, of one snapshot,
     and each differing from the reference as its arm says."""
-    made = "make the builds with `recipe_plan.py builds --run %s`, on the Pi, in one go" % run
-    out = {}
-    for build in BUILDS:
-        name = build_name(run, build)
-        path = pathlib.Path(folder) / name / "stats.json"
-        try:
-            stats = json.loads(path.read_text())
-            options, sums = stats["options"], stats["sha256"]
-            to_score = stats["splits"]["dev"]["calls_to_score"]
-        except (OSError, ValueError, KeyError, TypeError) as e:
-            raise PlanError("build %s: no readable stats.json at %s (%s: %s); %s" % (name, path, type(e).__name__, e, made)) from None
-        training_lines(stats)
-        for key, want in {**BUILD_OPTIONS[build], **WRITTEN_ONCE}.items():
-            if key not in options:
-                raise PlanError("build %s: its stats.json records no %s option: it was made before that option existed; %s"
-                                % (name, key, made))
-            if options[key] != want or isinstance(options[key], bool) != isinstance(want, bool):     # True is not a 1
-                raise PlanError("build %s was made with %s %r, and arm %s needs %r; %s" % (name, key, options[key], build, want, made))
-        if not to_score:
-            raise PlanError("build %s has no dev calls to score" % name)
-        if any(held not in sums for held in HELD_OUT):
-            raise PlanError("build %s: its stats.json lacks the hash of a held-out file (%s)" % (name, ", ".join(HELD_OUT)))
-        out[build] = stats
+    made = made_how(run)
+    out = {build: load_build(run, folder, build) for build in BUILDS}
     ref, ref_name = out["a0"], build_name(run, "a0")
     for build, stats in out.items():
         name = build_name(run, build)
@@ -384,6 +410,32 @@ def cut_probe(s, suffix, engine, model, context=None, words=" --optional"):
     return steps, [reading(s, "cut", name) for name in names]
 
 
+def b0_twice(s):
+    """B0's two runs, which stop the session if they fail, and how the pair is read."""
+    yield serve_step(s, "b0-1", RUN1, P25, words="")
+    yield serve_step(s, "b0-2", RUN2, P25, words="")
+    yield "# B0: qwen3-asr-p25-0.6B as it is, served twice the same way. As soon as both are back, on the Pi:"
+    yield "#   " + score_command(s.run, [("b0-1", ["b0-1"]), ("b0-2", ["b0-2"])], "b0.json")
+    yield ("# If their word error rates are more than 1 point apart the session stops (section 4, \"Stops\"): the driver "
+           "does not check this. Stop it and end the instance.")
+
+
+def b0_plain(s):
+    """B0 once more without token scores, and the comparison that says they change no transcript."""
+    yield serve_step(s, "b0-plain", PLAIN, P25)
+    yield ("# b0-plain is b0-1 served without --token-scores, which every other step and every arm keeps (section 4, \"Held "
+           "fixed in every arm\"). That keeping them changes no transcript is by construction and was never run on a GPU. "
+           "On the Pi, as soon as it is back; no output and exit 0 means the same bytes:")
+    yield same_bytes(s, "b0-1", "b0-plain")
+    yield ("# If b0-1 and b0-2 differ from each other as well, the same command on that pair says how many files chance "
+           "alone changes: read b0-plain against that count. B0's own pair is two identical runs either way.")
+
+
+def noise_probe(s):
+    """The step that serves B0 over generated noise clips, and its reading."""
+    return serve_step(s, "probe-noise-b0", RUN1, P25, "noise"), reading(s, "noise", "probe-noise-b0")
+
+
 def stage0(s):
     """Stage 0 of ADR 0015 section 4, in order: its steps (Step) and its comment lines (str).
     B0 is qwen3-asr-p25-0.6B as it is; every step but its two runs is optional."""
@@ -394,19 +446,8 @@ def stage0(s):
            "those calls' first NN hundredths, noise generated clips. Its transcripts come back to %s/<step>." % (a0, RUNS % s.run))
     yield ("# A probe that only reads a run another step made is a command for the Pi below, never a step. Only b0-1 and "
            "b0-2 stop the session if they fail; every other step here costs itself and what is read against it.")
-    yield serve_step(s, "b0-1", RUN1, P25, words="")
-    yield serve_step(s, "b0-2", RUN2, P25, words="")
-    yield "# B0: qwen3-asr-p25-0.6B as it is, served twice the same way. As soon as both are back, on the Pi:"
-    yield "#   " + score_command(s.run, [("b0-1", ["b0-1"]), ("b0-2", ["b0-2"])], "b0.json")
-    yield ("# If their word error rates are more than 1 point apart the session stops (section 4, \"Stops\"): the driver "
-           "does not check this. Stop it and end the instance.")
-    yield serve_step(s, "b0-plain", PLAIN, P25)
-    yield ("# b0-plain is b0-1 served without --token-scores, which every other step and every arm keeps (section 4, \"Held "
-           "fixed in every arm\"). That keeping them changes no transcript is by construction and was never run on a GPU. "
-           "On the Pi, as soon as it is back; no output and exit 0 means the same bytes:")
-    yield same_bytes(s, "b0-1", "b0-plain")
-    yield ("# If b0-1 and b0-2 differ from each other as well, the same command on that pair says how many files chance "
-           "alone changes: read b0-plain against that count. B0's own pair is two identical runs either way.")
+    yield from b0_twice(s)
+    yield from b0_plain(s)
     yield train_step(base_line("b0-saved", s.run, P25, " --optional"), saved_minutes(s.calls))
     yield ("# b0-saved is B0 through one training step at rate 0: saved and served the way an arm's checkpoint is. An arm "
            "differs from B0 by its training only if this route changes nothing. On the Pi:")
@@ -438,9 +479,10 @@ def stage0(s):
     yield from steps + readings
     yield ("# probe-nospeech-b0: the dev calls without speech are a reading of b0-1, no engine run; the noise clips are "
            "the step probe-noise-b0. Is anything written?")
-    yield serve_step(s, "probe-noise-b0", RUN1, P25, "noise")
+    noise, read_noise = noise_probe(s)
+    yield noise
     yield reading(s, "no-speech", "b0-1", "probe-nospeech-b0")
-    yield reading(s, "noise", "probe-noise-b0")
+    yield read_noise
     yield ("# probe-short-b0: the short-speech set (P3) is in the dev calls: a reading of b0-1, no engine run. How many "
            "calls with words are left empty? It refuses until that set is gold (ADR 0015 action 5).")
     yield reading(s, "short-speech", "b0-1", "probe-short-b0")
@@ -571,7 +613,7 @@ def serving_said():
 def plan(run, stats, m2_min=M2_MIN, m2=None, ten=None, roster=ROSTER):
     recipes = recipes_for(stats, m2 or {})
     s = Session(run, dev_calls(stats), ten, roster)
-    takes_m2 = " --needs %s --takes %d" % (GATE_M2, m2_min)
+    takes_m2 = " --optional --needs %s --takes %d" % (GATE_M2, m2_min)
     gates = [train_step(gate_line(GATE_REF, run, P25), GATES_MIN),
              train_step(gate_line(GATE_M2, run, STOCK_LARGE, " --optional", recipes["m2"]["batch"]), GATES_MIN)]
     zero = list(stage0(s))
@@ -612,7 +654,8 @@ def plan(run, stats, m2_min=M2_MIN, m2=None, ten=None, roster=ROSTER):
     yield "# Stage 1: nine runs. Seed 1 of every arm, then the reference's other seeds. Each arm is compared with a0-s1."
     yield from lines_of(first + more)
     yield from lines_of(after)
-    yield "# M2 last: its time is an estimate, so nothing waits behind it. It runs only if %s passed." % GATE_M2
+    yield ("# M2 last: its time is an estimate, so nothing waits behind it. It runs only if %s passed. m2-s1 is optional: "
+           "if it fails while it trains, what ran before it is on the Pi and the instance is still ended." % GATE_M2)
     yield from lines_of(last)
     yield "#"
     yield ("# Score every run of the dev calls in one go, on the Pi, so that all share resamples. a0-s1 is named first: every "
@@ -620,6 +663,50 @@ def plan(run, stats, m2_min=M2_MIN, m2=None, ten=None, roster=ROSTER):
            "has no gold to be scored against: those are read by the commands above.")
     runs = [name_of(step) for step in steps if step.scored]
     yield "# " + score_command(run, [(name, [name]) for name in ["a0-s1"] + [n for n in runs if n != "a0-s1"]], "score.json")
+
+
+def first(run, stats):
+    """A short session before the run: what only a GPU can show, then the 1.7B model's ladder.
+    `stats` is {"a0": the reference build's}: no other build is used."""
+    s = Session(run, dev_calls(stats), None, ROSTER)
+    folder, whole = RUNS % run, RECIPE["batch"] * RECIPE["accum"]
+    gate = train_step(gate_line(GATE_REF, run, P25), GATES_MIN)
+    pair, plain, (noise, read_noise) = list(b0_twice(s)), list(b0_plain(s)), noise_probe(s)
+    rung_min = GATES_MIN * SLOWER_LARGE
+    ladder = [train_step(gate_line("%s-b%d" % (GATE_M2, batch), run, STOCK_LARGE, " --optional", batch), rung_min) for batch in LADDER]
+    steps = [gate] + steps_of(pair + plain) + [noise] + ladder
+    total = SETUP_MIN + sum(step.minutes for step in steps)
+    yield ("# %s, a first session before ADR 0015 section 4's run: %d steps for one g6e.xlarge session, about %d minutes"
+           % (run, len(steps), round(total)))
+    yield ("#   about $%.2f at $%.3f an hour. Every launch is Frank's to approve, with a cap above this estimate"
+           % (total / 60 * DOLLARS_AN_HOUR, DOLLARS_AN_HOUR))
+    yield ("#   setup %d and the reference's gates %d as measured 2026-12-15; a rung of the ladder %d, a guess (those gates "
+           "times %d, if it passes; one that runs out of memory ends sooner)" % (SETUP_MIN, GATES_MIN, rung_min, SLOWER_LARGE))
+    yield from serving_said()
+    yield "#   made by infra/aws/recipe_plan.py from %s's stats.json; nothing here trains an arm" % build_name(run, "a0")
+    yield ("#   this session has a run name of its own: train-job.sh refuses a step whose folder the Pi already holds, and "
+           "the run's own plan has steps of these names")
+    yield "#"
+    yield ("# What only a GPU can show. The session stops if %s, b0-1 or b0-2 fails; every other step costs itself. Each "
+           "step's folder comes back to %s/<step>." % (GATE_REF, folder))
+    yield gate.line
+    yield from lines_of(pair + plain)
+    yield "# probe-noise-b0: B0 over generated noise clips. Is anything written?"
+    yield noise.line
+    yield read_noise
+    yield "#"
+    yield ("# The 1.7B model's ladder (Frank, 2026-12-18): its gates at batch %s, last, so nothing waits behind them. Every "
+           "rung runs whatever the others say: each leaves the memory it reached. A rung that fails, by running out of "
+           "memory or otherwise, leaves its numbers under <step>.failed and stops nothing."
+           % ", ".join(str(batch) for batch in LADDER))
+    yield from lines_of(ladder)
+    yield "# Read the rungs on the Pi. A rung that failed is the folder whose name ends in .failed:"
+    yield "#   grep -H 'longest batch' %s/%s-b*/gates.log" % (folder, GATE_M2)
+    yield ("# M2 trains at the largest batch whose gate passed, with the accumulation that keeps an optimizer step at %d "
+           "lines: %s. A batch under %d departs from the recipe held fixed: write it into ADR 0015 before the run. If none "
+           "passes, M2 is left out."
+           % (whole, "; ".join("batch %d is `plan --m2-batch %d --m2-accum %d`" % (batch, batch, whole // batch)
+                               for batch in LADDER if batch != RECIPE["batch"]), RECIPE["batch"]))
 
 
 def stage2(run, stats, arms, m2_min=M2_MIN, m2=None):
@@ -631,7 +718,7 @@ def stage2(run, stats, arms, m2_min=M2_MIN, m2=None):
     if large:
         gates.append(gate_line(gate_m2, run, STOCK_LARGE, " --optional", recipes["m2"]["batch"]))
     base = serve_step(Session(run, dev_calls(stats), None, ROSTER), "b0-3", RUN1, P25, words="")     # as b0-1 was served
-    takes_m2 = " --needs %s --takes %d" % (gate_m2, m2_min)
+    takes_m2 = " --optional --needs %s --takes %d" % (gate_m2, m2_min)
     runs = [train_line("%s-s%d" % (arm, seed), run, recipes[arm], seed, takes_m2 if arm in large else "")
             for arm in arms for seed in SEEDS[1:]]
     lines = gates + [base.line] + runs
@@ -684,19 +771,22 @@ def main(argv=None):
     made = {}
     for what, said in (("builds", "the dataset builds, as commands for the Pi"),
                        ("plan", "the session's steps: gates, stage 0, stage 1"),
+                       ("first", "a short session before the run: what only a GPU can show, and the 1.7B model's gates "
+                                 "at batch %s" % ", ".join(str(batch) for batch in LADDER)),
                        ("stage2", "a later session: seeds 2 and 3 for at most two arms")):
         made[what] = s = sub.add_parser(what, help=said)
         s.add_argument("--run", required=True, type=_run, help="mcfrs-asr-N")
         if what != "builds":
             s.add_argument("--stats", required=True, help="the folder that holds the builds, or their stats.json files "
                                                           "as <build>/stats.json")
-            s.add_argument("--m2-min", type=_count, default=M2_MIN,
-                           help="minutes a run from the 1.7B model is given (default: %(default)s, ADR 0015's estimate)")
-            s.add_argument("--m2-batch", type=_count, default=RECIPE["batch"],
-                           help="M2's batch, and its gate's (default: %(default)s, the recipe's; ADR 0015 does not say "
-                                "what M2 does if the 1.7B model does not fit at it)")
-            s.add_argument("--m2-accum", type=_count, default=RECIPE["accum"],
-                           help="batches M2 adds up before one optimizer step (default: %(default)s, none)")
+        if what in ("plan", "stage2"):
+                s.add_argument("--m2-min", type=_count, default=M2_MIN,
+                               help="minutes a run from the 1.7B model is given (default: %(default)s, ADR 0015's estimate)")
+                s.add_argument("--m2-batch", type=_count, default=RECIPE["batch"],
+                               help="M2's batch, and its gate's (default: %(default)s, the recipe's; ADR 0015 does not say "
+                                    "what M2 does if the 1.7B model does not fit at it)")
+                s.add_argument("--m2-accum", type=_count, default=RECIPE["accum"],
+                               help="batches M2 adds up before one optimizer step (default: %(default)s, none)")
     made["plan"].add_argument("--context-ten", type=_context,
                               help="S3: the file of each call's ten or fewer context units, by its path under %s on the "
                                    "Pi. Not made here: which words a call gets is not this tool's to decide. Without it "
@@ -712,6 +802,8 @@ def main(argv=None):
     try:
         if a.what == "builds":
             lines = list(builds(a.run))
+        elif a.what == "first":
+            lines = list(first(a.run, {"a0": load_build(a.run, a.stats, "a0")}))
         else:
             stats, m2 = load_builds(a.run, a.stats), {"batch": a.m2_batch, "accum": a.m2_accum}
             lines = list(plan(a.run, stats, a.m2_min, m2, a.context_ten, a.context_roster) if a.what == "plan"

@@ -312,6 +312,15 @@ class Plan(PlanCase):
         self.assertEqual(option(s["m2-s1"], "--takes"), "30")           # ADR 0015: "25 to 30, if its gate passes"
         self.assertEqual(option(self.steps("plan", "--m2-min", "45")["m2-s1"], "--takes"), "45")
 
+    def test_m2_failing_while_it_trains_costs_m2_alone_and_the_instance_is_still_ended(self):
+        # Frank, 2026-12-18: whatever the 1.7B model does, the session fails safe. train-run.sh ends the
+        # instance after an optional step that failed, and leaves it up until its cap after another.
+        self.assertIn("--optional", self.steps()["m2-s1"])
+        self.assertEqual(list(self.steps())[-1], "m2-s1")               # and nothing waits behind it
+        for name, w in self.steps("stage2", "--arm", "m2", "--arm", "l2").items():
+            self.assertEqual("--optional" in w, name in ("gates-m2-2", "m2-s2", "m2-s3"), name)
+        self.assertTrue(any("m2-s1 is optional" in c and "ended" in c for c in self.comments()))
+
     def test_m2s_batch_is_the_references_unless_stated_and_its_gate_is_run_at_that_batch(self):
         # ADR 0015 leaves open what happens if the 1.7B model does not fit at batch 8: stated here, never guessed
         s = self.steps("plan", "--m2-batch", "4", "--m2-accum", "2")
@@ -787,6 +796,84 @@ class Stage2(PlanCase):
         self.assertEqual(self.tool("plan", "--run", RUN, "--stats", str(self.stats), "--arm", "l1").returncode, 2)
 
 
+class FirstSession(PlanCase):
+    """`first`: a short session before the run, for what only a GPU can show, and the 1.7B
+    model's gate at batch 8, 4 and 2 (Frank, 2026-12-18: M2 trains at the largest that fits)."""
+    NAMES = ["gates-ref", "b0-1", "b0-2", "b0-plain", "probe-noise-b0", "gates-m2-b8", "gates-m2-b4", "gates-m2-b2"]
+
+    def test_it_is_the_references_gate_b0_twice_the_run_without_scores_the_noise_probe_and_the_ladder(self):
+        self.assertEqual(list(self.steps("first")), self.NAMES)
+
+    def test_what_it_shares_with_the_plan_is_written_as_the_plan_writes_it(self):
+        first, plan = self.steps("first"), self.steps()
+        for name in self.NAMES[:5]:
+            self.assertEqual(first[name], plan[name], name)
+
+    def test_only_the_references_gate_and_b0s_pair_stop_it(self):
+        for name, w in self.steps("first").items():
+            self.assertEqual("--optional" in w, name not in ("gates-ref", "b0-1", "b0-2"), name)
+
+    def test_the_ladder_is_the_1_7b_models_gate_at_batch_8_4_and_2_and_no_rung_waits_on_another(self):
+        s = self.steps("first")
+        for batch in (8, 4, 2):
+            w = s["gates-m2-b%d" % batch]
+            self.assertIn("--gates-only", w)
+            self.assertEqual({k: option(w, k) for k in ("--build", "--start", "--freeze", "--weights", "--batch")},
+                             {"--build": RUN + "-a0", "--start": STOCK_LARGE, "--freeze": "none", "--weights": "fp32",
+                              "--batch": str(batch)})
+            self.assertNotIn("--needs", w)                               # every rung leaves the memory it reached
+        self.assertEqual(list(s)[-3:], ["gates-m2-b8", "gates-m2-b4", "gates-m2-b2"])     # last: nothing waits behind them
+
+    def test_it_says_how_the_ladder_is_read_and_what_m2_then_trains_at(self):
+        text = self.text("first")
+        for said in ("M2 trains at the largest batch whose gate passed",
+                     "--m2-batch 4 --m2-accum 2",                        # 8 lines an optimizer step still
+                     "--m2-batch 2 --m2-accum 4",
+                     "write it into ADR 0015 before the run",
+                     "grep -H 'longest batch' %s/gates-m2-b*/gates.log" % FOLDER,
+                     "A rung that failed is the folder whose name ends in .failed",
+                     "a run name of its own",                            # the run's own plan has steps of these names
+                     "If none passes, M2 is left out"):
+            self.assertIn(said, text)
+
+    def test_it_reads_b0s_pair_the_run_without_scores_and_the_noise_clips_as_the_plan_does(self):
+        mine = [line for line in self.text("first").splitlines() if line.startswith("#   ")]
+        theirs = self.comments()
+        for text in ("--system b0-1=", "diff -rq -x out -x results.json %s/b0-1/transcripts %s/b0-plain/transcripts" % (FOLDER, FOLDER),
+                     "bakeoff.probes read no-speech --every-clip"):
+            found = [line for line in mine if text in line]
+            self.assertEqual(len(found), 1, text)
+            if text.startswith("--system"):
+                self.assertNotIn("a0-s1", found[0])                      # only B0's pair: nothing is trained here
+            else:
+                self.assertIn(found[0], theirs, text)
+
+    def test_the_estimate_is_at_the_top_with_its_cost_and_says_what_is_guessed(self):
+        head = self.text("first").splitlines()[:5]
+        self.assertRegex(head[0], r"^# mcfrs-asr-3, a first session before ADR 0015 section 4's run: 8 steps for one g6e.xlarge "
+                                  r"session, about \d+ minutes")
+        self.assertRegex(head[1], r"about \$\d+\.\d\d at \$1\.861 an hour\. Every launch is Frank's to approve, with a cap above this estimate")
+        self.assertIn("guess", " ".join(head))
+        m = module()
+        minutes = int(re.search(r"about (\d+) minutes", head[0]).group(1))
+        serve = m.serve_minutes(DEV_CALLS)
+        self.assertEqual(minutes, round(m.SETUP_MIN + m.GATES_MIN + 3 * serve + m.serve_minutes(m.NOISE_CLIPS)
+                                        + 3 * m.GATES_MIN * m.SLOWER_LARGE))
+
+    def test_it_needs_the_reference_build_and_no_other(self):
+        for arm in ("l1", "l2", "l3"):
+            (self.stats / ("%s-%s" % (RUN, arm)) / "stats.json").unlink()
+        self.assertEqual(list(self.steps("first")), self.NAMES)
+        (self.stats / (RUN + "-a0") / "stats.json").unlink()
+        p = self.tool("first", "--run", RUN, "--stats", str(self.stats))
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("build %s-a0: no readable stats.json" % RUN, p.stderr)
+
+    def test_it_takes_none_of_the_plans_other_options(self):
+        for more in (["--m2-batch", "4"], ["--context-ten", TEN], ["--arm", "l1"]):
+            self.assertEqual(self.tool("first", "--run", RUN, "--stats", str(self.stats), *more).returncode, 2, more)
+
+
 class TheDriverAndTheJob(PlanCase):
     """The plan through the two scripts that run it, with a fake ssh: nothing is launched."""
 
@@ -871,3 +958,43 @@ class TheDriverAndTheJob(PlanCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def failing(self, *names):
+        """A job that fails for the named steps, as train-job.sh does: exit 1."""
+        cases = "".join('    *"--arm %s "*) echo "JOB FAILED: it ran out of memory"; exit 1 ;;\n' % name for name in names)
+        job = self.root / "bin/failing-job"
+        job.write_text('#!/bin/bash\necho "$*" >> "$FAKE_JOBS"\ncase "$* " in\n%s  esac\necho "=== JOB OK"\n' % cases)
+        job.chmod(0o755)
+        self.env["TRAIN_JOB"] = str(job)
+
+    def test_the_driver_takes_the_first_session_as_written(self):
+        code, out, jobs = self.drive(self.text("first"))
+        self.assertEqual(code, 0, out)
+        self.assertEqual([j.split("--arm ")[1].split()[0] for j in jobs], FirstSession.NAMES)
+
+    def test_every_rung_of_the_ladder_failing_costs_nothing_else_and_the_instance_is_ended(self):
+        self.failing("gates-m2-b8", "gates-m2-b4", "gates-m2-b2")
+        code, out, jobs = self.drive(self.text("first"))
+        self.assertEqual(code, 0, out)
+        self.assertEqual([j.split("--arm ")[1].split()[0] for j in jobs], FirstSession.NAMES)       # each rung was still tried
+        done = (self.root / "out/DONE").read_text()
+        self.assertIn("FINISHED", done)
+        self.assertIn("failed and passed over: gates-m2-b8 gates-m2-b4 gates-m2-b2", done)
+        self.assertIn("instance ended", done)
+
+    def test_m2_failing_while_it_trains_ends_the_run_as_finished_with_the_instance_ended(self):
+        self.failing("m2-s1")
+        code, out, jobs = self.drive(self.text())
+        self.assertEqual(code, 0, out)
+        self.assertEqual(jobs[-1].split("--arm ")[1].split()[0], "m2-s1")
+        done = (self.root / "out/DONE").read_text()
+        self.assertIn("failed and passed over: m2-s1", done)
+        self.assertIn("instance ended", done)
+
+    def test_the_1_7b_models_gate_failing_in_the_run_leaves_m2_out_and_runs_the_rest(self):
+        self.failing("gates-m2")
+        code, out, jobs = self.drive(self.text())
+        self.assertEqual(code, 0, out)
+        ran = [j.split("--arm ")[1].split()[0] for j in jobs]
+        self.assertEqual(ran, [name for name in self.steps() if name != "m2-s1"])
+        self.assertIn("not run: m2-s1 (needs gates-m2)", (self.root / "out/DONE").read_text())
