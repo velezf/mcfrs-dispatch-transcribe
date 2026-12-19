@@ -45,9 +45,15 @@ time is an estimate (`--m2-min`), so nothing waits behind it.
 
 - **A gate that fails:** the reference's stops the session (train-run.sh stops at a failed
   step). The 1.7B model's own gate is `--optional`: if it fails, M2, which `--needs` it, is
-  left out and the rest runs. That gate is run at M2's batch, which is the recipe's unless
-  `--m2-batch` and `--m2-accum` state another: ADR 0015 does not say what M2 does if the
-  1.7B model does not fit, so nothing here chooses for it.
+  left out and the rest runs. That gate is run at M2's batch.
+- **M2 trains at batch `M2_BATCH` with accumulation `M2_ACCUM`** (Frank, 2026-12-19; ADR 0016):
+  the 1.7B model passes its gate at no batch on this card, since 38.0 GB of 44.4 are in use
+  whatever the batch, and at batch 4 three steps on the longest calls peaked at 39.3 GB. So
+  its gate states `M2_MEMORY_SHARE` of the card in place of the gates' own four fifths, for
+  this arm alone. **A1 is its control:** A0 trained at that batch and accumulation, an optimizer
+  step still 8 lines. Read against A0 it says what that alone does; M2 read against A1 differs
+  in its start alone. `--m2-batch` and `--m2-accum` state another pair, which A1 follows; the
+  recipe's own pair leaves A1 out.
 - **Stage 0 is `stage0`,** with `after_a0` for what it repeats on A0. Nothing in it trains:
   each step is `train-job.sh --serve-only`, one entry of `infra/aws/engines-stage0.json`
   serving one model over one corpus (the dev calls, the same calls cut at a share of their
@@ -159,7 +165,11 @@ ARMS = {
     "m1": {"start": STOCK_SMALL},
     "m2": {"start": STOCK_LARGE},
     "t1": {"passes": T1_PASSES},
+    "a1": {},                          # A0 at M2's batch and accumulation: its control, when those are not the recipe's
 }
+CONTROL = "a1"
+M2_BATCH, M2_ACCUM = 4, 2              # Frank, 2026-12-19 (ADR 0016): the largest batch the 1.7B model runs at; 8 lines a step
+M2_MEMORY_SHARE = 0.9                  # of the card, for M2's gate alone: measured 39.3 GB of 44.4 over three steps (88 %)
 GATE_REF, GATE_M2 = "gates-ref", "gates-m2"
 LADDER = (8, 4, 2)                     # `first`: the batches the 1.7B model's gate is run at; M2 trains at the largest that passed
 
@@ -312,8 +322,12 @@ def recipe(stats, arm, **stated):
     return a
 
 
-def recipes_for(stats, m2):
-    return {arm: recipe(stats, arm, **(m2 if arm == "m2" else {})) for arm in ARMS}
+def recipes_for(stats, m2=None):
+    """{arm: its recipe}. `m2` is M2's batch and accumulation (default: M2_BATCH, M2_ACCUM); its
+    control trains the same way, and is no arm when that is the recipe's own."""
+    m2 = {"batch": M2_BATCH, "accum": M2_ACCUM, **(m2 or {})}
+    own = (m2["batch"], m2["accum"]) == (RECIPE["batch"], RECIPE["accum"])
+    return {arm: recipe(stats, arm, **(m2 if arm in ("m2", CONTROL) else {})) for arm in ARMS if not (arm == CONTROL and own)}
 
 
 def train_line(name, run, a, seed, words=""):
@@ -329,9 +343,11 @@ def base_line(name, run, start, words="", **stated):
     return train_line(name, run, {"start": start, "build": "a0", **RECIPE, **stated, "steps": 1, "save": 1}, 1, words)
 
 
-def gate_line(name, run, start, words="", batch=RECIPE["batch"]):
-    return "%s%s --gates-only --build %s --start %s --freeze %s --weights %s --batch %d" % (
-        name, words, build_name(run, "a0"), start, RECIPE["freeze"], RECIPE["weights"], batch)
+def gate_line(name, run, start, words="", batch=RECIPE["batch"], share=None):
+    """A gate step. `share`: the share of the card its memory gate allows, in place of the gates' own."""
+    return "%s%s --gates-only --build %s --start %s --freeze %s --weights %s --batch %d%s" % (
+        name, words, build_name(run, "a0"), start, RECIPE["freeze"], RECIPE["weights"], batch,
+        "" if share is None else " --memory-share %g" % share)
 
 
 # One step of a plan: its line for train-run.sh, the minutes it is given, and whether it leaves
@@ -611,12 +627,13 @@ def score_command(run, systems, json_name):
 
 
 def departs(recipes):
-    """The line that says M2 is not trained at the batch held fixed in every arm, or nothing."""
+    """The line that says M2 and its control are not trained at the batch held fixed in every arm, or nothing."""
     m2 = recipes.get("m2")
     if m2 and (m2["batch"], m2["accum"]) != (RECIPE["batch"], RECIPE["accum"]):
-        yield ("#   m2 departs from the recipe held fixed: batch %d, accumulation %d (--m2-batch, --m2-accum). ADR 0015 "
-               "section 4 holds batch %d and no accumulation in every arm: write the change there before the run"
-               % (m2["batch"], m2["accum"], RECIPE["batch"]))
+        yield ("#   m2 and a1 depart from the recipe held fixed: batch %d, accumulation %d (--m2-batch, --m2-accum; Frank, "
+               "2026-12-19, ADR 0016). The 1.7B model passes its gate at no batch on this card, so m2's gate allows %g of "
+               "the card. a1 is a0 trained that way: read against a0 it says what that alone does, and m2 read against a1 "
+               "differs in its start alone" % (m2["batch"], m2["accum"], M2_MEMORY_SHARE))
 
 
 def dev_calls(stats):
@@ -661,11 +678,11 @@ def serving_said():
 
 
 def plan(run, stats, m2_min=M2_MIN, m2=None, ten=None, roster=ROSTER, given=None):
-    recipes = recipes_for(stats, m2 or {})
+    recipes = recipes_for(stats, m2)
     s = Session(run, dev_calls(stats), ten, roster, given)
     takes_m2 = " --optional --needs %s --takes %d" % (GATE_M2, m2_min)
     gates = [train_step(gate_line(GATE_REF, run, P25), GATES_MIN),
-             train_step(gate_line(GATE_M2, run, STOCK_LARGE, " --optional", recipes["m2"]["batch"]), GATES_MIN)]
+             train_step(gate_line(GATE_M2, run, STOCK_LARGE, " --optional", recipes["m2"]["batch"], M2_MEMORY_SHARE), GATES_MIN)]
     zero = list(stage0(s))
     first = [train_step(train_line("%s-s1" % arm, run, a, 1, " --keep-weights" if arm == "a0" else ""), train_minutes(a, m2_min))
              for arm, a in recipes.items() if arm != "m2"]
@@ -701,7 +718,8 @@ def plan(run, stats, m2_min=M2_MIN, m2=None, ten=None, roster=ROSTER, given=None
     yield "# Setup and gates. The session stops if %s fails. If %s fails, M2 is left out and the rest runs." % (GATE_REF, GATE_M2)
     yield from lines_of(gates)
     yield from lines_of(zero)
-    yield "# Stage 1: nine runs. Seed 1 of every arm, then the reference's other seeds. Each arm is compared with a0-s1."
+    yield ("# Stage 1: %d runs. Seed 1 of every arm, then the reference's other seeds. Each arm is compared with a0-s1."
+           % (len(first + more) + 1))
     yield from lines_of(first + more)
     yield from lines_of(after)
     yield ("# M2 last: its time is an estimate, so nothing waits behind it. It runs only if %s passed. m2-s1 is optional: "
@@ -760,13 +778,15 @@ def first(run, stats):
 
 
 def stage2(run, stats, arms, m2_min=M2_MIN, m2=None):
-    recipes = recipes_for(stats, m2 or {})
+    recipes = recipes_for(stats, m2)
+    if CONTROL in arms and CONTROL not in recipes:
+        raise PlanError("%s is no arm when M2 trains at the recipe's own batch and accumulation" % CONTROL)
     large = [arm for arm in arms if recipes[arm]["start"] == STOCK_LARGE]
     # train-job.sh refuses a step whose folder the Pi already holds for this run: the gates get new names.
     gate_ref, gate_m2 = GATE_REF + "-2", GATE_M2 + "-2"
     gates = [gate_line(gate_ref, run, P25)]
     if large:
-        gates.append(gate_line(gate_m2, run, STOCK_LARGE, " --optional", recipes["m2"]["batch"]))
+        gates.append(gate_line(gate_m2, run, STOCK_LARGE, " --optional", recipes["m2"]["batch"], M2_MEMORY_SHARE))
     base = serve_step(Session(run, dev_calls(stats), None, ROSTER), "b0-3", RUN1, P25, words="")     # as b0-1 was served
     takes_m2 = " --optional --needs %s --takes %d" % (gate_m2, m2_min)
     runs = [train_line("%s-s%d" % (arm, seed), run, recipes[arm], seed, takes_m2 if arm in large else "")
@@ -832,11 +852,10 @@ def main(argv=None):
         if what in ("plan", "stage2"):
                 s.add_argument("--m2-min", type=_count, default=M2_MIN,
                                help="minutes a run from the 1.7B model is given (default: %(default)s, ADR 0015's estimate)")
-                s.add_argument("--m2-batch", type=_count, default=RECIPE["batch"],
-                               help="M2's batch, and its gate's (default: %(default)s, the recipe's; ADR 0015 does not say "
-                                    "what M2 does if the 1.7B model does not fit at it)")
-                s.add_argument("--m2-accum", type=_count, default=RECIPE["accum"],
-                               help="batches M2 adds up before one optimizer step (default: %(default)s, none)")
+                s.add_argument("--m2-batch", type=_count, default=M2_BATCH,
+                               help="M2's batch, its gate's and its control's (default: %(default)s: ADR 0016)")
+                s.add_argument("--m2-accum", type=_count, default=M2_ACCUM,
+                               help="batches M2 and its control add up before one optimizer step (default: %(default)s)")
     made["plan"].add_argument("--context-ten", type=_context,
                               help="S3: the file of each call's ten or fewer context units, by its path under %s on the "
                                    "Pi. Not made here: which words a call gets is not this tool's to decide. Without it "

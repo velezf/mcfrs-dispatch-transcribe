@@ -449,6 +449,23 @@ class TestTrainJob(unittest.TestCase):
         self.assertTrue(any("train-runs && tar" in c for c in cmds))             # the numbers come home
         self.assertTrue(any("md5sum" in c for c in cmds))
 
+    def test_a_gate_may_be_given_another_share_of_the_card_and_only_a_gate(self):
+        # ADR 0016: the 1.7B model's fixed part is over four fifths of the card; its gate states nine tenths
+        code, out, calls = self.job(*with_value(ARGS, "--arm", "gates-m2"), "--gates-only", "--memory-share", "0.9")
+        self.assertEqual(code, 0, out)
+        gates = next(c["cmd"] for c in calls if "rehearsal_gates.py" in c["cmd"])
+        self.assertIn("--batch 8 --memory-share 0.9 --json", gates)
+        self.assertIn("memory share 0.9", next(c["cmd"] for c in calls if "arm.txt" in c["cmd"]))
+        self.log.unlink()
+        plain = self.job(*with_value(ARGS, "--arm", "gates-plain"), "--gates-only")[2]
+        self.assertNotIn("--memory-share", next(c["cmd"] for c in plain if "rehearsal_gates.py" in c["cmd"]))
+        for bad in ("1.5", "0", "nine", "0.9; rm -rf ~"):
+            self.log.unlink(missing_ok=True)
+            code, _, calls = self.job(*with_value(ARGS, "--arm", "gates-bad"), "--gates-only", "--memory-share", bad)
+            self.assertEqual((code, calls), (2, []), bad)
+        code, _, calls = self.job(*ARGS, "--memory-share", "0.9")       # an arm that trains: the gate's option is not its own
+        self.assertEqual((code, calls), (2, []))
+
     def test_a_gate_that_fails_is_a_failed_job_with_its_log_sent_home(self):
         code, out, calls = self.job(*with_value(ARGS, "--arm", "gates-fp32"), "--gates-only", FAKE_FAIL="rehearsal_gates.py")
         self.assertEqual(code, 1, out)

@@ -127,7 +127,8 @@ def trains(words):
 
 
 def passes(words):
-    return int(option(words, "--steps")) * int(option(words, "--batch")) / LINES[option(words, "--build").rsplit("-", 1)[1]]
+    lines_a_step = int(option(words, "--batch")) * int(option(words, "--accum"))
+    return int(option(words, "--steps")) * lines_a_step / LINES[option(words, "--build").rsplit("-", 1)[1]]
 
 
 class StepsFromPasses(unittest.TestCase):
@@ -242,9 +243,9 @@ class Builds(PlanCase):
 
 
 class Plan(PlanCase):
-    STAGE_1 = ["a0-s1", "l1-s1", "l2-s1", "l3-s1", "m1-s1", "t1-s1", "a0-s2", "a0-s3", "m2-s1"]
+    STAGE_1 = ["a0-s1", "l1-s1", "l2-s1", "l3-s1", "m1-s1", "t1-s1", "a1-s1", "a0-s2", "a0-s3", "m2-s1"]
 
-    def test_stage_1_is_nine_runs_a0_with_three_seeds_and_six_arms_with_seed_1(self):
+    def test_stage_1_is_ten_runs_a0_with_three_seeds_and_seven_arms_with_seed_1(self):
         trained = [name for name, w in self.steps().items() if trains(w)]
         self.assertEqual(trained, self.STAGE_1)
         for name in trained:
@@ -258,8 +259,7 @@ class Plan(PlanCase):
     def test_every_arm_differs_from_a0_of_its_seed_in_one_thing(self):
         s = self.steps()
         ref = settings(s["a0-s1"])
-        for arm, changed in (("l1", "--build"), ("l2", "--build"), ("l3", "--build"), ("m1", "--start"), ("m2", "--start"),
-                             ("t1", "--steps")):
+        for arm, changed in (("l1", "--build"), ("l2", "--build"), ("l3", "--build"), ("m1", "--start"), ("t1", "--steps")):
             other = settings(s[arm + "-s1"])
             differs = {k for k in ref if ref[k] != other[k]} - {"--steps", "--save-steps"}       # steps follow from passes
             self.assertEqual(differs, {changed} - {"--steps"}, arm)
@@ -267,11 +267,28 @@ class Plan(PlanCase):
         for seed in ("2", "3"):
             self.assertEqual(settings(s["a0-s" + seed]), dict(ref, **{"--seed": seed}))
 
+    def test_m2_trains_at_batch_4_with_accumulation_2_and_a1_is_the_reference_trained_that_way(self):
+        # Frank, 2026-12-19 (ADR 0016): Qwen/Qwen3-ASR-1.7B passes its gate at no batch on this card; it runs at
+        # batch 4 (39.3 GB of 44.4). So M2 differs from A0 in its start and in how a step's 8 lines are put
+        # through, and A1 is A0 with that second difference alone: read against A0 it says what accumulation
+        # does, and M2 read against A1 differs in the start alone.
+        s = self.steps()
+        a0, a1, m2 = (settings(s[name]) for name in ("a0-s1", "a1-s1", "m2-s1"))
+        self.assertEqual({k for k in a0 if a0[k] != a1[k]}, {"--batch", "--accum"})
+        self.assertEqual({k for k in a1 if a1[k] != m2[k]}, {"--start"})
+        self.assertEqual((a1["--batch"], a1["--accum"], a1["--steps"], a1["--save-steps"]), ("4", "2", "300", "50"))
+        self.assertEqual(m2["--start"], STOCK_LARGE)
+        self.assertNotIn("--needs", s["a1-s1"])                         # a 0.6B model at batch 4: the reference's gate covers it
+        self.assertNotIn("--optional", s["a1-s1"])
+        said = self.text()
+        self.assertIn("m2 and a1 depart from the recipe held fixed: batch 4, accumulation 2", said)
+        self.assertIn("a1 is a0 trained that way", said)
+
     def test_every_arm_trains_the_references_passes_over_its_own_lines_and_t1_about_two_and_a_half(self):
         s = self.steps()
         whole = passes(s["a0-s1"])
         self.assertAlmostEqual(whole, 4 / 3)
-        for arm in ("l1", "l2", "l3", "m1", "m2"):
+        for arm in ("l1", "l2", "l3", "m1", "m2", "a1"):
             self.assertAlmostEqual(passes(s[arm + "-s1"]), whole, delta=0.05, msg=arm)
         self.assertEqual({arm: option(s[arm + "-s1"], "--steps") for arm in ("l1", "l2", "l3", "m1", "m2", "t1")},
                          {"l1": "66", "l2": "402", "l3": "336", "m1": "300", "m2": "300", "t1": "564"})
@@ -297,11 +314,11 @@ class Plan(PlanCase):
 
     def test_the_gates_are_the_references_and_the_1_7b_models_own(self):
         s = self.steps()
-        for name, start in (("gates-ref", P25), ("gates-m2", STOCK_LARGE)):
+        for name, start, batch in (("gates-ref", P25, "8"), ("gates-m2", STOCK_LARGE, "4")):       # each at its arm's batch
             w = s[name]
             self.assertIn("--gates-only", w)
             self.assertEqual({k: option(w, k) for k in ("--build", "--start", "--freeze", "--weights", "--batch")},
-                             {"--build": RUN + "-a0", "--start": start, "--freeze": "none", "--weights": "fp32", "--batch": "8"})
+                             {"--build": RUN + "-a0", "--start": start, "--freeze": "none", "--weights": "fp32", "--batch": batch})
         self.assertNotIn("--optional", s["gates-ref"])                  # the session stops if the reference's gate fails
         self.assertIn("--optional", s["gates-m2"])                      # M2's gate failing costs M2 and nothing else
 
@@ -321,18 +338,30 @@ class Plan(PlanCase):
             self.assertEqual("--optional" in w, name in ("gates-m2-2", "m2-s2", "m2-s3"), name)
         self.assertTrue(any("m2-s1 is optional" in c and "ended" in c for c in self.comments()))
 
-    def test_m2s_batch_is_the_references_unless_stated_and_its_gate_is_run_at_that_batch(self):
-        # ADR 0015 leaves open what happens if the 1.7B model does not fit at batch 8: stated here, never guessed
-        s = self.steps("plan", "--m2-batch", "4", "--m2-accum", "2")
-        self.assertEqual({k: option(s["m2-s1"], k) for k in ("--batch", "--accum", "--steps", "--save-steps")},
-                         {"--batch": "4", "--accum": "2", "--steps": "300", "--save-steps": "50"})    # 8 lines a step still
-        self.assertEqual(option(s["gates-m2"], "--batch"), "4")
+    def test_m2s_gate_is_run_at_m2s_batch_with_the_margin_frank_waived_for_this_arm(self):
+        # 2026-12-19: 38.0 GB is in use whatever the batch, over four fifths of the card. At batch 4 three steps
+        # on the longest calls peaked at 39.3 GB of 44.4, which is 88 %: the arm's gate allows nine tenths.
+        s = self.steps()
+        self.assertEqual((option(s["gates-m2"], "--batch"), option(s["gates-m2"], "--memory-share")), ("4", "0.9"))
         self.assertEqual(option(s["gates-ref"], "--batch"), "8")
+        self.assertNotIn("--memory-share", s["gates-ref"])              # every other arm keeps the gate's own margin
+        self.assertEqual([name for name, w in s.items() if "--memory-share" in w], ["gates-m2"])
+        later = self.steps("stage2", "--arm", "m2", "--arm", "l2")
+        self.assertEqual((option(later["gates-m2-2"], "--batch"), option(later["gates-m2-2"], "--memory-share")), ("4", "0.9"))
+
+    def test_another_batch_for_m2_can_be_stated_and_its_control_follows(self):
+        s = self.steps("plan", "--m2-batch", "2", "--m2-accum", "4")
+        for name in ("m2-s1", "a1-s1"):
+            self.assertEqual({k: option(s[name], k) for k in ("--batch", "--accum", "--steps", "--save-steps")},
+                             {"--batch": "2", "--accum": "4", "--steps": "300", "--save-steps": "50"}, name)   # 8 lines a step still
+        self.assertEqual(option(s["gates-m2"], "--batch"), "2")
         self.assertEqual(settings(s["m1-s1"]), settings(self.steps()["m1-s1"]))                       # no other arm moves
-        text = self.text("plan", "--m2-batch", "4", "--m2-accum", "2")
-        self.assertIn("m2 departs from the recipe held fixed: batch 4, accumulation 2", text)
-        self.assertNotIn("departs", self.text())
-        alone = self.steps("plan", "--m2-batch", "4")
+        self.assertIn("m2 and a1 depart from the recipe held fixed: batch 2, accumulation 4", self.text("plan", "--m2-batch", "2", "--m2-accum", "4"))
+        whole = self.steps("plan", "--m2-batch", "8", "--m2-accum", "1")                              # the recipe itself: no control
+        self.assertNotIn("a1-s1", whole)
+        self.assertNotIn("depart", self.text("plan", "--m2-batch", "8", "--m2-accum", "1"))
+        self.assertEqual(settings(whole["m2-s1"]), dict(settings(whole["a0-s1"]), **{"--start": STOCK_LARGE}))
+        alone = self.steps("plan", "--m2-batch", "4", "--m2-accum", "1")
         self.assertEqual((option(alone["m2-s1"], "--accum"), option(alone["m2-s1"], "--steps")), ("1", "600"))   # the same passes
         for bad in (["--m2-batch", "0"], ["--m2-accum", "two"]):
             self.assertEqual(self.tool("plan", "--run", RUN, "--stats", str(self.stats), *bad).returncode, 2, bad)
@@ -479,8 +508,8 @@ class Plan(PlanCase):
             self.assertIn(name, missing[0])
         self.assertIn("`bakeoff.probes context ten` makes it", missing[0])
         self.assertIn("s3-roster", s)                                   # the control and every other step still run
-        self.assertEqual(len(s), 30)
-        self.assertEqual(len(self.steps("plan", "--context-ten", TEN)), 34)
+        self.assertEqual(len(s), 31)
+        self.assertEqual(len(self.steps("plan", "--context-ten", TEN)), 35)
         self.assertEqual([l for l in self.text("plan", "--context-ten", TEN).splitlines()[:12] if "--context-ten" in l], [])
 
     GIVEN = "context/ten-given.json"
@@ -501,11 +530,11 @@ class Plan(PlanCase):
         names = list(s)
         for name in self.WITH_GIVEN:                                    # each right after the first arm's own step
             self.assertEqual(names[names.index(name) - 1], name.replace("given", "units"), name)
-        self.assertEqual(len(s), 38)
+        self.assertEqual(len(s), 39)
 
     def test_without_a_second_file_the_plan_is_as_it_was_and_says_nothing_of_one(self):
         text = self.text("plan", "--context-ten", TEN)
-        self.assertEqual(len(self.steps("plan", "--context-ten", TEN)), 34)
+        self.assertEqual(len(self.steps("plan", "--context-ten", TEN)), 35)
         self.assertNotIn("s3-given", text)
         self.assertNotIn("--boxes", text)
 
@@ -657,23 +686,23 @@ class Plan(PlanCase):
     STAGE_0_MIN = 7 * SMALL + SAVED + 2 * LARGE + 2 * CUTS + 2 * NOISE
     TEN_MIN = SMALL + CUTS                                                  # s3-units and its two cut probes
     A0_MIN = CUTS + NOISE                                                   # and s3-units-a0 with the file
-    STAGE_1_MIN = (3 * 300 + 66 + 402 + 336 + 300 + 564) * 4.5 / 300 + 8 * 2
+    STAGE_1_MIN = (3 * 300 + 66 + 402 + 336 + 300 + 564 + 300) * 4.5 / 300 + 9 * 2     # a1 is 300 steps more
 
     def test_the_estimate_is_at_the_top_by_stage_with_its_cost(self):
         head = self.text().splitlines()
-        # 12 + 2 x 6; stage 0 by its steps; eight runs at 4.5 minutes per 300 steps, 2 minutes around each; M2's 30
+        # 12 + 2 x 6; stage 0 by its steps; nine runs at 4.5 minutes per 300 steps, 2 minutes around each; M2's 30
         total = 24 + self.STAGE_0_MIN + self.STAGE_1_MIN + self.A0_MIN + 30
-        self.assertEqual((round(self.STAGE_0_MIN), round(self.A0_MIN), round(total)), (66, 7, 182))
-        self.assertRegex(head[0], r"^# mcfrs-asr-3, ADR 0015 section 4: 30 steps for one g6e.xlarge session, about 182 minutes")
+        self.assertEqual((round(self.STAGE_0_MIN), round(self.A0_MIN), round(total)), (66, 7, 188))
+        self.assertRegex(head[0], r"^# mcfrs-asr-3, ADR 0015 section 4: 31 steps for one g6e.xlarge session, about 188 minutes")
         self.assertIn("2026-12-15", head[0])
         self.assertIn("setup and gates 24", head[1])
-        self.assertIn("stage 1 without M2 55", head[1])
+        self.assertIn("stage 1 without M2 61", head[1])
         self.assertIn("what is repeated on A0 7", head[1])
         self.assertIn("M2 30", head[1])
         self.assertIn("$%.2f at $1.861 an hour" % (total / 60 * 1.861), head[2])
         self.assertIn("Frank", head[2])
         longer = self.text("plan", "--m2-min", "45").splitlines()
-        self.assertIn("about 197 minutes", longer[0])
+        self.assertIn("about 203 minutes", longer[0])
 
     def test_stage_0_is_the_sum_of_its_steps_beside_the_adrs_45_and_says_what_is_measured_and_what_is_guessed(self):
         head = self.text().splitlines()
@@ -693,7 +722,7 @@ class Plan(PlanCase):
         with_ten = self.text("plan", "--context-ten", TEN).splitlines()
         self.assertIn("stage 0 %d by its steps" % round(self.STAGE_0_MIN + self.TEN_MIN), with_ten[1])
         self.assertIn("what is repeated on A0 %d" % round(self.A0_MIN + self.SMALL), with_ten[1])
-        self.assertRegex(with_ten[0], "34 steps .* about %d minutes" % round(
+        self.assertRegex(with_ten[0], "35 steps .* about %d minutes" % round(
             24 + self.STAGE_0_MIN + self.TEN_MIN + self.STAGE_1_MIN + self.A0_MIN + self.SMALL + 30))
 
     def test_the_estimate_grows_with_the_calls_a_build_scores(self):
@@ -735,7 +764,7 @@ class Plan(PlanCase):
         # every run that transcribed the dev calls whole: a cut or a noise corpus has no gold to be scored against
         runs = [name for name, w in self.steps().items() if "--gates-only" not in w
                 and not (serves(w) and served(w)["--corpus"] != "calls")]
-        self.assertEqual(len(runs), 30 - 2 - 9)                         # less the gates; the six cuts and three noise runs
+        self.assertEqual(len(runs), 31 - 2 - 9)                         # less the gates; the six cuts and three noise runs
         self.assertEqual(systems[0], "a0-s1=corpus/label/train-runs/%s/a0-s1/transcripts" % RUN)    # the one all are compared with
         self.assertEqual(sorted(systems), sorted("%s=corpus/label/train-runs/%s/%s/transcripts" % (n, RUN, n) for n in runs))
         self.assertNotIn("probe-", score)
