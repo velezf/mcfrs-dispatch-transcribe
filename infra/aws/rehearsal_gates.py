@@ -12,7 +12,13 @@ means here what it means there; ADR 0015 F20), and checks, in this order:
    own collator alone and together. Each row must supervise exactly its transcript's tokens
    both ways, no row may start with padding, and a row's loss must be the same alone as in
    the padded batch (within `--loss-tolerance`, for bfloat16 arithmetic). This is the check
-   that the script's masking and the processor's padding agree.
+   that the script's masking and the processor's padding agree. The three are the shortest,
+   the middle and the longest call that have at least `--padding-min-tokens` label tokens: a
+   call passed over for having fewer is named in the numbers and not judged. A row's loss is
+   a mean over its label tokens, and over a handful it moves with that arithmetic alone: on
+   2026-12-19 the longest call was one without speech, 4 tokens, and its loss differed by
+   0.063 in a batch where it had no padding at all, while the two padded rows agreed within
+   0.008 (docs/first-session-2026-12-19.md).
 2. **The longest batch fits, with room.** The `--batch` longest training calls go through
    `--memory-steps` rounds of forward, backward and optimizer step; AdamW allocates its
    state on the first, and memory is read after it and again at the end. The learning rate
@@ -129,20 +135,62 @@ class Bench:
         return len(tok(row["text"] + (tok.eos_token or ""))["input_ids"])
 
 
-def gate_padding(bench, rows, tolerance):
-    three = [rows[0], rows[len(rows) // 2], rows[-1]]
+PADDING_MIN_TOKENS = 20     # label tokens a row needs to be judged; the rows of the sessions before had 34 to 79
+
+
+class TooFewRows(Exception):
+    """Fewer than three training calls have enough label tokens for the padding check."""
+
+
+def padding_rows(rows, tokens_of, least):
+    """(the three rows the padding check judges, the rows passed over). `rows` are by length:
+    the shortest, the middle and the longest call with at least `least` label tokens, each
+    the nearest such to its place and none taken twice. Passed over are the calls with fewer
+    that stood nearer: from the short end, from the long end, then around the middle."""
+    count = {i: tokens_of(row) for i, row in enumerate(rows)}
+    enough = [i for i in range(len(rows)) if count[i] >= least]
+    if len(enough) < 3:
+        raise TooFewRows("%d of %d training calls have %d label tokens or more, and the check takes three"
+                         % (len(enough), len(rows), least))
+    low, high = enough[0], enough[-1]
+    passed = list(range(low)) + list(range(len(rows) - 1, high, -1))
+    middle = len(rows) // 2
+    for i in sorted(range(len(rows)), key=lambda i: (abs(i - middle), -i)):       # the longer neighbour first
+        if i in (low, high):
+            continue
+        if count[i] >= least:
+            break
+        if i not in passed:
+            passed.append(i)
+    return [rows[low], rows[i], rows[high]], [rows[j] for j in passed]
+
+
+def gate_padding(bench, rows, tolerance, least=PADDING_MIN_TOKENS):
+    tokens = {}
+
+    def tokens_of(row):
+        if row["audio"] not in tokens:
+            tokens[row["audio"]] = bench.target_tokens(row)
+        return tokens[row["audio"]]
+
+    try:
+        three, passed = padding_rows(rows, tokens_of, least)
+    except TooFewRows as e:
+        return {"pass": False, "rows_starting_with_padding": 0, "rows": [], "passed_over": [], "least_tokens": least,
+                "not_judged": str(e)}
     together = bench.batch(three)
     leading = int((together["attention_mask"][:, 0] == 0).sum())
     in_batch = bench.per_row(together)
     detail, ok = [], leading == 0
     for row, (loss_b, n_b, _) in zip(three, in_batch):
         (loss_a, n_a, _), = bench.per_row(bench.batch([row]))
-        want = bench.target_tokens(row)
+        want = tokens_of(row)
         same_loss = abs(loss_a - loss_b) <= tolerance * max(1.0, abs(loss_a))
         ok = ok and n_a == n_b == want and same_loss
         detail.append({"seconds": round(seconds(row["audio"]), 1), "target_tokens": want, "supervised_alone": n_a,
                        "supervised_in_batch": n_b, "loss_alone": loss_a, "loss_in_batch": loss_b})
-    return {"pass": bool(ok), "rows_starting_with_padding": leading, "rows": detail}
+    return {"pass": bool(ok), "rows_starting_with_padding": leading, "rows": detail, "least_tokens": least,
+            "passed_over": [{"seconds": round(seconds(row["audio"]), 1), "target_tokens": tokens_of(row)} for row in passed]}
 
 
 MEMORY_SHARE = 0.8      # of the card. 2026-12-14: 18.2 GB of 22 after one step passed, and step 3 of the arm ran out
@@ -253,10 +301,19 @@ def lines(report):
     """What is printed: one line per gate, then the verdict."""
     out = []
     g = report["padding"]
-    out.append("[gate] padding invariance: %s; %d rows start with padding; supervised alone/in batch/target %s; loss alone/in batch %s"
-               % ("PASS" if g["pass"] else "FAIL", g["rows_starting_with_padding"],
-                  ", ".join("%d/%d/%d" % (r["supervised_alone"], r["supervised_in_batch"], r["target_tokens"]) for r in g["rows"]),
-                  ", ".join("%.3f/%.3f" % (r["loss_alone"], r["loss_in_batch"]) for r in g["rows"])))
+    if "not_judged" in g:
+        out.append("[gate] padding invariance: FAIL; not judged: %s" % g["not_judged"])
+    else:
+        over = g.get("passed_over") or []
+        said = ""
+        if over:
+            said = "; %d call%s passed over, under %d label tokens (%s%s): not judged" % (
+                len(over), "" if len(over) == 1 else "s", g["least_tokens"],
+                ", ".join("%d tokens at %.0f s" % (r["target_tokens"], r["seconds"]) for r in over[:3]), ", ..." if len(over) > 3 else "")
+        out.append("[gate] padding invariance: %s; %d rows start with padding; supervised alone/in batch/target %s; loss alone/in batch %s%s"
+                   % ("PASS" if g["pass"] else "FAIL", g["rows_starting_with_padding"],
+                      ", ".join("%d/%d/%d" % (r["supervised_alone"], r["supervised_in_batch"], r["target_tokens"]) for r in g["rows"]),
+                      ", ".join("%.3f/%.3f" % (r["loss_alone"], r["loss_in_batch"]) for r in g["rows"]), said))
     g = report["memory"]
     gb = lambda x: "not measured" if x is None else "%.1f GB" % x
     if g.get("out_of_memory"):
@@ -292,6 +349,8 @@ def main(argv=None):
     p.add_argument("--max-gb", type=float, help="the most the longest batch may use (default: %d %%%% of this card)" % (100 * MEMORY_SHARE))
     p.add_argument("--memory-steps", type=int, default=MEMORY_STEPS, help="optimizer steps on the longest batch (default: %(default)s)")
     p.add_argument("--loss-tolerance", type=float, default=0.03)
+    p.add_argument("--padding-min-tokens", type=int, default=PADDING_MIN_TOKENS,
+                   help="label tokens a row needs for gate 1 to judge it (default: %(default)s)")
     p.add_argument("--overfit-steps", type=int, default=200)
     p.add_argument("--overfit-lr", type=float, default=1e-4)
     p.add_argument("--overfit-loss", type=float, default=0.1)
@@ -305,7 +364,7 @@ def main(argv=None):
     bench = Bench(a)
     report = {"model": a.model, "freeze": a.freeze, "frozen": bench.frozen, "weights": a.weights, "gpu": bench.cuda,
               "training_calls": len(rows)}
-    report["padding"] = gate_padding(bench, rows, a.loss_tolerance)
+    report["padding"] = gate_padding(bench, rows, a.loss_tolerance, a.padding_min_tokens)
     report["memory"] = gate_memory(bench, rows, a.batch, memory_limit_gb(a.max_gb, card_gb(bench)), a.no_gpu_ok, a.memory_steps)
     report["overfit"] = overfit_unless_out_of_memory(report["memory"], lambda: gate_overfit(
         bench, rows, a.overfit_steps, a.overfit_lr, a.overfit_loss, a.overfit_accuracy))
