@@ -66,10 +66,11 @@ manifest names the clips. Gold is the label in force when it is a person's.
   not. This reading alone needs the matching code's environment (`uv run`).
 
 **The context files** of stage 0's S3 are inputs to a run (`bakeoff/client.py` reads them:
-clip ID to that call's words, `"*"` for every clip without an entry). Two commands, neither
-of which decides a call's words:
+clip ID to that call's words, `"*"` for every clip without an entry). Three commands:
 
     uv run python -m bakeoff.probes context roster --form words|dispatch --out FILE
+    uv run python -m bakeoff.probes context ten --labels CORPUS [--manifest MANIFEST] --engine ENGINE \\
+        --box-areas FILE --form words|dispatch --out FILE [--boxes FILE] [--at-most 10]
     python3 -m bakeoff.probes context check FILE --manifest MANIFEST [--at-most 10]
 
 - **`context roster`** writes S3's control, one list for every call: `{"*": [every unit]}`,
@@ -81,6 +82,26 @@ of which decides a call's words:
   Bravo"); a unit whose letters the table has no words for is written the way the guide
   writes a type said as letters ("SW 710"), and the command says how many those are. It
   needs the matching code's environment (`uv run`). A file that is there is not replaced.
+- **`context ten`** writes S3's own arm, each call's ten or fewer units: those of the
+  first-due station its box area names (ADR 0015 section 4; Frank, 2026-12-18).
+  - *The box area* is not known before a call is transcribed, so it is the one a first
+    transcript of that call names: `--engine`'s, from the call's label record (the labeling
+    update's transcript by the model being served is that model's own first pass). A
+    product would do the same with two passes. `--boxes FILE` (JSON, clip ID to a box area)
+    gives a call's box from elsewhere, and wins; a call it lacks falls back to the
+    transcript.
+  - *The station* is the first two digits of a box area of four, and is read through
+    `--box-areas`, the county's list (a JSON list; the county publishes it, the repository
+    does not hold it). A dispatcher says a box as its two numbers, "twenty-five one" for
+    2501, so a transcript often writes fewer than four digits and "251" may be 0251 or
+    2501: padding what is written and taking its first two digits would name station 2
+    for both. So a written box names a station only when every box on the list that is
+    said that way has the same one (`station_of`); a number no box is said as names none. How a box area is written in a
+    label is not settled (ADR 0015 action 9); this reads any of the forms.
+  - *The units* are that station's on the pinned roster, in the roster's order, the first
+    `--at-most` (default `TEN`), written in `--form` as `context roster` writes them. A
+    call with no box, no station or a station the roster lacks gets none on purpose (an
+    empty list). It prints counts, never a word, and does not replace a file.
 - **`context check`** says whether a file gives every clip of a manifest its words: its
   own entry, the `"*"` entry, or none on purpose (an empty list). It reads the file the
   way the client does. With `--at-most N` a call whose list is longer fails (ADR 0015
@@ -88,7 +109,7 @@ of which decides a call's words:
   as it is and cannot be counted, which the output says. It prints counts, never a word.
   Run it before a launch, and the job runs it on the instance before a model is loaded.
 
-Standard library only, apart from the wrong-units reading and `context roster`.
+Standard library only, apart from the wrong-units reading, `context roster` and `context ten`.
 """
 import argparse
 import json
@@ -109,6 +130,7 @@ MARGIN = 0.15            # past the cut: a reach of more than the cut plus this 
 MIN_WORDS = 5            # a gold with fewer words is no reference for the cut probe
 SETS = ("no-speech", "short", "short-speech")
 FORMS = ("words", "dispatch")     # how a context file writes a unit: the style guide's words, or the roster's own form
+TEN = 10                 # "ten or fewer context units per call" (ADR 0015 section 4, S3)
 
 NOISE_RATE = 8000        # the recorder's rate
 NOISE_SECONDS = (2, 8, 30)
@@ -407,6 +429,92 @@ def roster_context(units, form, words):
     return {client.EVERY_CLIP: [text for text, _ in written]}, [u for u, (_, known) in zip(ordered, written) if not known]
 
 
+def _said_as(box):
+    """The digits a box area of four is written with when it is said as its two numbers:
+    0513 "five thirteen" ("513"), 2501 "twenty-five one" ("251"), or the second with its
+    zero ("2501", "501" for 0501)."""
+    station = str(int(box[:2]))
+    return {station + str(int(box[2:])), station + box[2:], box}
+
+
+def station_of(box, known):
+    """The first-due station a written box area names, or None. `known` is the county's box
+    areas, four digits each; a box area's first two digits are its station. What a
+    transcript writes is often shorter than four digits, because a dispatcher says the two
+    numbers ("twenty-five one"), and then "251" may be 0251 or 2501: the station is named
+    only when every box on the list that is said that way has the same one. A number that
+    no box on the list is said as names none: a digit of it was misheard."""
+    if not isinstance(box, str):
+        return None
+    parts = box.split("-")
+    if len(parts) == 2 and all(part.isdigit() and len(part) <= 2 for part in parts):
+        found = {"%02d%02d" % (int(parts[0]), int(parts[1]))} & known              # "25-4": said with its dash
+    elif box.isdigit() and len(box) <= 4:
+        found = {k for k in known if box in _said_as(k)}
+    else:
+        found = set()
+    stations = {int(k[:2]) for k in found}
+    return stations.pop() if len(stations) == 1 else None
+
+
+def ten_context(clips, given, read, units_of, known, at_most=TEN):
+    """({clip ID: its units}, counts) for S3's own arm. A call's box area is `given[id]` when
+    that is a box, else `read(id)`, the one a first transcript names (None for none); its
+    station is read through `known`, the county's box areas (`station_of`).
+    `units_of(station)` gives a station's units as they are to be written, in the roster's
+    order; a call gets the first `at_most`, or none on purpose."""
+    for clip_id, box in given.items():
+        if box is not None and not (isinstance(box, str) and box.replace("-", "").isdigit()):
+            raise ProbeError("a box given for a call is its digits as text (\"0513\"), or null for none; not %r, for %s"
+                             % (box, clip_id))
+    table = {}
+    out = {"clips": len(clips), "given": 0, "read": 0, "no_box": 0, "no_station": 0, "with_units": 0, "cut": 0, "longest": 0}
+    for clip in clips:
+        box = given.get(clip["id"])
+        source = "given"
+        if box is None:
+            box, source = read(clip["id"]), "read"
+        if not box:
+            out["no_box"] += 1
+            table[clip["id"]] = []
+            continue
+        out[source] += 1
+        station = station_of(box, known)
+        units = list(units_of(station)) if station is not None else []
+        out["no_station"] += not units
+        out["with_units"] += bool(units)
+        out["cut"] += len(units) > at_most
+        table[clip["id"]] = units[:at_most]
+        out["longest"] = max(out["longest"], len(table[clip["id"]]))
+    return table, out
+
+
+def load_boxes(path):
+    """{clip ID: box area} from a file of boxes given for calls (`context ten --boxes`)."""
+    try:
+        table = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except OSError as e:
+        raise ProbeError("cannot read the boxes file %s: %s" % (path, e.strerror or e)) from None
+    except ValueError as e:
+        raise ProbeError("the boxes file %s is not JSON: %s" % (path, e)) from None
+    if not isinstance(table, dict):
+        raise ProbeError("the boxes file %s is not a JSON object of clip ID to box area" % path)
+    return table
+
+
+def load_box_areas(path):
+    """The county's box areas from a JSON list of four-digit numbers written as text."""
+    try:
+        listed = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    except OSError as e:
+        raise ProbeError("cannot read the box areas file %s: %s" % (path, e.strerror or e)) from None
+    except ValueError as e:
+        raise ProbeError("the box areas file %s is not JSON: %s" % (path, e)) from None
+    if not (isinstance(listed, list) and listed and all(isinstance(k, str) and k.isdigit() and len(k) == 4 for k in listed)):
+        raise ProbeError("the box areas file %s is not a JSON list of box areas, each four digits as text (\"0513\")" % path)
+    return frozenset(listed)
+
+
 def write_context(path, table):
     """Write a context file; one that is there is not replaced: it may be what a run was given."""
     path = pathlib.Path(path)
@@ -459,7 +567,7 @@ def _guide_words():
         from mcfrs_api.parsers.unit import parse_unit
         from mcfrs_transcribe import silver_checks
     except ImportError as e:
-        raise ProbeError("context roster needs the matching code's environment (%s): run it with "
+        raise ProbeError("context roster or context ten needs the matching code's environment (%s): run it with "
                          "`uv run python -m bakeoff.probes ...`" % e) from None
     letters = {word[0]: word for word in silver_checks._PHONETIC}
 
@@ -482,6 +590,8 @@ def _context(a):
                 "  longest list %d words%s; %d given as a string, which is sent as it is and not counted"
                 % (r["longest"], "" if a.at_most is None else " (at most %d allowed)" % a.at_most, r["strings"])]
     units, words = _guide_words()
+    if a.what == "ten":
+        return _ten(a, words)
     table, lacking = roster_context(units, a.form, words)
     write_context(a.out, table)
     listed = table[client.EVERY_CLIP]
@@ -491,6 +601,40 @@ def _context(a):
         said.append("  %d have no type words in the nomenclature and are written as letters: %s"
                     % (len(lacking), " ".join(lacking)))
     return said
+
+
+def _ten(a, words):
+    """`context ten`: the file, and the lines that say what it was made from. Counts only."""
+    from mcfrs_api import reference
+    from mcfrs_transcribe import score
+    if a.at_most < 1:
+        raise ProbeError("--at-most is 1 or more, not %d" % a.at_most)
+    known = load_box_areas(a.box_areas)
+    clips = _source(a.labels, a.manifest)
+    given = load_boxes(a.boxes) if a.boxes else {}
+    by_station = {s.number: [x.unit for x in s.apparatus_parsed] for s in reference.stations()}
+    written = (lambda unit: unit) if a.form == "dispatch" else (lambda unit: words(unit)[0])
+    without = []
+
+    def read(clip_id):
+        text = labels.transcripts(a.labels, clip_id).get(a.engine)
+        if text is None:
+            without.append(clip_id)
+            return None
+        return score.box_area(text)
+
+    table, r = ten_context(clips, given, read, lambda station: [written(u) for u in by_station.get(station, [])], known,
+                           a.at_most)
+    write_context(a.out, table)
+    boxed = r["given"] + r["read"]
+    return ["wrote the context units of %d calls into %s, in %s form, at most %d a call" % (r["clips"], a.out, a.form, a.at_most),
+            "  box area: %d given (--boxes), %d read from %s's transcript, %d without a box area"
+            % (r["given"], r["read"], a.engine, r["no_box"]),
+            "  %d have no transcript of %s in their label record" % (len(without), a.engine),
+            "  of the %d with a box area: %d got their first-due station's units; %d name no one station on the list of "
+            "%d box areas, or one the roster has no units for" % (boxed, r["with_units"], r["no_station"], len(known)),
+            "  longest list %d units; %d stations' lists were longer and were cut to their first %d in the roster's order"
+            % (r["longest"], r["cut"], a.at_most)]
 
 
 # ---------------------------------------------------------- command line ----
@@ -569,6 +713,17 @@ def main(argv=None):
     o.add_argument("--form", required=True, choices=FORMS, help="how a unit is written: the style guide's words "
                                                                   "(Paramedic Engine 708) or the roster's own form (PE708)")
     o.add_argument("--out", required=True, help="the file to write; one that is there is not replaced")
+    t = x.add_parser("ten", help="each call's ten or fewer units: those of the first-due station its box area names")
+    t.add_argument("--labels", required=True, help="the corpus whose label records hold the engines' transcripts")
+    t.add_argument("--manifest", help="a manifest file naming the calls (default: the --labels corpus's own)")
+    t.add_argument("--engine", required=True, help="the engine whose transcript of a call names its box area, as the "
+                                                    "label records name it")
+    t.add_argument("--box-areas", required=True, help="the county's box areas: a JSON list of four-digit numbers as text. "
+                                                       "A written box area names a station only through it")
+    t.add_argument("--boxes", help="a JSON file, clip ID to box area, for calls whose box is given; it wins over the transcript")
+    t.add_argument("--form", required=True, choices=FORMS, help="how a unit is written, as for `context roster`")
+    t.add_argument("--at-most", type=int, default=TEN, help="the most units a call gets (default: %(default)s)")
+    t.add_argument("--out", required=True, help="the file to write; one that is there is not replaced")
     k = x.add_parser("check", help="does a context file give every clip of a manifest its words?")
     k.add_argument("file", help="the context file")
     k.add_argument("--manifest", required=True, help="a manifest file naming the clips")

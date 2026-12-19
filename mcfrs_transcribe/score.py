@@ -272,6 +272,11 @@ def _box(text: str) -> str | None:
     return None
 
 
+def box_area(text: str) -> str | None:
+    """The box area a transcript names, as written ("box area 0812" gives "0812"), or None."""
+    return _box(text)
+
+
 def _time(text: str) -> str | None:
     phrases = _phrases(text)
     last = phrases[-1][-1] if phrases else ""

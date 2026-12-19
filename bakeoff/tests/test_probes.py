@@ -470,6 +470,88 @@ class TestRosterContext(unittest.TestCase):
             probes.main(["context", "roster", "--out", str(pathlib.Path(tmp) / "roster.json")])
 
 
+class TestTenContext(unittest.TestCase):
+    """S3's own arm (ADR 0015 section 4): each call's ten or fewer units, those of the first-due
+    station its box area names. Where the box comes from, and a station's units, are handed in."""
+
+    UNITS = {5: ["Engine 705", "Ambulance 705"], 25: ["Paramedic Engine 725", "Truck 725", "Medic 725"],
+             40: ["Unit %d" % n for n in range(1, 14)]}
+
+    # Invented box areas. A dispatcher says 0513 as "five thirteen" and 2501 as "twenty-five one", so what is
+    # written is often short: "251" can be 0251 or 2501, and its first two digits, padded, are station 2 for both.
+    KNOWN = frozenset({"0513", "0251", "2501", "2504", "2513", "4001", "0102", "0112", "0340", "3401", "9901"})
+
+    def ten(self, read, given=None, clips=("a", "b", "c"), **kw):
+        return probes.ten_context([{"id": c} for c in clips], given or {}, read.get, lambda n: self.UNITS.get(n, []),
+                                  self.KNOWN, **kw)
+
+    def stations(self, *boxes):
+        return [probes.station_of(box, self.KNOWN) for box in boxes]
+
+    def test_a_box_area_of_four_digits_on_the_countys_list_names_its_first_due_station(self):
+        self.assertEqual(self.stations("2504", "0513", "4001"), [25, 5, 40])
+        self.assertEqual(self.stations("2599", "0000"), [None, None])               # not a box area: one digit was misheard
+
+    def test_a_box_written_short_is_every_box_on_the_list_that_is_said_that_way(self):
+        self.assertEqual(self.stations("513", "254", "2513"), [5, 25, 25])          # 0513; 2504 said "twenty-five four"; itself
+        self.assertEqual(self.stations("12"), [1])                                  # 0102 said "one two": two digits, one box
+        self.assertEqual(self.stations("112"), [1])                                 # 0112
+        self.assertEqual(self.stations("251"), [None])                              # 0251 or 2501: two stations, so none
+        self.assertEqual(self.stations("341"), [34])                                # 3401; 0340 is "three forty", not this
+        self.assertEqual(self.stations("777", "7"), [None, None])                   # no box is said that way
+
+    def test_a_box_written_with_a_dash_is_its_two_numbers(self):
+        self.assertEqual(self.stations("25-04", "25-1", "5-13", "2-51"), [25, 25, 5, 2])
+        self.assertEqual(self.stations("25-99", "251-3", "25-"), [None, None, None])
+
+    def test_what_is_no_box_area_names_no_station(self):
+        self.assertEqual(self.stations("25041", "251432", "", None, "box", 2504), [None] * 6)
+
+    def test_a_call_gets_the_units_of_the_station_its_box_names_in_the_order_given(self):
+        table, counts = self.ten({"a": "254", "b": "513"})
+        self.assertEqual(table, {"a": self.UNITS[25], "b": self.UNITS[5], "c": []})
+        self.assertEqual((counts["clips"], counts["read"], counts["given"], counts["no_box"], counts["with_units"]), (3, 2, 0, 1, 2))
+
+    def test_a_box_that_was_given_wins_over_the_one_the_transcript_names(self):
+        table, counts = self.ten({"a": "2504", "b": "2504"}, given={"a": "0513", "c": "2504", "z": "0513"})
+        self.assertEqual(table, {"a": self.UNITS[5], "b": self.UNITS[25], "c": self.UNITS[25]})     # z is no clip of this manifest
+        self.assertEqual((counts["given"], counts["read"], counts["no_box"]), (2, 1, 0))
+
+    def test_a_call_with_no_box_or_no_station_or_a_station_without_units_gets_none_on_purpose(self):
+        table, counts = self.ten({"a": "251", "b": "9901"})                          # two stations; a station with no units
+        self.assertEqual(table, {"a": [], "b": [], "c": []})
+        self.assertEqual((counts["no_box"], counts["no_station"], counts["with_units"]), (1, 2, 0))
+
+    def test_a_longer_list_is_cut_to_its_first_ten_and_counted(self):
+        table, counts = self.ten({"a": "4001"})
+        self.assertEqual(table["a"], self.UNITS[40][:10])
+        self.assertEqual((counts["cut"], counts["longest"]), (1, 10))
+        table, counts = self.ten({"a": "4001", "b": "2504"}, at_most=2)
+        self.assertEqual((table["a"], table["b"], counts["cut"]), (self.UNITS[40][:2], self.UNITS[25][:2], 2))
+
+    def test_a_given_box_that_is_not_one_is_refused(self):
+        for bad in ("box 25", 2504, ["2504"]):
+            with self.assertRaisesRegex(probes.ProbeError, "box"):
+                self.ten({}, given={"a": bad})
+        self.assertEqual(self.ten({"a": "2504"}, given={"a": None})[0]["a"], self.UNITS[25])       # none given: the transcript's
+
+    def test_the_file_passes_the_check_the_job_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = pathlib.Path(tmp) / "ten.json"
+            table, _ = self.ten({"a": "4001", "b": "513"})
+            probes.write_context(path, table)
+            got = probes.check_context(path, [{"id": c} for c in "abc"], at_most=10)
+            self.assertEqual((got["own"], got["none"], got["longest"]), (3, 1, 10))
+
+    def test_the_command_says_what_it_needs_where_the_matching_code_is_not_installed(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules, {"mcfrs_transcribe.silver_checks": None}):
+            code, out, err = main("context", "ten", "--labels", tmp, "--engine", "an-engine", "--form", "dispatch",
+                                  "--box-areas", pathlib.Path(tmp) / "areas.json", "--out", pathlib.Path(tmp) / "ten.json")
+            self.assertEqual((code, out), (2, ""))
+            self.assertIn("uv run", err)
+            self.assertFalse((pathlib.Path(tmp) / "ten.json").exists())
+
+
 class TestContextCheck(ProbeCase):
     """A context file is an input (`bakeoff/client.py`): before a model is loaded, every clip
     of the corpus must get its words from it, or none on purpose."""
