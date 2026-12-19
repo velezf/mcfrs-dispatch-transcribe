@@ -26,7 +26,8 @@ fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
   morning the 40 short-speech calls, the 40 empty silvers, then the 25 random calls of
   2026-12-18. It brings back saved calls to check again (`--review`; 21 waiting) and shows
   notes on drafts (`--hints`) on training days only; `bakeoff/README.md`, "Labeling".
-- **A second page serves the blind check** on port 8097 of the Pi: 0 of 40 typed.
+- **The blind check's page is stopped** (dropped that afternoon). `corpus/blind-1` on the Pi
+  keeps the 4 calls typed there.
 - **2026-12-18 (dev)** is the first held-out day drawn at random within the day; none of its
   calls is gold yet.
 
@@ -81,8 +82,8 @@ has not run. What is on `main` since then, each written test first:
   checks after each update put in the manifest.
 
 **Waiting on Frank's listening,** in this order (ADR 0015):
-1. the blind check (4): drawn on 2026-12-19 and waiting on the second page (port 8097 of the
-   Pi), 40 calls, about 2 hours;
+1. the blind check (4): **dropped by Frank on 2026-12-19** after 4 of its 40 calls; the lean of
+   gold toward its draft is taken as given (ADR 0015, "The word given"; ADR 0016, Q11);
 2. the short-speech probe set (5): drawn on 2026-12-19, 40 at a time at the top of the page's
    list until 40 with words are saved;
 3. the box area (9): six dev calls where a trained arm of the rehearsals ends with a
@@ -90,7 +91,7 @@ has not run. What is on `main` since then, each written test first:
    box with four digits (738 of them). Dev gold has 36 box areas of four digits, 35 of
    three, 15 of two and 1 of one. The written form is his to decide after hearing them;
 4. 40 of the empty silvers that train (20): drawn on 2026-12-19, at the top of the page's list;
-5. the top-ups of the dev and test days (2, 3), blind or not as the blind check turns out.
+5. the top-ups of the dev and test days (2, 3), corrected from the plain merge as before.
 
 **2026-12-18, evening: eight more branches merged** (Frank's word for each), all test first:
 
@@ -190,11 +191,9 @@ matching.
 - **The short first session is `mcfrs-asr-4`.** Its reference build, `mcfrs-asr-4-a0`, is on
   the Pi (144 dev calls to score), and the plan from it is 8 steps, about 67 minutes and
   $2.08 on one `g6e.xlarge`. It waits on Frank's word; nothing in it depends on the gold.
-- **The blind check is drawn** (action 4): `corpus/blind-1` on the Pi, 30 random and 10 hard
-  calls from the 133 dev gold calls with speech, about 8 minutes of audio. A second
-  correction page serves it on port 8097 of the Pi (the transient user unit
-  `mcfrs-label-trial`; reach it by SSH tunnel as the first page). It shows no draft, no
-  engine's transcript and no note. Read it with `blind_check score` once all 40 are typed.
+- **The blind check was drawn and then dropped** (action 4). `corpus/blind-1` on the Pi holds
+  the draw (30 random and 10 hard calls from the 133 dev gold calls with speech) and the 4
+  calls Frank typed before he dropped it that afternoon; its page on port 8097 is stopped.
 - **The 40 empty silvers that train are drawn** (action 20) and go to the top of the page's
   list. All 40 are short calls: 197 of the 198 such silvers are, and a labeling update takes
   the short calls out of the manifest until the checks after it put them back.
