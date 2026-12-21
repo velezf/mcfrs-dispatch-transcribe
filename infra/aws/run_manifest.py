@@ -16,6 +16,11 @@ folder under `corpus/label/train-runs`, which adds what each step left there.
 - **The model revisions and the software pins** are read from `infra/aws/versions.env`, the
   one authority for them; the decoding configuration from `infra/aws/engines-stage0.json`
   and `engine-checkpoint.json`, which are what the job serves with.
+- **With `--results` every step that ran is held to what the plan states:** what the step
+  recorded of itself (`arm.txt`), what its trainer's state says it did (steps, batch), the
+  number of transcripts, and the schedule. Anything else is a discrepancy: listed in the
+  file, printed as `DISCREPANCY`, and the exit is 3, so that it is read before a comparison
+  that depends on the step (Frank, 2026-12-21).
 - **The warmup and the schedule** are defaults of Qwen's script at the pinned commit, which
   nothing of ours sets: they are recorded as expected, and `--results` adds whether each
   trained step's logged rates agree (`job_checks.py schedule`).
@@ -37,6 +42,8 @@ sys.path.insert(0, str(HERE))
 import job_checks  # noqa: E402
 
 MODELS = {"qwen3-asr-p25-0.6b": "HF_QWEN_P25", "qwen3-asr-0.6b": "HF_QWEN_SMALL", "qwen3-asr-1.7b": "HF_QWEN_LARGE"}
+RECORDED = ("run", "arm", "serve", "gates", "commit", "start", "model", "engine", "corpus", "build", "freeze", "weights", "steps",
+            "seed", "lr", "batch", "accum", "save_steps", "scored", "context", "memory", "share")   # the words of a step's arm.txt
 FLAGS = ("--optional", "--serve-only", "--gates-only", "--keep-weights")      # the words of a step that take no value
 MACHINE = "g6e.xlarge"                                                         # the card every arm of a session shares (ADR 0015 section 4)
 
@@ -133,7 +140,7 @@ def load_builds(folder):
     return out
 
 
-def observed(step, results):
+def observed(step, results, commit=None):
     """What a step left in the run's folder: whether it is there, its own record, and for a trained step whether
     its logged rates are the recipe's schedule."""
     folder = pathlib.Path(results) / step["name"]
@@ -148,8 +155,36 @@ def observed(step, results):
         out["transcripts"] = sum(1 for p in (folder / "transcripts").iterdir() if p.suffix == ".txt")
     if (folder / "versions").is_dir():
         out["versions"] = {p.name: p.read_text().strip()[:2000] for p in sorted((folder / "versions").iterdir()) if p.is_file()}
+    wrong = out["discrepancies"] = []
+    words = out.get("arm", "").split()                               # "run R arm A commit C start S ...": a word, then its value
+    recorded = {w: words[n + 1] for n, w in enumerate(words[:-1]) if w in RECORDED and words[n + 1] not in RECORDED}
+    stated = {"build": step["build"]}
+    if step["kind"] == "train":
+        stated.update(start=step["start"]["name"], freeze=step["freeze"], weights=step["weights"], steps=step["optimizer_steps"],
+                      seed=step["seed"], lr=step["learning_rate"], batch=step["batch"], accum=step["accumulation"],
+                      save_steps=step["save_steps"])
+    elif step["kind"] == "serve":
+        stated.update(model=step["model"]["name"], engine=step["engine"], corpus=step["corpus"], context=step["context"] or "none")
+    for word, want in stated.items():
+        got = recorded.get(word)
+        if got is None:                                              # not in the step's record: nothing to hold it to
+            continue
+        same = float(got) == float(want) if isinstance(want, (int, float)) else got == str(want)
+        if not same:
+            wrong.append("%s: the step recorded %r, the plan states %r" % (word, got, want))
+    if recorded and commit and not (recorded.get("commit", "").startswith(commit) or commit.startswith(recorded.get("commit", "?"))):
+        wrong.append("commit: the step recorded %r, the manifest is of %r" % (recorded.get("commit"), commit))
+    if step.get("corpus", "calls") == "calls" and step["kind"] != "gates" and "transcripts" in out \
+            and out["transcripts"] != step["calls_to_score"]:
+        wrong.append("transcripts: %d, and the build has %d calls to score" % (out["transcripts"], step["calls_to_score"]))
     state = folder / "trainer_state.json"
     if step["kind"] == "train" and state.is_file():
+        s = json.loads(state.read_text())
+        out["effective"] = {k: s.get(k) for k in ("max_steps", "global_step", "train_batch_size", "save_steps")}
+        for key, want in (("max_steps", step["optimizer_steps"]), ("global_step", step["optimizer_steps"]),
+                          ("train_batch_size", step["batch"]), ("save_steps", step["save_steps"])):
+            if s.get(key) != want:
+                wrong.append("%s: the trainer's state has %r, the plan states %r" % (key, s.get(key), want))
         said = io.StringIO()
         try:
             with contextlib.redirect_stdout(said):
@@ -157,6 +192,7 @@ def observed(step, results):
             out["schedule"] = said.getvalue().strip()
         except job_checks.Failed as e:
             out["schedule"] = "NOT the recipe's: %s" % e
+            wrong.append("schedule: %s" % e)
     return out
 
 
@@ -179,8 +215,10 @@ def make(plan, builds_folder, commit, launch=None, results=None, pins_path=None,
            "builds": {name: builds[name] for name in used},
            "steps": steps}
     if results:
+        out["discrepancies"] = []
         for step in out["steps"]:
-            step["observed"] = observed(step, results)
+            step["observed"] = observed(step, results, commit)
+            out["discrepancies"] += [{"step": step["name"], "what": what} for what in step["observed"].get("discrepancies", [])]
     return out
 
 
@@ -202,6 +240,15 @@ def main(argv=None):
     kinds = [s["kind"] for s in manifest["steps"]]
     print("wrote %s: %d steps (%d train, %d serve, %d gates), %d builds"
           % (a.out, len(kinds), kinds.count("train"), kinds.count("serve"), kinds.count("gates"), len(manifest["builds"])))
+    if a.results:
+        ran = sum(1 for s in manifest["steps"] if s["observed"]["ran"])
+        for d in manifest["discrepancies"]:
+            print("DISCREPANCY %s: %s" % (d["step"], d["what"]), file=sys.stderr)
+        if manifest["discrepancies"]:
+            print("%d DISCREPANCIES: read them before any comparison that depends on these steps" % len(manifest["discrepancies"]),
+                  file=sys.stderr)
+            return 3
+        print("no discrepancy in the %d step%s that ran" % (ran, "" if ran == 1 else "s"))
     return 0
 
 

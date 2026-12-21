@@ -42,8 +42,12 @@ ADR 0017 is the decision; ADR 0015, "Amended 2026-12-21, before the run", has ea
   files `corpus/label/context/roster.json`, `ten.json` and `ten-given.json` (words form; the
   county's box areas are `corpus/county-box-areas.json`); the three parts dev results are
   reported in, `corpus/label/strata/mcfrs-asr-3/`.
-- **The plan is 40 steps, about 330 minutes and $10.20, under a cap of 420 minutes** ($13.03 at
-  most). `recipe_plan.py plan --run mcfrs-asr-3 --stats corpus/label/datasets --context-ten
+- **The plan is 42 steps, about 350 minutes and $10.85, under a cap of 420 minutes** ($13.03 at
+  most), since two label arms joined that evening: LG, gold alone, and LS, silver alone, each at
+  the reference's 300 steps (ADR 0017, "Amended 2026-12-21, evening"; `feat/asr-3-label-arms`).
+  **The fifth build, `mcfrs-asr-3-ls`, is still to make on the Pi** (`recipe_plan.py builds`, its
+  last line) once that branch is on `main`; the plan refuses it unless its lines are the
+  reference's silver, so a training label changed since 13:44 that day means all five again. `recipe_plan.py plan --run mcfrs-asr-3 --stats corpus/label/datasets --context-ten
   context/ten.json --context-given context/ten-given.json` makes it.
 - **Merged that day, each test first, written in the main thread** (all COMPLETED):
   `feat/top-up-draw` (`bakeoff.top_up`), `feat/backup-draw-lists`, `feat/short-set-drafts`
@@ -56,7 +60,8 @@ ADR 0017 is the decision; ADR 0015, "Amended 2026-12-21, before the run", has ea
   point apart stops it), and `job_checks.py schedule` on each trained step, `a0-s1` first.
 - **After it:** `infra/status.sh`, the backup, the scores in the three parts and without the 17
   calls of the amendment's item 11, the manifest again with `--results`, and the account.
-- **Open with Frank:** a gold-only arm at 300 steps (ADR 0017, "Open"), and when to launch.
+- **The launch is planned for 07:00 Eastern on 2026-12-22** and needs Frank's word on the day.
+  What moves an arm on is the table in ADR 0017, "What moves an arm on".
 
 **2026-12-18, afternoon: Frank's word on ADR 0015, and eight branches merged.** The ADR's "The
 word given, 2026-12-18" says which of the 24 actions have it. The ADR stays PROPOSED: section 4

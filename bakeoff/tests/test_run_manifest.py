@@ -47,9 +47,9 @@ class ManifestCase(unittest.TestCase):
         return subprocess.run([sys.executable, str(TOOL), "--plan", str(self.plan), "--builds", str(self.root / "datasets"),
                                "--commit", "abc1234", "--out", str(self.out), *[str(m) for m in more]], capture_output=True, text=True)
 
-    def made(self, *more):
+    def made(self, *more, code=0):
         p = self.tool(*more)
-        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.returncode, code, p.stderr)
         m = json.loads(self.out.read_text())
         return m, {s["name"]: s for s in m["steps"]}, p.stdout
 
@@ -124,12 +124,68 @@ class ManifestCase(unittest.TestCase):
         (results / "l1-s1" / "trainer_state.json").write_text(json.dumps(
             {"max_steps": 30, "log_history": [{"step": n, "learning_rate": 2e-5} for n in (10, 20, 30)]}))
         (results / "gates-m2.failed").mkdir()
-        _, steps, _ = self.made("--results", results)
+        _, steps, _ = self.made("--results", results, code=3)           # l1-s1's rates are not the recipe's: said loudly
         self.assertEqual((steps["a0-s1"]["observed"]["ran"], steps["a0-s1"]["observed"]["transcripts"]), (True, 1))
         self.assertTrue(steps["a0-s1"]["observed"]["schedule"].startswith("schedule ok"))
         self.assertTrue(steps["l1-s1"]["observed"]["schedule"].startswith("NOT the recipe's"))
         self.assertEqual(steps["gates-m2"]["observed"], {"ran": False, "failed": True})
         self.assertEqual(steps["b0-1"]["observed"], {"ran": False, "failed": False})
+
+    ARM = ("run mcfrs-asr-3 arm a0-s1 commit abc1234def start qwen3-asr-p25-0.6b build mcfrs-asr-3-a0 freeze none weights fp32 "
+           "steps 300 seed 1 lr 2e-5 batch 8 accum 1 save_steps 50 scored dev\n")
+
+    def ran(self, arm_txt=None, state=None, transcripts=281):
+        """a0-s1 as a session leaves it: its record, its trainer's state and a transcript for every dev call."""
+        folder = self.root / "train-runs" / RUN / "a0-s1"
+        (folder / "transcripts").mkdir(parents=True)
+        for n in range(transcripts):
+            (folder / "transcripts" / ("clip%d.txt" % n)).write_text("x")
+        (folder / "arm.txt").write_text(arm_txt or self.ARM)
+        rate = lambda n: 2e-5 * ((n - 1) / 6 if n - 1 < 6 else (300 - (n - 1)) / 294)
+        (folder / "trainer_state.json").write_text(json.dumps(dict(
+            {"max_steps": 300, "global_step": 300, "train_batch_size": 8, "save_steps": 50,
+             "log_history": [{"step": n, "learning_rate": rate(n)} for n in range(10, 301, 10)]}, **(state or {}))))
+        return folder.parent
+
+    def test_a_trained_step_that_ran_as_the_plan_states_has_no_discrepancy(self):
+        # Frank, 2026-12-21: the effective configuration is verified, and anything unexpected is said prominently
+        # before a comparison that depends on it is read.
+        m, steps, said = self.made("--results", self.ran())
+        self.assertEqual(m["discrepancies"], [])
+        self.assertEqual(steps["a0-s1"]["observed"]["discrepancies"], [])
+        self.assertIn("no discrepancy in the 1 step that ran", said)
+        self.assertEqual(steps["a0-s1"]["observed"]["effective"],
+                         {"max_steps": 300, "global_step": 300, "train_batch_size": 8, "save_steps": 50})
+
+    def test_what_a_step_recorded_or_its_trainer_did_that_the_plan_does_not_state_is_a_discrepancy_said_loudly(self):
+        cases = (({"arm_txt": self.ARM.replace("batch 8 accum 1", "batch 4 accum 1")}, "batch"),
+                 ({"arm_txt": self.ARM.replace("lr 2e-5", "lr 5e-6")}, "lr"),
+                 ({"arm_txt": self.ARM.replace("seed 1", "seed 2")}, "seed"),
+                 ({"arm_txt": self.ARM.replace("commit abc1234def", "commit 9999999")}, "commit"),
+                 ({"arm_txt": self.ARM.replace("build mcfrs-asr-3-a0", "build mcfrs-asr-3-l1")}, "build"),
+                 ({"state": {"train_batch_size": 4}}, "train_batch_size"),
+                 ({"state": {"global_step": 250}}, "global_step"),
+                 ({"transcripts": 280}, "transcripts"))
+        for how, word in cases:
+            results = self.ran(**how)
+            p = self.tool("--results", results)
+            self.assertEqual(p.returncode, 3, (word, p.stderr))
+            self.assertIn("DISCREPANCY a0-s1:", p.stderr, word)
+            self.assertIn(word, p.stderr)
+            m = json.loads(self.out.read_text())                         # the file is written all the same, with it
+            self.assertTrue(any(word in d["what"] for d in m["discrepancies"]), word)
+            import shutil
+            shutil.rmtree(results)
+
+    def test_a_word_a_step_did_not_record_or_recorded_without_a_value_is_not_held_against_it(self):
+        results = self.root / "train-runs" / RUN
+        (results / "s1-stock-06b" / "transcripts").mkdir(parents=True)
+        for n in range(281):
+            (results / "s1-stock-06b" / "transcripts" / ("clip%d.txt" % n)).write_text("x")
+        (results / "s1-stock-06b" / "arm.txt").write_text(                # an entry that names its own model records none
+            "run mcfrs-asr-3 serve s1-stock-06b commit abc1234 model engine s1-qwen3-asr-0.6b corpus calls build mcfrs-asr-3-a0 scored dev context none\n")
+        m, steps, _ = self.made("--results", results)
+        self.assertEqual(m["discrepancies"], [])
 
     def test_a_step_that_names_a_build_or_an_entry_that_is_not_there_is_refused_and_nothing_is_written(self):
         self.plan.write_text(PLAN.replace("mcfrs-asr-3-l1", "mcfrs-asr-3-l9"))

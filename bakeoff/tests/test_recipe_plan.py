@@ -32,7 +32,7 @@ RUN = "mcfrs-asr-3"
 P25, STOCK_SMALL, STOCK_LARGE = "qwen3-asr-p25-0.6b", "qwen3-asr-0.6b", "qwen3-asr-1.7b"
 DAYS = {"test": ["2026-12-06", "2026-12-11"], "dev": ["2026-12-04", "2026-12-09"]}
 HELD_OUT = ("dev.jsonl", "dev.manifest.json", "test.jsonl", "test.manifest.json", "splits.json")
-LINES = {"a0": 1800, "l1": 400, "l2": 2400, "l3": 2000}       # invented: about ADR 0015's "1,800 calls"
+LINES = {"a0": 1800, "l1": 400, "l2": 2400, "l3": 2000, "ls": 1400}       # invented: about ADR 0015's "1,800 calls"; ls is a0's silver
 DEV_CALLS = 160                                               # invented: the calls each build's dev manifest names
 TEN = "context/ten.json"                                      # a path under corpus/label on the Pi; the file is Frank's to make
 AGAIN = "a0-s1-again"                                         # that checkpoint served a second time (Frank, 2026-12-21)
@@ -54,10 +54,11 @@ def module():
 def stats(arm, lines=None, **change):
     """What `bakeoff dataset` records for one of the four builds, with invented counts."""
     lines = LINES[arm] if lines is None else lines
-    options = {"max_train_seconds": 60, "gold_repeat": 1, "silver": arm != "l1", "failed_drafts": arm == "l2",
+    options = {"max_train_seconds": 60, "gold_repeat": 1, "silver": arm != "l1", "gold": arm != "ls", "failed_drafts": arm == "l2",
                "train_share": 1, "share_draw": 1, "short_empties": arm == "l3"}
     out = {"style": 3, "days": DAYS, "options": options,
-           "splits": {"train": {"clips": lines, "lines": lines, "tiers": {"gold": 400, "silver": lines - 400},
+           "splits": {"train": {"clips": lines, "lines": lines,
+                                "tiers": {"silver": lines} if arm == "ls" else {"gold": 400, "silver": lines - 400},
                                 "checks_failed": 600 if arm == "l2" else 0},
                       "dev": {"clips": 150, "lines": 150, "calls_to_score": DEV_CALLS},
                       "test": {"clips": 140, "lines": 140, "calls_to_score": 150}},
@@ -195,12 +196,13 @@ class Builds(PlanCase):
             self.assertEqual((a.cmd, a.corpus, a.splits, a.audio_prefix),
                              ("dataset", "corpus/label", "config/splits.json", "/home/ubuntu/job/label/"))
             self.assertEqual((a.fold_day, a.train_share, a.gold_repeat), (None, 1, 1))      # F5: no fold; F4: no share
-        self.assertEqual(sorted(made), ["%s-%s" % (RUN, arm) for arm in ("a0", "l1", "l2", "l3")])
-        flags = {name.rsplit("-", 1)[1]: (a.no_silver, a.failed_drafts, a.short_empties) for name, a in made.items()}
-        self.assertEqual(flags, {"a0": (False, False, False),       # the reference: checked silver and gold, short empties out
-                                 "l1": (True, False, False),        # gold only
-                                 "l2": (False, True, False),        # every draft without a marker, plus gold
-                                 "l3": (False, False, True)})       # the reference with the short empties kept (action 6)
+        self.assertEqual(sorted(made), ["%s-%s" % (RUN, arm) for arm in ("a0", "l1", "l2", "l3", "ls")])
+        flags = {name.rsplit("-", 1)[1]: (a.no_silver, a.failed_drafts, a.short_empties, a.no_gold) for name, a in made.items()}
+        self.assertEqual(flags, {"a0": (False, False, False, False),    # the reference: checked silver and gold, short empties out
+                                 "l1": (True, False, False, False),     # gold only
+                                 "l2": (False, True, False, False),     # every draft without a marker, plus gold
+                                 "l3": (False, False, True, False),     # the reference with the short empties kept (action 6)
+                                 "ls": (False, False, False, True)})    # silver only (ADR 0017)
 
     def test_every_build_a_plan_names_is_one_of_them(self):
         made = {pathlib.Path(shlex.split(line)[-1]).name for line in self.commands()}
@@ -235,7 +237,7 @@ class Builds(PlanCase):
                 self.assertEqual(cli.main(words), 0, line)
         plan = module()
         built = plan.load_builds(RUN, corp / "datasets")                # taken: as `builds` says, and of one snapshot
-        self.assertEqual({build: plan.training_lines(s) for build, s in built.items()}, {"a0": 6, "l1": 3, "l2": 8, "l3": 7})
+        self.assertEqual({build: plan.training_lines(s) for build, s in built.items()}, {"a0": 6, "l1": 3, "l2": 8, "l3": 7, "ls": 3})
         self.assertEqual(built["l2"]["splits"]["train"]["checks_failed"], 2)
         steps = {arm: plan.recipe(built, arm)["steps"] for arm in ("a0", "l1", "l2", "l3", "m1", "m2")}
         self.assertEqual(steps, {"a0": 300, "l1": 150, "l2": 402, "l3": 348, "m1": 300, "m2": 300})
@@ -244,9 +246,21 @@ class Builds(PlanCase):
 
 
 class Plan(PlanCase):
-    STAGE_1 = ["a0-s1", "l1-s1", "l2-s1", "l3-s1", "m1-s1", "t1-s1", "a1-s1", "a0-s2", "a0-s3", "m2-s1"]
+    STAGE_1 = ["a0-s1", "l1-s1", "l2-s1", "l3-s1", "lg-s1", "ls-s1", "m1-s1", "t1-s1", "a1-s1", "a0-s2", "a0-s3", "m2-s1"]
 
-    def test_stage_1_is_ten_runs_a0_with_three_seeds_and_seven_arms_with_seed_1(self):
+    def test_gold_alone_and_silver_alone_train_the_references_steps_and_l1_keeps_its_passes(self):
+        # Frank, 2026-12-21 (ADR 0017): what the human-corrected labels and the machine's add, each alone, at the
+        # reference's optimizer steps and with everything else the reference's.
+        s = self.steps()
+        ref = settings(s["a0-s1"])
+        self.assertEqual(settings(s["lg-s1"]), dict(ref, **{"--build": RUN + "-l1"}))
+        self.assertEqual(settings(s["ls-s1"]), dict(ref, **{"--build": RUN + "-ls"}))
+        self.assertEqual(option(s["l1-s1"], "--steps"), "66")              # gold alone at the reference's passes stays
+        head = self.text()
+        self.assertIn("lg 300 steps, 6.00", head)                         # 300 steps of 8 over 400 lines
+        self.assertIn("ls 300 steps, 1.71", head)                         # and over 1,400
+
+    def test_stage_1_is_twelve_runs_a0_with_three_seeds_and_nine_arms_with_seed_1(self):
         trained = [name for name, w in self.steps().items() if trains(w)]
         self.assertEqual(trained, self.STAGE_1)
         for name in trained:
@@ -510,8 +524,8 @@ class Plan(PlanCase):
             self.assertIn(name, missing[0])
         self.assertIn("`bakeoff.probes context ten` makes it", missing[0])
         self.assertIn("s3-roster", s)                                   # the control and every other step still run
-        self.assertEqual(len(s), 32)
-        self.assertEqual(len(self.steps("plan", "--context-ten", TEN)), 36)
+        self.assertEqual(len(s), 34)
+        self.assertEqual(len(self.steps("plan", "--context-ten", TEN)), 38)
         self.assertEqual([l for l in self.text("plan", "--context-ten", TEN).splitlines()[:12] if "--context-ten" in l], [])
 
     GIVEN = "context/ten-given.json"
@@ -532,11 +546,11 @@ class Plan(PlanCase):
         names = list(s)
         for name in self.WITH_GIVEN:                                    # each right after the first arm's own step
             self.assertEqual(names[names.index(name) - 1], name.replace("given", "units"), name)
-        self.assertEqual(len(s), 40)
+        self.assertEqual(len(s), 42)
 
     def test_without_a_second_file_the_plan_is_as_it_was_and_says_nothing_of_one(self):
         text = self.text("plan", "--context-ten", TEN)
-        self.assertEqual(len(self.steps("plan", "--context-ten", TEN)), 36)
+        self.assertEqual(len(self.steps("plan", "--context-ten", TEN)), 38)
         self.assertNotIn("s3-given", text)
         self.assertNotIn("--boxes", text)
 
@@ -669,7 +683,7 @@ class Plan(PlanCase):
                 self.assertEqual((option(w, "--freeze"), option(w, "--weights")), ("none", "fp32"), name)
             if "--gates-only" not in w:
                 self.assertEqual(option(w, "--lr"), "2e-5", name)
-        self.assertEqual({option(w, "--build").rsplit("-", 1)[1] for w in s.values()}, {"a0", "l1", "l2", "l3"})
+        self.assertEqual({option(w, "--build").rsplit("-", 1)[1] for w in s.values()}, {"a0", "l1", "l2", "l3", "ls"})
         self.assertNotIn("--fold-day", self.tool("builds", "--run", RUN).stdout)
         self.assertEqual(self.tool("plan", "--run", RUN, "--stats", str(self.stats), "--fold", "2026-12-04").returncode, 2)
         self.assertEqual(self.tool("builds", "--run", RUN, "--fold", "2026-12-04").returncode, 2)
@@ -688,23 +702,23 @@ class Plan(PlanCase):
     STAGE_0_MIN = 7 * SMALL + SAVED + 2 * LARGE + 2 * CUTS + 2 * NOISE
     TEN_MIN = SMALL + CUTS                                                  # s3-units and its two cut probes
     A0_MIN = SMALL + CUTS + NOISE                                                   # and s3-units-a0 with the file
-    STAGE_1_MIN = (3 * 300 + 66 + 402 + 336 + 300 + 564 + 300) * 4.5 / 300 + 9 * 2     # a1 is 300 steps more
+    STAGE_1_MIN = (3 * 300 + 66 + 402 + 336 + 2 * 300 + 300 + 564 + 300) * 4.5 / 300 + 11 * 2     # lg, ls and a1 are 300 steps each
 
     def test_the_estimate_is_at_the_top_by_stage_with_its_cost(self):
         head = self.text().splitlines()
-        # 12 + 2 x 6; stage 0 by its steps; nine runs at 4.5 minutes per 300 steps, 2 minutes around each; M2's 30
+        # 12 + 2 x 6; stage 0 by its steps; eleven runs at 4.5 minutes per 300 steps, 2 minutes around each; M2's 30
         total = 24 + self.STAGE_0_MIN + self.STAGE_1_MIN + self.A0_MIN + 30
-        self.assertEqual((round(self.STAGE_0_MIN), round(self.A0_MIN), round(total)), (66, 12, 192))
-        self.assertRegex(head[0], r"^# mcfrs-asr-3, ADR 0015 section 4: 32 steps for one g6e.xlarge session, about 192 minutes")
+        self.assertEqual((round(self.STAGE_0_MIN), round(self.A0_MIN), round(total)), (66, 12, 205))
+        self.assertRegex(head[0], r"^# mcfrs-asr-3, ADR 0015 section 4: 34 steps for one g6e.xlarge session, about 205 minutes")
         self.assertIn("2026-12-15", head[0])
         self.assertIn("setup and gates 24", head[1])
-        self.assertIn("stage 1 without M2 61", head[1])
+        self.assertIn("stage 1 without M2 74", head[1])
         self.assertIn("what is repeated on A0 12", head[1])               # a0-s1 served again, the cuts and the noise
         self.assertIn("M2 30", head[1])
         self.assertIn("$%.2f at $1.861 an hour" % (total / 60 * 1.861), head[2])
         self.assertIn("Frank", head[2])
         longer = self.text("plan", "--m2-min", "45").splitlines()
-        self.assertIn("about 207 minutes", longer[0])
+        self.assertIn("about 220 minutes", longer[0])
 
     def test_stage_0_is_the_sum_of_its_steps_beside_the_adrs_45_and_says_what_is_measured_and_what_is_guessed(self):
         head = self.text().splitlines()
@@ -724,7 +738,7 @@ class Plan(PlanCase):
         with_ten = self.text("plan", "--context-ten", TEN).splitlines()
         self.assertIn("stage 0 %d by its steps" % round(self.STAGE_0_MIN + self.TEN_MIN), with_ten[1])
         self.assertIn("what is repeated on A0 %d" % round(self.A0_MIN + self.SMALL), with_ten[1])
-        self.assertRegex(with_ten[0], "36 steps .* about %d minutes" % round(
+        self.assertRegex(with_ten[0], "38 steps .* about %d minutes" % round(
             24 + self.STAGE_0_MIN + self.TEN_MIN + self.STAGE_1_MIN + self.A0_MIN + self.SMALL + 30))
 
     def test_the_estimate_grows_with_the_calls_a_build_scores(self):
@@ -766,7 +780,7 @@ class Plan(PlanCase):
         # every run that transcribed the dev calls whole: a cut or a noise corpus has no gold to be scored against
         runs = [name for name, w in self.steps().items() if "--gates-only" not in w
                 and not (serves(w) and served(w)["--corpus"] != "calls")]
-        self.assertEqual(len(runs), 32 - 2 - 9)                         # less the gates; the six cuts and three noise runs
+        self.assertEqual(len(runs), 34 - 2 - 9)                         # less the gates; the six cuts and three noise runs
         self.assertEqual(systems[0], "a0-s1=corpus/label/train-runs/%s/a0-s1/transcripts" % RUN)    # the one all are compared with
         self.assertEqual(sorted(systems), sorted("%s=corpus/label/train-runs/%s/%s/transcripts" % (n, RUN, n) for n in runs))
         self.assertNotIn("probe-", score)
@@ -821,6 +835,27 @@ class Refused(PlanCase):
             self.write(arm, stats(arm, **change))
             self.assertIn("%s-%s" % (RUN, arm), self.refused(), (arm, change))
             self.write(arm, stats(arm))
+
+    def test_the_silver_only_build_must_leave_the_gold_out_and_hold_the_references_silver(self):
+        self.write("ls", stats("ls", gold=True))
+        self.assertIn(RUN + "-ls", self.refused())
+        without = stats("ls")
+        del without["options"]["gold"]
+        self.write("ls", without)
+        self.assertIn("gold", self.refused())
+        self.write("ls", stats("ls", 1399))                              # a call that was silver in the reference is not here
+        said = self.refused()
+        self.assertIn(RUN + "-ls", said)
+        self.assertIn("snapshot", said)
+
+    def test_a_build_from_before_the_gold_option_is_one_with_gold_and_a_reference_without_gold_is_refused(self):
+        for arm in ("a0", "l1", "l2", "l3"):                             # the four made on 2026-12-21, before the option
+            old = stats(arm)
+            del old["options"]["gold"]
+            self.write(arm, old)
+        self.text()
+        self.write("a0", stats("a0", gold=False))
+        self.assertIn(RUN + "-a0", self.refused())
 
     def test_stats_from_before_the_option_existed(self):
         old = stats("a0")

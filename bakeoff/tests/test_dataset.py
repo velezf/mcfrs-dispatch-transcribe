@@ -451,7 +451,7 @@ class TrainingOptions(BuildCase):
         self.gold(self.a)
         self.assertEqual(dataset.MAX_TRAIN_SECONDS, 60)
         self.assertEqual(self.build()["options"],
-                         {"max_train_seconds": 60, "gold_repeat": 1, "silver": True, "failed_drafts": False,
+                         {"max_train_seconds": 60, "gold_repeat": 1, "silver": True, "gold": True, "failed_drafts": False,
                           "train_share": 1, "share_draw": 1, "short_empties": False})
 
     def test_gold_can_be_written_more_often_than_silver_in_training_only(self):
@@ -472,6 +472,46 @@ class TrainingOptions(BuildCase):
         stats = self.build(silver=False)
         self.assertEqual(self.ids_in("train.jsonl"), [self.a])
         self.assertEqual(stats["excluded"]["silver, left out of this build"], 1)
+
+    def test_a_build_can_leave_gold_out_of_training_and_the_held_out_sets_stay_as_they_are(self):
+        # Frank, 2026-12-21: a silver-only arm, to say what the human-corrected labels add.
+        self.gold(self.a)
+        self.silver(self.b)
+        self.silver(self.c, checks=False)
+        self.gold(self.test_clip)
+        self.gold(self.dev_clip)
+        whole = self.build()
+        other = self.dir / "datasets" / "silver-only"
+        stats = self.build(out=other, gold=False)
+        self.assertEqual([pathlib.Path(x["audio"]).stem for x in self.lines("train.jsonl", other)], [self.b])
+        self.assertEqual(stats["excluded"]["gold, left out of this build"], 1)
+        self.assertEqual(stats["excluded"]["silver, checks failed"], 1)        # every other rule still holds
+        self.assertEqual(stats["splits"]["train"]["tiers"], {"silver": 1})
+        self.assertEqual((stats["options"]["gold"], whole["options"]["gold"]), (False, True))
+        for held in ("dev.jsonl", "dev.manifest.json", "test.jsonl", "test.manifest.json", "splits.json"):
+            self.assertEqual(stats["sha256"][held], whole["sha256"][held], held)   # the calls it is scored on are the same
+        self.assertEqual(stats["splits"]["dev"]["calls_to_score"], whole["splits"]["dev"]["calls_to_score"])
+
+    def test_a_build_without_gold_and_without_silver_is_refused(self):
+        self.gold(self.a)
+        with self.assertRaisesRegex(dataset.DatasetError, "nothing"):
+            self.build(gold=False, silver=False)
+        self.assertFalse(self.out.exists())
+
+    def test_the_command_takes_no_gold(self):
+        self.gold(self.a)
+        self.silver(self.b)
+        splits = self.root / "splits.json"
+        splits.write_text(json.dumps(self.splits))
+        for flags, code, kept in ((["--no-gold"], 0, [self.b]), (["--no-gold", "--no-silver"], 2, None)):
+            out = self.dir / "datasets" / ("g%d" % len(flags))
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc = cli.main(["dataset", "--corpus", str(self.dir), "--splits", str(splits), "--out", str(out), *flags])
+            self.assertEqual(rc, code, flags)
+            if kept is None:
+                self.assertFalse(out.exists())
+            else:
+                self.assertEqual([pathlib.Path(x["audio"]).stem for x in self.lines("train.jsonl", out)], kept)
 
     def test_a_share_cuts_training_only_and_is_counted(self):
         self.label_all()

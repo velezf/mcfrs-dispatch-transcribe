@@ -40,7 +40,8 @@ The splits name the test and dev shift days; every other day trains.
 - **Training options** (ADR 0013 decision 11), each recorded in `stats.json`: calls longer
   than `max_train_seconds` are left out of training only; each gold training line is
   written `gold_repeat` times, which is how gold is drawn more often than silver; `silver`
-  false leaves every silver out.
+  false leaves every silver out. `gold` false leaves the gold out of training and nowhere
+  else (ADR 0017: a silver-only arm): the held-out calls, which are gold, stay as they are.
 - **`failed_drafts`** (ADR 0015 section 4, arm L2: "every draft without a marker, plus gold")
   also trains on silver whose checks failed, on training days only. Every other rule still
   holds for such a draft: the guide's marker, unsure, too long, short without speech. Each
@@ -94,6 +95,7 @@ DUPLICATE = "duplicate audio"
 TOO_LONG = "too long to train"
 SHORT_EMPTY = "short, without speech"
 SILVER_OFF = "silver, left out of this build"
+GOLD_OFF = "gold, left out of this build"
 NOT_SHARED = "outside the training share"
 
 _TIME_AT_END = re.compile(r"\W*\d{4}\W*$")
@@ -218,7 +220,7 @@ def share_of(items, share, draw):
 
 def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TRAIN_SECONDS,
           gold_repeat=1, silver=True, failed_drafts=False, train_share=1, share_draw=1, short_empties=False,
-          sealed=()):
+          sealed=(), gold=True):
     """Write the dataset into the new folder `out_dir`; returns the stats (also stats.json)."""
     corpus_dir, out_dir = pathlib.Path(corpus_dir), pathlib.Path(out_dir)
     if not (isinstance(gold_repeat, int) and not isinstance(gold_repeat, bool) and gold_repeat >= 1):
@@ -231,6 +233,8 @@ def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TR
         raise DatasetError("the share's draw is a whole number, 1 or more, not %r" % (share_draw,))
     if failed_drafts and not silver:
         raise DatasetError("drafts that failed their checks are silver: they cannot train in a build without silver")
+    if not gold and not silver:
+        raise DatasetError("a build without gold and without silver trains on nothing")
     days = _check_splits(splits)
     corpus.check_private(out_dir)
     if out_dir.exists():
@@ -275,6 +279,8 @@ def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TR
             excluded[SILVER_OFF] += 1
         elif label["tier"] == "silver" and not label["checks"] and not failed_drafts:
             excluded[CHECKS_FAILED] += 1
+        elif label["tier"] == "gold" and split == "train" and not gold:
+            excluded[GOLD_OFF] += 1
         elif fields.get("no_speech") and split != "train":
             excluded[NO_SPEECH] += 1
         elif labels.MARKER in label["text"]:
@@ -346,7 +352,7 @@ def build(corpus_dir, splits, out_dir, audio_prefix="", max_train_seconds=MAX_TR
         "days_sealed": sealed,
         "splits": stats_splits,
         "excluded": dict(excluded),
-        "options": {"max_train_seconds": max_train_seconds, "gold_repeat": gold_repeat, "silver": silver,
+        "options": {"max_train_seconds": max_train_seconds, "gold_repeat": gold_repeat, "silver": silver, "gold": bool(gold),
                     "failed_drafts": bool(failed_drafts),
                     "train_share": train_share, "share_draw": share_draw, "short_empties": bool(short_empties)},
         "train_texts_also_in_test": sum(1 for i in chosen["train"]

@@ -2054,6 +2054,7 @@ rewritten; section 4 carries a pointer where an item changes it.
    also served a second time right after it is trained, before any other arm (ADR 0016, Q4).
    The cap cuts from the end of the plan, where M2 is.
 9. **Gold alone and silver alone at the reference's optimizer steps: looked at, not added.**
+   (Superseded the same evening: both were added. ADR 0017, "Amended 2026-12-21, evening".)
    - *Gold alone, 300 steps:* 230 lines, 10.4 passes. L1 is gold alone at the reference's
      passes (30 steps), so it answers "at equal exposure of each line" and not "at equal
      steps". The comparison would say whether the silver adds anything that more steps on gold
@@ -2078,6 +2079,8 @@ rewritten; section 4 carries a pointer where an item changes it.
     action 15 held on that day. Every comparison is also read without them (208 full-length
     calls with speech), and a finding that changes its reading there is said to.
 12. **What moves an arm on,** stated before the launch:
+    (Superseded the same evening by ADR 0017, "What moves an arm on", which adds units, numbers,
+    writing what is not there, annotation and computation to word errors.)
     - *To more seeds (stage 2):* an arm whose seed 1 differs from `a0-s1` on the ranking
       measure by 1.0 point or more and by more than the three seeds of A0 differ among
       themselves, or whose guard moved. At most two arms.
