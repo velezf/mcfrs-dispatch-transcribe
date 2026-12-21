@@ -12,6 +12,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import math
 import os
 import pathlib
 import re
@@ -259,6 +260,31 @@ class Plan(PlanCase):
         head = self.text()
         self.assertIn("lg 300 steps, 6.00", head)                         # 300 steps of 8 over 400 lines
         self.assertIn("ls 300 steps, 1.71", head)                         # and over 1,400
+
+    RETAINED = ["a0-s1", "lg-s1", "ls-s1", "m1-s1", "t1-s1", "a0-s2", "a0-s3"]      # in the plan's order
+
+    def test_seven_arms_ask_to_keep_every_checkpoint_each_only_if_enough_time_is_left(self):
+        # Frank, 2026-12-21 (ADR 0017): for learning curves read afterwards, in his order of priority: a0-s1, m1-s1,
+        # t1, lg, ls, a0-s2, a0-s3. Secondary to the session: the driver keeps them only with this much time left.
+        s = self.steps()
+        asked = {name: int(option(w, "--retain-if-left")) for name, w in s.items() if "--retain-if-left" in w}
+        self.assertEqual(list(asked), self.RETAINED)
+        self.assertEqual(sorted(asked.values(), reverse=True), list(asked.values()))     # less is asked as less remains
+        plan = module()
+        # the last of them: itself and what follows it (the repeats on A0, M2), the contingency, and its own archive
+        after = self.A0_MIN + 30
+        own = 300 * 4.5 / 300 + 2 + (DEV_CALLS - 49) * self.CALL
+        self.assertEqual(asked["a0-s3"], math.ceil(own + after + plan.CONTINGENCY_MIN + plan.RETAIN_MIN))
+        # an arm of lower priority that comes earlier leaves room for those of higher priority still to come
+        gap = asked["ls-s1"] - asked["m1-s1"]                             # ls is followed by m1: one run, and two reserves
+        self.assertAlmostEqual(gap, own + 2 * plan.RETAIN_MIN, delta=1)
+        self.assertEqual((plan.CONTINGENCY_MIN, plan.RETAIN_MIN), (45, 7))
+
+    def test_the_head_says_what_keeping_checkpoints_costs_and_that_it_is_not_in_the_estimate(self):
+        head = "\n".join(self.comments()[:12])
+        self.assertIn("7 arms may keep every checkpoint", head)
+        self.assertIn("about 7 minutes each", head)
+        self.assertIn("45 minutes", head)
 
     def test_stage_1_is_twelve_runs_a0_with_three_seeds_and_nine_arms_with_seed_1(self):
         trained = [name for name, w in self.steps().items() if trains(w)]
