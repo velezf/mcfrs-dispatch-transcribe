@@ -8,17 +8,18 @@ this checkout, AWS and the Pi now: labels by shift day, gold saved in the last
 Frank corrects calls while a session runs; a count from an hour ago is not a
 fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
 
-**As measured 2026-12-21, 08:56 Eastern** (re-measure, do not quote):
-- **Gold:** train 292, dev 153 (2026-12-04: 71, 2026-12-09: 57, 2026-12-15: 18, 2026-12-18: 7),
-  test 254 (2026-12-06: 103, 2026-12-11: 124, 2026-12-16: 27). Usable: dev 114 of the 100
-  wanted, test 213 of 200, train 201. The newest gold was saved 2026-12-21.
-- **Checked silver on training days:** 2,093 calls, 203 of them short calls without speech
+**As measured 2026-12-21, 14:50 Eastern** (re-measure, do not quote):
+- **Gold:** train 318, dev 281 (2026-12-04: 104, 2026-12-09: 89, 2026-12-15: 52, 2026-12-18: 36),
+  test 254 (2026-12-06: 103, 2026-12-11: 124, 2026-12-16: 27). Usable: dev 197 of the 100
+  wanted, test 213 of 200, train 219. The newest gold was saved 2026-12-21.
+- **Checked silver on training days:** 2,092 calls, 203 of them short calls without speech
   marked by rule (ADR 0014), which a build leaves out unless told to keep them (ADR 0015
   action 6).
 - **The label corpus ends 2026-12-21 07:12 Eastern** (labeling update 11): 6,636 calls in the
   manifest, 420 of them short calls (2 to 8 s): those without speech or with a dispatcher's
   tone, and those of the short-speech set brought to the page.
-- **Backed up 2026-12-21 08:51 Eastern;** no label changed since.
+- **Backed up 2026-12-21 13:42 Eastern;** no label changed since. The backup now also copies the
+  lists of drawn calls (`short-speech.txt`, `top-up-*.txt`; ADR 0011, amended that day).
 - **AWS:** nothing alive; one kept image, which serves `g6.xlarge` and
   `g6e.xlarge`. Checkpoints in the labels bucket: four under
   `checkpoints/mcfrs-asr-1/`, two under `checkpoints/mcfrs-asr-2/`.
@@ -28,8 +29,34 @@ fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
   notes on drafts (`--hints`) on training days only; `bakeoff/README.md`, "Labeling".
 - **The blind check's page is stopped** (dropped 2026-12-19). `corpus/blind-1` on the Pi
   keeps the 4 calls typed there.
-- **2026-12-18 (dev)** is the first held-out day drawn at random within the day; 7 of its
-  calls are gold.
+- **2026-12-18 (dev)** is the first held-out day drawn at random within the day; 36 of its
+  calls are gold (25 of the draw, the rest short calls of the short-speech set).
+
+**2026-12-21, afternoon: `mcfrs-asr-3` is prepared and waits for Frank's word to launch.**
+ADR 0017 is the decision; ADR 0015, "Amended 2026-12-21, before the run", has each condition.
+
+- **It runs as an exploratory screen** (Frank), under thirteen conditions he set after a review
+  of the ADRs against the plan found six mismatches. One seed adopts nothing.
+- **On the Pi, made that afternoon:** the four builds `mcfrs-asr-3-a0`, `-l1`, `-l2`, `-l3` (one
+  snapshot; 2,120, 230, 2,748 and 2,382 training lines; 281 dev calls to score); the context
+  files `corpus/label/context/roster.json`, `ten.json` and `ten-given.json` (words form; the
+  county's box areas are `corpus/county-box-areas.json`); the three parts dev results are
+  reported in, `corpus/label/strata/mcfrs-asr-3/`.
+- **The plan is 40 steps, about 330 minutes and $10.20, under a cap of 420 minutes** ($13.03 at
+  most). `recipe_plan.py plan --run mcfrs-asr-3 --stats corpus/label/datasets --context-ten
+  context/ten.json --context-given context/ten-given.json` makes it.
+- **Merged that day, each test first, written in the main thread** (all COMPLETED):
+  `feat/top-up-draw` (`bakeoff.top_up`), `feat/backup-draw-lists`, `feat/short-set-drafts`
+  (`short-set bring --transcripts`), and `feat/asr-3-before-launch` (the 420-minute cap,
+  `same_box` in the scorer, S5 deferred in the plan and `a0-s1` served a second time, the
+  preflight before the gates, `job_checks.py schedule`, `infra/aws/run_manifest.py`).
+- **No labeling update may run on the Pi while the session does:** each step compares the
+  instance's audio with the Pi's. Labeling update 12 waits until it has ended.
+- **During the session, by hand:** B0's two runs scored as soon as both are back (more than 1
+  point apart stops it), and `job_checks.py schedule` on each trained step, `a0-s1` first.
+- **After it:** `infra/status.sh`, the backup, the scores in the three parts and without the 17
+  calls of the amendment's item 11, the manifest again with `--results`, and the account.
+- **Open with Frank:** a gold-only arm at 300 steps (ADR 0017, "Open"), and when to launch.
 
 **2026-12-18, afternoon: Frank's word on ADR 0015, and eight branches merged.** The ADR's "The
 word given, 2026-12-18" says which of the 24 actions have it. The ADR stays PROPOSED: section 4
@@ -85,11 +112,13 @@ has not run. What is on `main` since then, each written test first:
 1. the blind check (4): **dropped by Frank on 2026-12-19** after 4 of its 40 calls; the lean of
    gold toward its draft is taken as given (ADR 0015, "The word given"; ADR 0016, Q11);
 2. the short-speech probe set (5): drawn on 2026-12-19, 40 at a time at the top of the page's
-   list until 40 with words are saved (2026-12-21, 10:31: 12 heard, 4 with words);
+   list until 40 with words are saved. **Whole on 2026-12-21:** 52 heard, 44 with words. From
+   that day the waiting calls were drafted by the plain merge (Frank; ADR 0015, "The word
+   given");
 3. the box area (9): the dev calls where a trained arm of the rehearsals ends with a
    four-digit box area and the gold has two or three digits: six on 2026-12-18, seven by
-   the gold of 2026-12-21, when they were put into the page's `--review` file to be heard
-   again. The county's list writes every
+   the gold of 2026-12-21. **Heard again that day, all saved unchanged;** the form is fixed
+   (`same_box` in `mcfrs_transcribe/score.py`: a label writes what was said). The county's list writes every
    box with four digits (738 of them). Dev gold has 36 box areas of four digits, 35 of
    three, 15 of two and 1 of one. The written form is his to decide after hearing them;
 4. 40 of the empty silvers that train (20): **heard, 2026-12-21:** all 40, none with words,
@@ -99,11 +128,9 @@ has not run. What is on `main` since then, each written test first:
    `feat/top-up-draw`, COMPLETED, written in the main thread): 72 calls, 24 from each of
    2026-12-04, 2026-12-09 and 2026-12-15, in `corpus/label/top-up-dev.txt` on the Pi and at
    the top of the page's list under the short-speech set. On all three days the gold sat in
-   the first three hours of each band (69 of 71 on 2026-12-04). **The test days' top-up is
-   not drawn:** test days are not scored before the final model, and Claude proposed that it
-   wait until then; Frank has not said.
-   **Owed:** `infra/pi/backup.sh` copies neither that list nor `short-speech.txt`; a copy of
-   the top-up list is in `corpus/` on the Mac until it does.
+   the first three hours of each band (69 of 71 on 2026-12-04). **All 72 were gold by 13:37 that day.**
+   **The test days' top-up is deferred until before the final model** (Frank, 2026-12-21; ADR
+   0017): no test call is read or scored before then.
 
 **2026-12-18, evening: eight more branches merged** (Frank's word for each), all test first:
 
