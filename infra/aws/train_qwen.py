@@ -82,13 +82,19 @@ frozen projector changed, or when `checkpoint-<max_steps>` is not
 there whole (weights, a `trainer_state.json` at that step, and the `preprocessor_config.json`
 the script copies in so the folder can be served). The trainer saves at the last step
 whatever `--save_steps` is, but evaluates there only when `--save_steps` divides the count.
+
+`--keep_checkpoints` (ADR 0017) has the run save at every evaluation as well, the model alone, as
+many as the script's `--save_total_limit` keeps; nothing else of the run changes. Every run's log
+carries `clock` lines (see `clock`).
 """
+import datetime
 import importlib.util
 import json
 import os
 import sys
 
 
+KEEP = "--keep_checkpoints"         # save at every evaluation, not at the last step alone (ADR 0017: chosen arms)
 FREEZES = ("audio", "audio+projector", "none")      # what --freeze may be; train-job.sh and the gates take the same
 PROJECTOR = ("proj1", "proj2")      # the projector's layers, inside the audio part (qwen-asr 0.0.6; ADR 0015 F20)
 
@@ -292,6 +298,19 @@ def change_report(snap):
         "changed from the start: the encoder in %s %s, its projector %s, the rest %s" % (part, both(encoder), both(projector), both(rest))
 
 
+def clock(event, state):
+    """One line with the time, in UTC by this machine's clock, and the step: `[train_qwen] clock EVENT step N TIME`.
+    The events are train_begin, step_end (only a step that is evaluated), evaluate (the evaluation is done), save
+    (the checkpoint is written) and train_end, so a run's time splits into training, evaluating and saving, and
+    the GPU's samples, taken on the same machine, can be laid beside it. It never stops a run."""
+    try:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        print("[train_qwen] clock %s step %s %s.%03dZ" % (event, getattr(state, "global_step", "?"),
+                                                        now.strftime("%Y-%m-%dT%H:%M:%S"), now.microsecond // 1000), flush=True)
+    except Exception:                                   # a clock is not worth a run
+        pass
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     script, freeze = _value(argv, "--script"), _value(argv, "--freeze")
@@ -309,6 +328,9 @@ def main(argv=None):
         numbers[name] = int(text)
     steps, seed = numbers["--max_steps"], numbers["--seed"]
     rest = list(argv)
+    keep_checkpoints = KEEP in rest                     # a word of this launcher's, without a value: not the script's
+    while KEEP in rest:
+        rest.remove(KEEP)
     for name in ("--script", "--freeze", "--max_steps", "--seed", "--weights"):
         i = rest.index(name)
         del rest[i:i + 2]
@@ -349,9 +371,11 @@ def main(argv=None):
     built = []
 
     def arguments(*args, **kwargs):
-        kwargs.update(max_steps=steps, seed=seed, save_steps=steps, per_device_eval_batch_size=1, save_only_model=True)
-        print("[train_qwen] %d optimizer steps, seed %d; evaluation batch 1; saved at the last step only, the model alone"
-              % (steps, seed), flush=True)
+        kwargs.update(max_steps=steps, seed=seed, per_device_eval_batch_size=1, save_only_model=True)
+        if not keep_checkpoints:
+            kwargs["save_steps"] = steps
+        print("[train_qwen] %d optimizer steps, seed %d; evaluation batch 1; saved at %s, the model alone"
+              % (steps, seed, "every evaluation" if keep_checkpoints else "the last step only"), flush=True)
         built.append(1)
         return shipped_arguments(*args, **kwargs)
 
@@ -379,11 +403,22 @@ def main(argv=None):
 
     def on_save(self, args, state, control, **kwargs):
         result = shipped_on_save(self, args, state, control, **kwargs)
+        clock("save", state)                            # the checkpoint is written: before the report below, which is ours
         if reached:
             print("[train_qwen] step %d: %s" % (state.global_step, change_report(reached[0])[2]), flush=True)
         return result
 
-    sft.MakeEveryCheckpointInferableCallback.on_save = on_save
+    def on_step_end(self, args, state, control, **kwargs):
+        every, step = getattr(args, "eval_steps", None), getattr(state, "global_step", None)
+        if isinstance(every, int) and every > 0 and isinstance(step, int) and (step % every == 0 or step >= steps):
+            clock("step_end", state)                    # a step that is evaluated: the evaluation starts here
+
+    callback = sft.MakeEveryCheckpointInferableCallback
+    callback.on_save = on_save
+    callback.on_step_end = on_step_end
+    callback.on_train_begin = lambda self, args, state, control, **kwargs: clock("train_begin", state)
+    callback.on_evaluate = lambda self, args, state, control, **kwargs: clock("evaluate", state)
+    callback.on_train_end = lambda self, args, state, control, **kwargs: clock("train_end", state)
     sys.argv = [path] + rest
     sft.main()
     if not reached:

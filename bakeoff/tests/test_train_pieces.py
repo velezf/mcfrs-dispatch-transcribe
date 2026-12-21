@@ -3,6 +3,7 @@ and the launcher that freezes the audio encoder around Qwen's fine-tuning script
 No sox, torch or GPU here: sox is a fake on PATH, the model a stand-in."""
 import importlib.util
 import json
+import re
 import os
 import pathlib
 import subprocess
@@ -322,6 +323,9 @@ class DataCollatorForQwen3ASRFinetuning:
         return {"attention_mask": [[0, 1], [1, 1]] if "--left-pad" in sys.argv else [[1, 1], [1, 0]]}
 class State:
     global_step = 50
+    max_steps = 300
+class Args:
+    eval_steps = 50
 class MakeEveryCheckpointInferableCallback:
     def on_save(self, args, state, control, **kwargs): MODEL.saves = getattr(MODEL, "saves", 0) + 1
 def trainer_divides_the_loss(model):        # as transformers 4.57.6 decides it (trainer.py 635-641, 4059-4064; ADR 0015 F19)
@@ -339,7 +343,12 @@ def main():
     if "--still" not in sys.argv:                         # training moves what may be trained
         for p in MODEL.thinker.model.own + [q for q in PROJECTOR if q.requires_grad]:
             p.x = 1.2 if "--small-move" in sys.argv else 2.0
-    if "--skip-patch" not in sys.argv: MakeEveryCheckpointInferableCallback().on_save(None, State(), None)
+    if "--skip-patch" not in sys.argv:                    # a trainer calls every hook a callback has, in this order
+        cb, quiet = MakeEveryCheckpointInferableCallback(), lambda *a, **k: None
+        for event in ("on_train_begin", "on_step_end", "on_evaluate"):
+            getattr(cb, event, quiet)(Args(), State(), None)
+        cb.on_save(None, State(), None)
+        getattr(cb, "on_train_end", quiet)(Args(), State(), None)
     if "--move-audio" in sys.argv: MODEL.thinker.audio_tower.own[0].x = 2.0
     if "--move-projector" in sys.argv: PROJECTOR[0].x = 2.0
     out = sys.argv[sys.argv.index("--output_dir") + 1]
@@ -473,6 +482,29 @@ class TestLauncher(unittest.TestCase):
         training = self.ran()["training"]
         self.assertEqual((training["eval_steps"], training["save_steps"]), (50, 300))
         self.assertIn("saved at the last step only", r.stdout)
+
+    def test_with_keep_checkpoints_every_evaluation_is_saved_and_the_script_never_sees_the_word(self):
+        # Frank, 2026-12-21 (ADR 0017): chosen arms keep every checkpoint, for learning curves read afterwards.
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "none", *self.args(), "--save_steps", 50,
+                        "--save_total_limit", 6, "--keep_checkpoints", "--out", self.out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = self.ran()
+        self.assertEqual((out["training"]["eval_steps"], out["training"]["save_steps"]), (50, 50))
+        self.assertNotIn("--keep_checkpoints", out["argv"])
+        self.assertIn("--save_total_limit", out["argv"])                  # the script's own option, passed on
+        self.assertIn("300 optimizer steps, seed 7; evaluation batch 1; saved at every evaluation", r.stdout)
+        self.assertEqual({k: out["training"][k] for k in ("max_steps", "seed", "save_only_model")},
+                         {"max_steps": 300, "seed": 7, "save_only_model": True})     # nothing else of the run changes
+
+    def test_the_log_carries_the_clock_at_the_start_each_evaluation_each_save_and_the_end(self):
+        # Frank, 2026-12-21: training time at each checkpoint, apart from evaluating and saving, and something to
+        # line the GPU's power samples up with. One clock, the instance's, in UTC.
+        r = self.launch("--script", self.t / "sft.py", "--freeze", "none", *self.args(), "--out", self.out)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        clock = re.findall(r"^\[train_qwen\] clock (\S+) step (\d+) (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)$", r.stdout, re.M)
+        self.assertEqual([(event, step) for event, step, _ in clock],
+                         [("train_begin", "50"), ("step_end", "50"), ("evaluate", "50"), ("save", "50"), ("train_end", "50")])
+        self.assertEqual([t for _, _, t in clock], sorted(t for _, _, t in clock))
 
     def test_the_step_count_and_the_seed_must_be_stated_as_whole_numbers(self):
         for change in ({"--max_steps": None}, {"--seed": None}, {"--max_steps": 0}, {"--max_steps": "2.5"},
