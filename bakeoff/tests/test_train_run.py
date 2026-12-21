@@ -193,6 +193,36 @@ s3-units-a0 --optional --needs a0-s1 --serve-only --engine context-ten --model a
         self.assertEqual((code, len(jobs), python), (1, 2, []), out)
         self.assertIn("FAILED at b0-1", notes[0])
 
+    def test_an_arm_keeps_all_its_checkpoints_only_while_enough_time_is_left_before_the_cap(self):
+        # Frank, 2026-12-21 (ADR 0017): retention is secondary. The plan states, for each arm that may keep its
+        # checkpoints, the minutes that must be left for it; with fewer the arm runs as any other.
+        self.plan.write_text("gates-fp32 --gates-only --freeze none --weights fp32\n"
+                             "ref-s1 --retain-if-left 100 --freeze none --weights fp32 --steps 300 --seed 1 --lr 2e-5\n"
+                             "ref-s2 --retain-if-left 500 --freeze none --weights fp32 --steps 300 --seed 2 --lr 2e-5\n")
+        code, out, jobs, _, _ = self.run_it()
+        self.assertEqual(code, 0, out)
+        by_arm = {j.split("--arm ")[1].split()[0]: j for j in jobs}
+        self.assertIn("--keep-in-s3 --keep-checkpoints", by_arm["ref-s1"])
+        self.assertNotIn("--keep-checkpoints", by_arm["ref-s2"])
+        self.assertIn("--keep-in-s3", by_arm["ref-s2"])                 # its last checkpoint is kept as ever
+        for j in jobs:
+            self.assertNotIn("--retain-if-left", j)                     # the driver's word, never the job's
+        state = (self.out / "state.log").read_text()
+        self.assertRegex(state, r"ref-s1: all its checkpoints are kept: \d+ min left, 100 asked")
+        self.assertRegex(state, r"ref-s2: its last checkpoint only: \d+ min left, 500 asked")
+
+    def test_without_a_bucket_no_arm_keeps_its_checkpoints_and_a_bad_number_is_a_bad_plan(self):
+        self.plan.write_text("gates-fp32 --gates-only --freeze none --weights fp32\n"
+                             "ref-s1 --retain-if-left 100 --freeze none --weights fp32 --steps 300 --seed 1 --lr 2e-5\n")
+        code, out, jobs, _, _ = self.run_it(self.args() + ["--no-keep"])
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("--keep-checkpoints", " ".join(jobs))
+        self.plan.write_text("gates-fp32 --gates-only --freeze none --weights fp32\n"
+                             "ref-s1 --retain-if-left soon --freeze none --weights fp32 --steps 300 --seed 1 --lr 2e-5\n")
+        code, out, jobs, _, _ = self.run_it()
+        self.assertEqual(code, 2, out)
+        self.assertIn("--retain-if-left", out)
+
 
 GATED = """gates-ref --gates-only --freeze none --weights fp32
 gates-m2 --optional --gates-only --start qwen3-asr-1.7b --freeze none --weights fp32

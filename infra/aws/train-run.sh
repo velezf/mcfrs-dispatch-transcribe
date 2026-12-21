@@ -20,6 +20,9 @@
 #                   --optional      if this step fails the run goes on, and says so
 #                   --needs STEP    run only if STEP, an earlier step, passed
 #                   --takes MINUTES skip this step and the rest unless that much time is left
+#                   --retain-if-left MINUTES  keep every checkpoint of this arm (train-job.sh
+#                                   --keep-checkpoints) if that much time is left before the cap when
+#                                   it starts; with less, the arm runs as any other (ADR 0017)
 #               For example:
 #                   gates-m2 --optional --gates-only --start qwen3-asr-1.7b --freeze none --weights fp32
 #                   m2-s1 --needs gates-m2 --takes 30 --start qwen3-asr-1.7b --freeze none ...
@@ -66,7 +69,7 @@ SSH_PAUSE=${TRAIN_RUN_SSH_PAUSE:-10}
 PULL_PAUSE=${TRAIN_RUN_PULL_PAUSE:-60}
 FIRST_MIN=${TRAIN_RUN_FIRST_MIN:-20}              # what the first step is assumed to need
 ID= IP= CAP= RUN= COMMIT= BUILD= PLAN= OUT= KEEP=--keep-in-s3 AUDIO=--audio-from-s3
-usage() { sed -n '2,59p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in --no-keep) KEEP= AUDIO=; shift; continue ;; esac
   [ $# -ge 2 ] || usage
@@ -80,7 +83,7 @@ done
 [[ "$ID" =~ ^i-[0-9a-f]+$ ]] && [[ "$IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && [[ "$CAP" =~ ^[0-9]+$ ]] || usage
 [[ "$RUN" =~ ^mcfrs-asr-[0-9]+$ ]] && [[ "$COMMIT" =~ ^[0-9a-f]{7,40}$ ]] || usage
 [[ "$BUILD" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [ -n "$OUT" ] && [ -f "$PLAN" ] || usage
-NAMES=() OPTS=() OPTIONAL=() NEEDS=() TAKES=()
+NAMES=() OPTS=() OPTIONAL=() NEEDS=() TAKES=() RETAIN=()
 bad() { echo "plan: $*"; exit 2; }
 while IFS= read -r line || [ -n "$line" ]; do
   line=${line#"${line%%[![:space:]]*}"}
@@ -90,7 +93,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   # The words for this driver are taken out here; the rest is train-job.sh's.
   # shellcheck disable=SC2206
   words=(${line#"$name"})
-  rest= optional=0 needs= takes=0 j=0
+  rest= optional=0 needs= takes=0 retain= j=0
   while [ "$j" -lt "${#words[@]}" ]; do
     w=${words[$j]}
     case "$w" in
@@ -104,11 +107,14 @@ while IFS= read -r line || [ -n "$line" ]; do
       --takes)
         j=$((j + 1)); takes=${words[$j]:-}
         [[ "$takes" =~ ^[0-9]+$ ]] || bad "$name: --takes is a whole number of minutes, not '$takes'" ;;
+      --retain-if-left)
+        j=$((j + 1)); retain=${words[$j]:-}
+        [[ "$retain" =~ ^[0-9]+$ ]] || bad "$name: --retain-if-left is a whole number of minutes, not '$retain'" ;;
       *) rest="$rest $w" ;;
     esac
     j=$((j + 1))
   done
-  NAMES+=("$name"); OPTS+=("$rest"); OPTIONAL+=("$optional"); NEEDS+=("$needs"); TAKES+=("$takes")
+  NAMES+=("$name"); OPTS+=("$rest"); OPTIONAL+=("$optional"); NEEDS+=("$needs"); TAKES+=("$takes"); RETAIN+=("$retain")
 done < "$PLAN"
 [ "${#NAMES[@]}" -ge 1 ] || { echo "plan: no step in $PLAN"; exit 2; }
 
@@ -183,6 +189,14 @@ for i in "${!NAMES[@]}"; do
   opts=(${OPTS[$i]})
   keep=$KEEP
   case " ${opts[*]} " in *" --gates-only "*|*" --serve-only "*) keep= ;; esac     # neither leaves a checkpoint
+  if [ -n "$keep" ] && [ -n "${RETAIN[$i]}" ]; then                                # every checkpoint, while the time allows (ADR 0017)
+    if [ "$(left)" -ge "${RETAIN[$i]}" ]; then
+      keep="$keep --keep-checkpoints"
+      say "$name: all its checkpoints are kept: $(left) min left, ${RETAIN[$i]} asked"
+    else
+      say "$name: its last checkpoint only: $(left) min left, ${RETAIN[$i]} asked"
+    fi
+  fi
   t0=$(date +%s)
   # shellcheck disable=SC2086
   "$JOB" --ip "$IP" --run "$RUN" --commit "$COMMIT" --build "$BUILD" --arm "$name" $SETUP $AUDIO $keep "${opts[@]}" \
@@ -190,7 +204,7 @@ for i in "${!NAMES[@]}"; do
   rc=$?
   SETUP=--no-setup
   took=$(( ($(date +%s) - t0) / 60 + 1 ))
-  say "$name: exit $rc after $took min, $(left) min left: $(grep -E 'JOB OK|GATES OK|JOB FAILED|NOT KEPT|checkpoint kept' "$OUT/$name.log" | tail -2 | tr '\n' ' ')"
+  say "$name: exit $rc after $took min, $(left) min left: $(grep -E 'JOB OK|GATES OK|JOB FAILED|NOT KEPT|checkpoint kept' "$OUT/$name.log" | tail -2 | tr '\n' ' ')$(grep -E '^checkpoints archived:|NOT RETAINED|RECORD FAILED' "$OUT/$name.log" | tail -2 | tr '\n' ' ')"
   case $rc in
     0) DONE_STEPS="$DONE_STEPS $name" ;;
     4) fail "$name: its results are safe on the Pi but its checkpoint was not kept and is still on the instance" ;;
