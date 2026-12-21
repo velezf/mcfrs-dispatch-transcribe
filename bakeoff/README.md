@@ -217,7 +217,9 @@ python3 -m bakeoff.probes context check corpus/label/context/roster.json --manif
   (`bakeoff/dataset.py`). The set itself is corrected by a person (ADR 0015 action 5), and
   `short-set` makes it: `draw` writes every short call of the dev days once, in an order no
   engine and no label has a say in; `bring` puts the next ones into the label corpus, with
-  no draft and no engine's transcript, `SHORT_OPEN` waiting on the page at a time; the set
+  no draft and no engine's transcript (with `--transcripts`, used since 2026-12-21, the
+  engines' transcripts come along and the next merge drafts them), `SHORT_OPEN` waiting on
+  the page at a time; the set
   is the first `SHORT_SET` a person finds words in. A labeling update takes the short calls
   out of the manifest again, so `bring` is run after each; `count` says how far it is.
 

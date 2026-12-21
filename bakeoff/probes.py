@@ -70,7 +70,7 @@ corrected by ear. Which short calls hold words is not known before they are hear
 label corpus holds calls of 8 seconds or more, so the set is made in steps:
 
     python3 -m bakeoff.probes short-set draw --short SHORT-CORPUS --splits config/splits.json --out LIST
-    python3 -m bakeoff.probes short-set bring --corpus corpus/label --short SHORT-CORPUS --list LIST [--first FILE]
+    python3 -m bakeoff.probes short-set bring --corpus corpus/label --short SHORT-CORPUS --list LIST [--first FILE] [--transcripts]
     python3 -m bakeoff.probes short-set count --corpus corpus/label --list LIST
 
 - **`draw`** writes, once, every short call of the dev shift days in an order of its own: by
@@ -83,6 +83,13 @@ label corpus holds calls of 8 seconds or more, so the set is made in steps:
   without speech is saved as that and stays a dev call. **The set is the first `SHORT_SET`
   calls in the draw's order that a person found words in;** once it is whole nothing more is
   brought. With `--first FILE` the waiting calls go to the top of that list of the page's.
+  - **`--transcripts`** (Frank, 2026-12-21) brings each engine's transcript of a waiting call
+    as well, into the label corpus's `runs/`, so that the next merge
+    (`mcfrs_transcribe/corpus_merge.py`) drafts the call like any held-out call and the page
+    shows the engines beside the draft. The set is then corrected from a draft, no longer
+    typed from the audio alone, and leans toward it as the other held-out gold does
+    (ADR 0015, "The word given"). An engine can write words on a call without speech, and
+    the merge may keep them, so a draft with words does not by itself say the call has speech.
 - **A labeling update rewrites the label corpus's manifest** without the short calls
   (`bakeoff select`), so run `bring` again after each: it puts the heard ones and the waiting
   ones back, and does nothing twice. Labels are never touched.
@@ -483,11 +490,13 @@ def _replace(path, text):
     os.replace(new, path)
 
 
-def bring_short(corpus_dir, short_dir, ids, want=SHORT_SET, open_=SHORT_OPEN, first=None):
+def bring_short(corpus_dir, short_dir, ids, want=SHORT_SET, open_=SHORT_OPEN, first=None, transcripts=False):
     """Put the draw's heard calls, and the next `open_` still to hear, into the label corpus:
     manifest entry and audio, nothing else. Returns `short_state`'s counts with how many wait
     (`open`) and how many entries were added (`brought`). Once the set is whole none waits.
-    `first`: a list of the page's, which then starts with the waiting calls."""
+    `first`: a list of the page's, which then starts with the waiting calls. `transcripts`:
+    each engine's transcript of a waiting call comes along too, into the label corpus's
+    `runs/`, for the merge to draft the call from; how many were copied is `transcripts`."""
     corpus_dir, short_dir = pathlib.Path(corpus_dir), pathlib.Path(short_dir)
     short = {c["id"]: c for c in corpus.load_manifest(short_dir)}
     missing = [i for i in ids if i not in short]
@@ -517,7 +526,16 @@ def bring_short(corpus_dir, short_dir, ids, want=SHORT_SET, open_=SHORT_OPEN, fi
         first, drawn = pathlib.Path(first), set(ids)
         rest = [i for i in (first.read_text().split() if first.exists() else []) if i not in drawn]
         _replace(first, "".join(i + "\n" for i in waiting + rest))
-    return dict(out, open=len(waiting), brought=len(new))
+    copied = 0
+    if transcripts and (short_dir / "runs").is_dir():
+        for run in sorted(p for p in (short_dir / "runs").iterdir() if p.is_dir()):
+            for clip_id in waiting:
+                source, target = run / (clip_id + ".txt"), corpus_dir / "runs" / run.name / (clip_id + ".txt")
+                if source.is_file() and not target.exists():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, target)
+                    copied += 1
+    return dict(out, open=len(waiting), brought=len(new), transcripts=copied)
 
 
 def _short_set(a):
@@ -537,9 +555,11 @@ def _short_set(a):
     except OSError as e:
         raise ProbeError("cannot read the draw %s: %s" % (a.list, e.strerror or e)) from None
     if a.what == "bring":
-        r = bring_short(a.corpus, a.short, ids, a.want, a.open, a.first)
+        r = bring_short(a.corpus, a.short, ids, a.want, a.open, a.first, a.transcripts)
         moved = ["  put into the label corpus now: %d; waiting on the page: %d%s"
                  % (r["brought"], r["open"], "" if a.first is None else ", at the top of %s" % a.first)]
+        if a.transcripts:
+            moved.append("  engines' transcripts brought for the merge: %d" % r["transcripts"])
     else:
         r, moved = short_state(ids, a.corpus, a.want), []
     return (["short-speech set: %d of the %d it needs; %s" % (len(r["set"]), a.want, "whole" if r["complete"] else "not whole yet"),
@@ -853,6 +873,8 @@ def main(argv=None):
     zb.add_argument("--short", required=True, help="the corpus of the short calls")
     zb.add_argument("--first", help="a list of the page's: the waiting calls go to its top")
     zb.add_argument("--open", type=int, default=SHORT_OPEN, help="how many wait on the page at a time (default: %(default)s)")
+    zb.add_argument("--transcripts", action="store_true",
+                    help="bring each engine's transcript of a waiting call too, for the merge to draft it from")
     zc = z.add_parser("count", help="how far the set is")
     for q in (zb, zc):
         q.add_argument("--corpus", required=True, help="the label corpus")

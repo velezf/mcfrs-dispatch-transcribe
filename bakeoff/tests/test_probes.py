@@ -144,6 +144,42 @@ class TestShortSet(unittest.TestCase):
         self.assertEqual((counts["open"], counts["brought"], counts["heard"], counts["with_words"]), (4, 4, 0, 0))
         self.assertFalse(counts["complete"])
 
+    def engines(self, ids, names=("one", "two")):
+        for name in names:
+            folder = self.short / "runs" / name
+            folder.mkdir(parents=True, exist_ok=True)
+            for clip in ids:
+                (folder / (clip + ".txt")).write_text("%s heard %s\n" % (name, clip))
+
+    def test_with_transcripts_each_engines_transcript_of_a_waiting_call_comes_along_for_the_merge(self):
+        # Frank, 2026-12-21: these calls are drafted like any held-out call, no longer typed from the audio alone.
+        ids = self.drawn()
+        self.engines(ids)
+        counts = self.bring(ids, open_=4, transcripts=True)
+        for name in ("one", "two"):
+            for clip in ids[:4]:
+                self.assertEqual((self.label / "runs" / name / (clip + ".txt")).read_text(), "%s heard %s\n" % (name, clip))
+            self.assertFalse((self.label / "runs" / name / (ids[4] + ".txt")).exists())      # not waiting yet
+        self.assertEqual(counts["transcripts"], 8)
+        for clip in ids[:4]:
+            self.assertIsNone(labels.current(self.label, clip))         # the draft is the merge's to write, not bring's
+        self.assertEqual(self.bring(ids, open_=4, transcripts=True)["transcripts"], 0)       # run twice, done once
+
+    def test_with_transcripts_a_call_an_engine_did_not_transcribe_brings_what_there_is(self):
+        ids = self.drawn()
+        self.engines(ids[1:], names=("one",))
+        self.engines(ids, names=("two",))
+        counts = self.bring(ids, open_=2, transcripts=True)
+        self.assertEqual(counts["transcripts"], 3)
+        self.assertFalse((self.label / "runs" / "one" / (ids[0] + ".txt")).exists())
+
+    def test_without_it_no_transcript_comes_and_a_short_corpus_without_runs_is_no_error(self):
+        ids = self.drawn()
+        self.assertEqual(self.bring(ids, open_=2, transcripts=True)["transcripts"], 0)       # no runs folder at all
+        self.engines(ids)
+        self.assertEqual(self.bring(ids, open_=4)["transcripts"], 0)
+        self.assertFalse((self.label / "runs").exists())
+
     def test_as_calls_are_heard_the_next_ones_come_and_the_heard_ones_stay(self):
         ids = self.drawn()
         self.bring(ids, open_=4)
@@ -212,6 +248,12 @@ class TestShortSet(unittest.TestCase):
                               "--first", first, "--open", "4")
         self.assertEqual(code, 0, err)
         self.assertEqual(first.read_text().split(), ids[:4])
+        self.assertNotIn("transcripts", out)
+        self.engines(ids)
+        code, out, err = main("short-set", "bring", "--corpus", self.label, "--short", self.short, "--list", self.list,
+                              "--open", "4", "--transcripts")
+        self.assertEqual(code, 0, err)
+        self.assertIn("engines' transcripts brought for the merge: 8", out)
         self.hear(ids[0], "Medic 799, copy")
         self.hear(ids[1], "")
         code, out, err = main("short-set", "count", "--corpus", self.label, "--list", self.list)
