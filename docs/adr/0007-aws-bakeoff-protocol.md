@@ -256,3 +256,12 @@ county conversation that sets the hosting account.
 6. https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/cost-allocation-backfill.html
 7. https://github.com/ggml-org/whisper.cpp/blob/master/examples/server/README.md
 8. https://github.com/QwenLM/Qwen3-ASR
+
+## Amended 2026-12-21: one launch may be capped at up to 420 minutes
+
+The table's time caps are each machine's default. Since 2026-12-13 one launch may be given its
+own (`launch --cap-min N`, ADR 0012); the most it may be given was 360 minutes and is 420 since
+this day (`MAX_CAP_MIN` in `bakeoff/aws.py`), for the session of ADR 0017, which is planned at
+about 350. Everything else of decision 7 stands: the instance ends itself at its cap, a cap is
+never moved on a running machine, and every launch is Frank's to approve with its cap and its
+estimate.

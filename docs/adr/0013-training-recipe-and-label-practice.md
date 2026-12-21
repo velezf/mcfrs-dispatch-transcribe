@@ -875,3 +875,24 @@ pinned commit; no run has used one yet). Until this day the build left these cal
 
 **ADR 0014, the same day, is the whole decision:** the kinds of calls without speech, the
 dispatcher's tones, the second check, and the counts since.
+
+## Amended 2026-12-21: what ADR 0017 changes here
+
+ADR 0017 and its amendments of the same day are the decision; this says which statements above
+they touch, so that none is read alone.
+
+- **Which checkpoints are kept.** "Decided 2026-12-14", item 3, keeps each arm's last checkpoint,
+  and "As run 2026-12-15" saves the last step only. Both still hold for every arm; seven chosen
+  arms of `mcfrs-asr-3` may keep all six of theirs as well, where time and disk allow, for
+  learning curves read afterwards (ADR 0017, "Amended 2026-12-21, night"). "Added 2026-12-15",
+  item 8, covers them as it covers the others: `checkpoints/` goes cold and then empties.
+- **Decision 11's first comparison,** gold only against gold and checked silver "at the same
+  steps", is arm LG of ADR 0017. ADR 0015 had restated the arms in passes, which made L1 gold
+  only at the same passes; both now run, and LS, checked silver alone, beside them.
+- **What a bake-off is** ("Decided 2026-12-14", item 3) is unchanged as the rule for adopting
+  anything: three seeds, a paired interval, a tie keeps the reference. `mcfrs-asr-3` is a
+  screen before it: one seed names candidates by the table in ADR 0017, "What moves an arm
+  on", and adopts nothing.
+- **The recipe a run really has.** The 2 % warmup and the linear schedule of item 1 are defaults
+  of Qwen's script that nothing of ours sets. They are now read from each run's logged rates
+  (`infra/aws/job_checks.py schedule`) and held to the plan in the run's manifest.

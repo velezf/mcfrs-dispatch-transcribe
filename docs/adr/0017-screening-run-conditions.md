@@ -1,6 +1,8 @@
 # ADR 0017 — `mcfrs-asr-3` runs as an exploratory screen, under conditions set before the launch
 
-Status: ACCEPTED 2026-12-21 (Frank). Amends ADR 0015 section 4 (the protocol of `mcfrs-asr-3`)
+Status: ACCEPTED 2026-12-21 (Frank), and amended twice the same day ("evening": two label arms
+and what moves an arm on; "night": checkpoints kept for learning curves). Where the first text
+and an amendment differ, the amendment stands. Amends ADR 0015 section 4 (the protocol of `mcfrs-asr-3`)
 without rewriting it. The conditions themselves, each with what stood before, what holds now
 and why, are stated once: ADR 0015, "Amended 2026-12-21, before the run", items 1 to 13. This
 ADR is the record of the decision around them: why it was taken, what was weighed, what it
@@ -45,6 +47,12 @@ costs, and what is still open. Nothing here is a transcript or audio.
    | 5 | `infra/aws/train-job.sh`: a gate step first runs the launcher's two tests on the instance; `infra/aws/job_checks.py schedule` |
    | 13 | `infra/aws/run_manifest.py` |
    | 10 | lists on the Pi, `corpus/label/strata/mcfrs-asr-3/`, with their hashes |
+
+   The amendments below added, the same way: `bakeoff dataset --no-gold` and the arms LG and LS
+   (`feat/asr-3-label-arms`); discrepancies in the manifest; and `train_qwen.py
+   --keep_checkpoints` with its clock lines, `train-job.sh --keep-checkpoints`,
+   `infra/aws/checkpoint_record.py` and `train-run.sh`'s `--retain-if-left`
+   (`feat/checkpoint-retention`). All three branches are COMPLETED and merged.
 
 4. **Every launch still needs Frank's word,** with its cap and its estimate. This ADR approves
    none.
@@ -232,8 +240,10 @@ the arms changes, no checkpoint is transcribed in this session, and the test set
 
 ## Consequences
 
-- **Size:** 40 steps, about 330 minutes and $10.20 at $1.861 an hour; at the cap of 420
-  minutes, $13.03. If the session runs long the driver skips from the end of the plan, where M2
+- **Size:** 40 steps, about 330 minutes and $10.20 at $1.861 an hour when this was first
+  written; **42 steps, about 350 minutes and $10.85 since the evening's amendment,** and about
+  7 minutes more for each arm that keeps its checkpoints (three on the plan's figures: about
+  367 minutes and $11.40). At the cap of 420 minutes, $13.03, which did not move. If the session runs long the driver skips from the end of the plan, where M2
   is.
 - **A result of this session is reported,** not adopted: in three parts, with the reading
   without the 17 calls beside it, and with the manifest of what was run.
@@ -242,6 +252,9 @@ the arms changes, no checkpoint is transcribed in this session, and the test set
 - **The preflight costs every gate step its time,** which is not measured yet: the two tests
   have not run on a GPU.
 - **The test days stay as they are** until the final model: their top-up is still owed then.
+- **Not in the backup:** the lists of the three parts and the context files of S3, which exist
+  on the Pi with second copies on the Mac. They can be made again from the builds and the
+  label records; `infra/pi/backup.sh` copying them is owed.
 - **M1 and M2 are read as trained with full attention.** If S5 gains more than the floor, a
   later round owes the arm that trains with the windows.
 
@@ -270,4 +283,5 @@ the arms changes, no checkpoint is transcribed in this session, and the test set
 - **The parts of the dev calls:** 225 full-length with speech, 44 short with speech, 12 without
   speech; the 17 calls of item 11 are all in the first.
 - **Tests on the merged `main`'s tree:** `python3 -m unittest discover -s bakeoff/tests -t .`
-  1,028 tests, OK, 3 skipped (they need torch); `uv run pytest -q` 307 passed.
+  1,028 tests, OK, 3 skipped (they need torch); `uv run pytest -q` 307 passed. After the
+  evening's amendment 1,037 and 307; after the night's, 1,053 and 307.

@@ -215,3 +215,25 @@ Each: why it matters, what is known, the cheapest test.
 - **E5.** `docs/rehearsal-2026-12-14.md` (float32 ran out at the third step; the precisions
   not told apart), `docs/rehearsal-2026-12-15.md` (17 of 49 calls differ across cards; 27.5
   GB peak for the 0.6B model).
+
+## Taken up since, 2026-12-21
+
+ADR 0017 prepared section 4's run as an exploratory screen. What of this ADR it answers, changes
+or leaves, by its own numbers:
+
+- **Consequences, the plan's size:** 42 steps and about 350 minutes, not 39 and 217: the builds
+  score 281 dev calls where the figure here was made with invented counts, two label arms and
+  a second serving of the trained reference joined, and stage 0 is 133 minutes by its steps.
+- **Q4,** whether a trained checkpoint served twice gives the same bytes: `a0-s1`'s checkpoint is
+  served a second time right after it is trained (`a0-s1-again`). Whether two trainings with
+  one seed are the same is still not asked.
+- **Q7,** what a gate should stop: unchanged. The reference gate is still the first step and
+  stops the session; decision 1's rule for going on by hand stands. New in that step: the
+  launcher's two tests run on the instance before any gate.
+- **Q1,** whether the padding check's failure was arithmetic alone: not in that session. The
+  fixed check runs there for the first time on a GPU, as the gate.
+- **Q2, Q3, Q5, Q6, Q8 to Q11:** as they stood. Q3 is read from A1 in that session; Q8 can be
+  read once the dev days' top-up, done on 2026-12-21, is scored by three-hour bin.
+- **New since:** how much compute a result costs, by arm. ADR 0017, "Amended 2026-12-21,
+  night", keeps the checkpoints and the clock for it and says what a mid-schedule checkpoint
+  can and cannot show.

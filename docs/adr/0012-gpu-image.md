@@ -97,7 +97,7 @@ the GPU machines; everything else in ADR 0007 and ADR 0008 stands.
   Open: a slimmer image, and warming the volume (reading the model files once)
   as a setup step.
 - **A time cap for one launch:** `launch --cap-min N`, 10 to 360 minutes, in
-  the launch record.
+  the launch record. (To 420 minutes since 2026-12-21: ADR 0007's amendment of that day.)
 - **The first run after the image lost its transcripts:** the engines finished
   and the copy-back waited on a person; the instance reached its cap first. A
   second launch, from the image, made them again. Since then

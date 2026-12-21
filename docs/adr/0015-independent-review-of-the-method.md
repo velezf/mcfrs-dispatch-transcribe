@@ -1,6 +1,8 @@
 # ADR 0015 — An independent review of the method, and a smaller bake-off that can answer its questions
 
-Status: PROPOSED 2026-12-17, amended 2026-12-18 by a second reading. Written by Claude at Frank's
+Status: PROPOSED 2026-12-17, amended 2026-12-18 by a second reading, and on 2026-12-21 before the
+run of section 4 ("Amended 2026-12-21, before the run"; ADR 0017 is the record of that decision
+and of what was added to it the same day). Written by Claude at Frank's
 request, as an outside reviewer rather than the engineer of ADRs 0009, 0013 and 0014. Nothing in
 it is decided. Each item under "Follow-up actions to be taken" waits for Frank's word on its own;
 "The word given, 2026-12-18" there says which have it.
@@ -1279,6 +1281,9 @@ gold is done blind from then on, with the test days' gold heard blind a second t
 
 ### Stage 1: ten runs
 
+(Twelve since 2026-12-21: LG and LS, gold alone and checked silver alone at the reference's
+steps. ADR 0017, "Amended 2026-12-21, evening".)
+
 | Arm | Differs from A0 in | Hypothesis | Decision it feeds |
 |---|---|---|---|
 | A0 | the reference; seeds 1, 2 and 3 | sets the seed floor | all |
@@ -1872,6 +1877,11 @@ By number:
   - 24: no comment upstream.
 - **Waiting on Frank's listening,** in this order: 4, 5, 9, 20, then 2 and 3, blind or not as 4
   turns out.
+  - **All heard by 2026-12-21,** but for action 3: the set of action 5 is whole (40 short dev
+    calls with words); the calls of action 9 were heard again and saved as they stood, and
+    the form is fixed ("Amended 2026-12-21", item 7); of the 40 empty silvers of action 20
+    none held words, so the rule is kept; the dev days' top-up of action 2 is done (72 of 72);
+    the test days' top-up of action 3 is deferred until before the final model (item 6).
   - **Action 4, the blind check, is dropped** (Frank, 2026-12-19, after typing 4 of its 40
     calls). His reason: the point of speech recognition is that it does better than a person
     transcribing, and a person plainly leans toward the transcript being corrected; two hours
@@ -2020,7 +2030,9 @@ rewritten; section 4 carries a pointer where an item changes it.
      either stock model with the windows beats itself without them by more than the floor,
      training with the windows is an arm of a later round, once it can be done. The plan prints
      this where it printed the rule.
-4. **Size.** Section 4 gives about 2.6 hours and $5, with 45 minutes for stage 0. With the
+4. **Size.** (Later the same day: 42 steps and about 350 minutes with the two label arms, and
+   about 7 minutes more for each arm that keeps its checkpoints. ADR 0017's two amendments.)
+   Section 4 gives about 2.6 hours and $5, with 45 minutes for stage 0. With the
    builds of 2026-12-21 (281 dev calls to score, both arms of S3, A1, the second serving of
    item 8) the plan is 40 steps and about 280 minutes by `recipe_plan.py`, which says its
    training runs are timed low by about 4.7 minutes each: about 330 minutes and $10.20 at
@@ -2087,7 +2099,9 @@ rewritten; section 4 carries a pointer where an item changes it.
     - *To adoption:* never on one seed. With three seeds, section 4's "How it is read" holds.
     - *Otherwise* the reference recipe stands, and the arm is reported as not told apart at
       this size.
-13. **A manifest of each session,** `infra/aws/run_manifest.py`: the builds' hashes, options
+13. **A manifest of each session,** (later the same day it also holds each step to what the plan
+    states and names any discrepancy, and carries the kept checkpoints' hashes and a run's time
+    by checkpoint: ADR 0017) `infra/aws/run_manifest.py`: the builds' hashes, options
     and counts, each model's repository and pinned revision, each step's configuration, seed,
     effective batch, optimizer steps and exposure, the software pins, the machine and the
     decoding configuration, as one JSON file. It is made before the launch and again after the
