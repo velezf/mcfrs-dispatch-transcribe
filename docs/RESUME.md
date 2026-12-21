@@ -8,28 +8,28 @@ this checkout, AWS and the Pi now: labels by shift day, gold saved in the last
 Frank corrects calls while a session runs; a count from an hour ago is not a
 fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
 
-**As measured 2026-12-19, 10:43 Eastern** (re-measure, do not quote):
-- **Gold:** train 239, dev 144 (2026-12-04: 70, 2026-12-09: 56, 2026-12-15: 18, 2026-12-18: 0),
+**As measured 2026-12-21, 08:56 Eastern** (re-measure, do not quote):
+- **Gold:** train 292, dev 153 (2026-12-04: 71, 2026-12-09: 57, 2026-12-15: 18, 2026-12-18: 7),
   test 254 (2026-12-06: 103, 2026-12-11: 124, 2026-12-16: 27). Usable: dev 114 of the 100
-  wanted, test 213 of 200, train 189. The newest gold was saved 2026-12-17.
-- **Checked silver on training days:** 1,790 calls, 198 of them short calls without speech
+  wanted, test 213 of 200, train 201. The newest gold was saved 2026-12-21.
+- **Checked silver on training days:** 2,093 calls, 203 of them short calls without speech
   marked by rule (ADR 0014), which a build leaves out unless told to keep them (ADR 0015
   action 6).
-- **The label corpus ends 2026-12-19 08:11 Eastern** (labeling update 10): 5,904 calls in the
-  manifest, 371 of them short calls (2 to 8 s): those without speech or with a dispatcher's
-  tone, and the 40 of the short-speech set that wait to be heard.
-- **Backed up 2026-12-19 09:47 Eastern;** no label changed since.
+- **The label corpus ends 2026-12-21 07:12 Eastern** (labeling update 11): 6,636 calls in the
+  manifest, 420 of them short calls (2 to 8 s): those without speech or with a dispatcher's
+  tone, and those of the short-speech set brought to the page.
+- **Backed up 2026-12-21 08:51 Eastern;** no label changed since.
 - **AWS:** nothing alive; one kept image, which serves `g6.xlarge` and
   `g6e.xlarge`. Checkpoints in the labels bucket: four under
   `checkpoints/mcfrs-asr-1/`, two under `checkpoints/mcfrs-asr-2/`.
-- **The correction page serves a list first** (`--first corpus/label/first.txt`): that
-  morning the 40 short-speech calls, the 40 empty silvers, then the 25 random calls of
-  2026-12-18. It brings back saved calls to check again (`--review`; 21 waiting) and shows
+- **The correction page serves a list first** (`--first corpus/label/first.txt`): on
+  2026-12-19 the 40 short-speech calls, the 40 empty silvers, then the 25 random calls of
+  2026-12-18. It brings back saved calls to check again (`--review`; 13 waiting) and shows
   notes on drafts (`--hints`) on training days only; `bakeoff/README.md`, "Labeling".
-- **The blind check's page is stopped** (dropped that afternoon). `corpus/blind-1` on the Pi
+- **The blind check's page is stopped** (dropped 2026-12-19). `corpus/blind-1` on the Pi
   keeps the 4 calls typed there.
-- **2026-12-18 (dev)** is the first held-out day drawn at random within the day; none of its
-  calls is gold yet.
+- **2026-12-18 (dev)** is the first held-out day drawn at random within the day; 7 of its
+  calls are gold.
 
 **2026-12-18, afternoon: Frank's word on ADR 0015, and eight branches merged.** The ADR's "The
 word given, 2026-12-18" says which of the 24 actions have it. The ADR stays PROPOSED: section 4
@@ -85,7 +85,7 @@ has not run. What is on `main` since then, each written test first:
 1. the blind check (4): **dropped by Frank on 2026-12-19** after 4 of its 40 calls; the lean of
    gold toward its draft is taken as given (ADR 0015, "The word given"; ADR 0016, Q11);
 2. the short-speech probe set (5): drawn on 2026-12-19, 40 at a time at the top of the page's
-   list until 40 with words are saved;
+   list until 40 with words are saved (2026-12-21: 10 heard, 2 with words);
 3. the box area (9): six dev calls where a trained arm of the rehearsals ends with a
    four-digit box area and the gold has two or three digits. The county's list writes every
    box with four digits (738 of them). Dev gold has 36 box areas of four digits, 35 of
@@ -243,6 +243,20 @@ questions for research with the cheapest test of each.
 
 **Not started:** making the two ten-unit files; the builds for `mcfrs-asr-3` (P6: after the
 listening).
+
+**Labeling update 11** (`mcfrs-asr-label-11`, 2026-12-21 07:18 to 08:43 Eastern, one
+`g6.xlarge` from the kept image, cap 120 minutes, ended by itself):
+- 683 new calls of 8 s or more and 621 new short ones, three engines each; the corpus now
+  ends 2026-12-21 07:12 Eastern. It covers two days: no update ran on 2026-12-20.
+- 78 minutes from launch to verified transcripts on the Pi: setup 11, audio copy 2, engines 48
+  for the long corpus and 12 for the short one. GPU use: mean 15 %, busy in 48 % of samples,
+  peak memory 5,254 MiB. About $1.10.
+- **A two-day update leaves little room under a 90-minute cap:** this one would have ended 12
+  minutes before it. qwen3-asr-p25-0.6B is the slow part: counted on the instance, it wrote
+  328 transcripts of long calls in 9.7 minutes, so about 20 of the 48 minutes for 683 calls.
+  Give a cap of 120 minutes when more than a day is waiting.
+- Merge: one batch of 683 drafts, all written, back in 4 minutes. Free checks: 298 passed.
+- The checks after it ended at 08:55 with a backup in which both buckets match the Pi.
 
 **Labeling update 10** (`mcfrs-asr-label-10`, 2026-12-19 08:17 to 09:20 Eastern, one
 `g6.xlarge` from the kept image, ended by itself):
