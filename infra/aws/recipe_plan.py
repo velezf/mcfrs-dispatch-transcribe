@@ -120,6 +120,7 @@ resamples. The first system named is the one the others are compared with.
 import argparse
 import collections
 import json
+import math
 import pathlib
 import re
 import sys
@@ -175,6 +176,11 @@ ARMS = {
     "a1": {},                          # A0 at M2's batch and accumulation: its control, when those are not the recipe's
 }
 CONTROL = "a1"
+# The arms that may keep every checkpoint, for learning curves read afterwards, in Frank's order of priority
+# (2026-12-21; ADR 0017). Each asks the driver for it with --retain-if-left: only while that much time is left.
+RETAIN = ("a0-s1", "m1-s1", "t1-s1", "lg-s1", "ls-s1", "a0-s2", "a0-s3")
+CONTINGENCY_MIN = 45                   # what the session keeps free of retention: M2's estimate and half as much again
+RETAIN_MIN = 7                         # a guess until one has run: five more saves, hashing six checkpoints, five uploads
 M2_BATCH, M2_ACCUM = 4, 2              # Frank, 2026-12-19 (ADR 0016): the largest batch the 1.7B model runs at; 8 lines a step
 M2_MEMORY_SHARE = 0.9                  # of the card, for M2's gate alone: measured 39.3 GB of 44.4 over three steps (88 %)
 GATE_REF, GATE_M2 = "gates-ref", "gates-m2"
@@ -698,6 +704,27 @@ def serving_said():
            "has run on a GPU: read its figure as a guess, and set the cap by the whole estimate, not by the ADR's 45")
 
 
+def retained(stats, first, more, m2_min, s):
+    """`first` and `more` again, with --retain-if-left on the arms of RETAIN, and those arms' names in the plan's
+    order. An arm asks for: the plan's own estimate of everything from it to the end (read as `low` says a
+    training run is), the contingency, its own archive, and one more archive for every arm of higher priority
+    that comes after it, so that a lower priority never takes a higher one's time."""
+    extra = max(0, dev_calls(stats) - TIMED_WITH_CALLS) * CALL_MIN
+    trained = first + more
+    after = sum(step.minutes for step in steps_of(list(after_a0(s, "a0-s1/checkpoint-0")))) + serve_minutes(s.calls, False, 1.0) + m2_min
+    asks = {}
+    for n, step in enumerate(trained):
+        name = name_of(step)
+        if name not in RETAIN:
+            continue
+        to_end = sum(t.minutes + extra for t in trained[n:]) + after
+        ahead = sum(1 for t in trained[n + 1:] if name_of(t) in RETAIN and RETAIN.index(name_of(t)) < RETAIN.index(name))
+        asks[name] = math.ceil(to_end + CONTINGENCY_MIN + RETAIN_MIN * (1 + ahead))
+    word = lambda step: step._replace(line=step.line.replace(name_of(step), "%s --retain-if-left %d" % (name_of(step), asks[name_of(step)]), 1)) \
+        if name_of(step) in asks else step
+    return [word(step) for step in first], [word(step) for step in more], list(asks)
+
+
 def plan(run, stats, m2_min=M2_MIN, m2=None, ten=None, roster=ROSTER, given=None):
     recipes = recipes_for(stats, m2)
     s = Session(run, dev_calls(stats), ten, roster, given)
@@ -709,6 +736,7 @@ def plan(run, stats, m2_min=M2_MIN, m2=None, ten=None, roster=ROSTER, given=None
              for arm, a in recipes.items() if arm != "m2"]
     more = [train_step(train_line("a0-s%d" % seed, run, recipes["a0"], seed), train_minutes(recipes["a0"], m2_min))
             for seed in SEEDS[1:]]
+    first, more, kept = retained(stats, first, more, m2_min, s)
     checkpoint = "a0-s1/checkpoint-%d" % recipes["a0"]["steps"]
     again = [serve_step(s, AGAIN, RUN1, checkpoint, words=" --optional --needs a0-s1")]
     after = list(after_a0(s, checkpoint))
@@ -726,6 +754,9 @@ def plan(run, stats, m2_min=M2_MIN, m2=None, ten=None, roster=ROSTER, given=None
     yield ("#   about $%.2f at $%.3f an hour. Every launch is Frank's to approve, with a cap above this estimate"
            % (total / 60 * DOLLARS_AN_HOUR, DOLLARS_AN_HOUR))
     yield low(stats)
+    yield ("#   %d arms may keep every checkpoint (%s; ADR 0017): about %d minutes each, not in the figure above, and "
+           "only while the session would still end %d minutes before its cap: the driver decides at each (--retain-if-left)"
+           % (len(kept), ", ".join(kept), RETAIN_MIN, CONTINGENCY_MIN))
     yield from serving_said()
     yield "#   by step, in minutes: %s" % ", ".join("%s %.1f" % (name_of(step), step.minutes) for step in steps_of(zero + after))
     if not ten:
