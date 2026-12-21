@@ -145,6 +145,7 @@ BUILDS = {
     "l1": " --no-silver",              # gold only (ADR 0013 decision 11's first comparison)
     "l2": " --failed-drafts",          # every draft without a marker, plus gold
     "l3": " --short-empties",          # the reference with the short empties kept: the way that is not the reference
+    "ls": " --no-gold",                # silver only: the reference's checked silver, without its gold (ADR 0017)
 }
 # What stats.json must record for each: {option: value}, beside WRITTEN_ONCE below.
 BUILD_OPTIONS = {
@@ -152,7 +153,9 @@ BUILD_OPTIONS = {
     "l1": {"silver": False, "failed_drafts": False, "short_empties": False},
     "l2": {"silver": True, "failed_drafts": True, "short_empties": False},
     "l3": {"silver": True, "failed_drafts": False, "short_empties": True},
+    "ls": {"silver": True, "failed_drafts": False, "short_empties": False, "gold": False},
 }
+WITH_GOLD = [build for build in BUILD_OPTIONS if build != "ls"]     # a build made before the gold option existed is one of these
 WRITTEN_ONCE = {"gold_repeat": 1, "train_share": 1}        # every call once, and all of them
 HELD_OUT = ("dev.jsonl", "dev.manifest.json", "test.jsonl", "test.manifest.json", "splits.json")
 
@@ -162,6 +165,10 @@ ARMS = {
     "l1": {"build": "l1"},
     "l2": {"build": "l2"},
     "l3": {"build": "l3"},
+    # Frank, 2026-12-21 (ADR 0017): the human-corrected labels alone and the machine's alone, each at the
+    # reference's optimizer steps and with everything else the reference's. L1 stays gold alone at its passes.
+    "lg": {"build": "l1", "steps": REFERENCE_STEPS},
+    "ls": {"build": "ls", "steps": REFERENCE_STEPS},
     "m1": {"start": STOCK_SMALL},
     "m2": {"start": STOCK_LARGE},
     "t1": {"passes": T1_PASSES},
@@ -275,6 +282,8 @@ def load_build(run, folder, build):
                             % (name, key, made))
         if options[key] != want or isinstance(options[key], bool) != isinstance(want, bool):     # True is not a 1
             raise PlanError("build %s was made with %s %r, and arm %s needs %r; %s" % (name, key, options[key], build, want, made))
+    if build in WITH_GOLD and options.get("gold", True) is not True:
+        raise PlanError("build %s was made without its gold, and arm %s trains on gold; %s" % (name, build, made))
     if not to_score:
         raise PlanError("build %s has no dev calls to score" % name)
     if any(held not in sums for held in HELD_OUT):
@@ -283,7 +292,7 @@ def load_build(run, folder, build):
 
 
 def load_builds(run, folder):
-    """{build: its stats} for the four builds, checked: made as `builds` says, of one snapshot,
+    """{build: its stats} for the five builds, checked: made as `builds` says, of one snapshot,
     and each differing from the reference as its arm says."""
     made = made_how(run)
     out = {build: load_build(run, folder, build) for build in BUILDS}
@@ -301,7 +310,12 @@ def load_builds(run, folder):
                 raise PlanError("builds %s and %s hold another %s: a held-out label changed between them, so they are "
                                 "not of one snapshot; %s" % (ref_name, name, held, made))
     whole = training_lines(ref)
-    for build, more in (("l1", False), ("l2", True), ("l3", True)):
+    silver = ref["splits"]["train"].get("tiers", {}).get("silver")
+    if training_lines(out["ls"]) != silver:
+        raise PlanError("arm ls: build %s has %d training lines and the reference's checked silver is %r lines: they are not "
+                        "of one snapshot, or it is not the reference's silver alone; %s"
+                        % (build_name(run, "ls"), training_lines(out["ls"]), silver, made))
+    for build, more in (("l1", False), ("l2", True), ("l3", True), ("ls", False)):
         lines = training_lines(out[build])
         if (lines > whole) != more or lines == whole:
             raise PlanError("arm %s: build %s has %d training lines and the reference's has %d; it should have %s, or the "
@@ -316,7 +330,12 @@ def recipe(stats, arm, **stated):
     reference = passes_of(REFERENCE_STEPS, training_lines(stats["a0"]), RECIPE["batch"] * RECIPE["accum"])
     lines, a_step = training_lines(stats[a["build"]]), a["batch"] * a["accum"]
     try:
-        a["steps"], a["save"] = steps_from_passes(a.pop("passes", reference), lines, a_step)
+        if "steps" in a:                                # an arm stated in optimizer steps, not passes (ADR 0017)
+            if a["steps"] % EVALS:
+                raise PlanError("%d steps are not %d evaluations' worth" % (a["steps"], EVALS))
+            a["save"] = a["steps"] // EVALS
+        else:
+            a["steps"], a["save"] = steps_from_passes(a.pop("passes", reference), lines, a_step)
     except PlanError as e:
         raise PlanError("arm %s: %s" % (arm, e)) from None
     a["passes"] = passes_of(a["steps"], lines, a_step)
