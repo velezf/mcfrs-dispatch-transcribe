@@ -89,6 +89,8 @@ def parse_args(argv):
     d.add_argument("--gold-repeat", type=int, default=1,
                    help="write each gold training line this many times (default: %(default)s)")
     d.add_argument("--no-silver", action="store_true", help="train on gold only")
+    d.add_argument("--no-gold", action="store_true",
+                   help="train on silver only: the gold stays out of training and nowhere else (ADR 0017)")
     d.add_argument("--sealed", help="the file of sealed shift days, which may have no clips (default: as for select)")
     d.add_argument("--failed-drafts", action="store_true",
                    help="also train on silver whose checks failed, on training days only, never one with the "
@@ -211,7 +213,7 @@ def cmd_dataset(a):
         splits = dataset.load_splits_value({"test": splits["test"], "dev": [a.fold_day]})
     stats = dataset.build(a.corpus, splits, a.out, a.audio_prefix,
                           max_train_seconds=a.max_train_seconds, gold_repeat=a.gold_repeat, failed_drafts=a.failed_drafts,
-                          silver=not a.no_silver, train_share=a.train_share, share_draw=a.share_draw,
+                          silver=not a.no_silver, gold=not a.no_gold, train_share=a.train_share, share_draw=a.share_draw,
                           short_empties=a.short_empties, sealed=_sealed(a))
     for split in dataset.SPLITS:
         s = stats["splits"][split]
