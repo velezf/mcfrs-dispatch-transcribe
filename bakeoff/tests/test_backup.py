@@ -250,6 +250,33 @@ class Backup(unittest.TestCase):
             self.assertIn("clips/label", r.stdout + r.stderr)
             self.assertNotIn("backed up", r.stdout)
 
+    def draws(self):
+        """The lists of drawn calls (ADR 0015 actions 2, 3 and 5), and one of the page's that is rewritten daily."""
+        for name in ("short-speech.txt", "top-up-dev.txt", "top-up-test.txt", "first.txt"):
+            (self.corpus / "label" / name).write_text("20261204T150000000Z_4005\n")
+
+    def test_the_lists_of_drawn_calls_go_along_and_no_other_list(self):
+        # 2026-12-21: a draw is made once, so its list is the only record of which calls were drawn.
+        self.draws()
+        r = self.run_backup()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        remote = self.remote(LABELS)
+        for key in ("label/short-speech.txt", "label/top-up-dev.txt", "label/top-up-test.txt"):
+            self.assertIn(key, remote)
+        self.assertNotIn("label/first.txt", remote)
+        self.assertIn("7 files", r.stdout.split("label files")[1])      # 4 as before, 3 lists
+        self.assertIn("backed up", r.stdout)
+
+    def test_a_list_of_drawn_calls_missing_or_short_in_the_bucket_fails(self):
+        self.draws()
+        for world in ({"lose": [LABELS + "/label/top-up-dev.txt"]}, {"truncate": [LABELS + "/label/short-speech.txt"]}):
+            shutil.rmtree(self.state / "buckets", ignore_errors=True)
+            self.world(world)
+            r = self.run_backup()
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            self.assertIn("DIFFERENT label files label", r.stdout + r.stderr)
+            self.assertNotIn("backed up", r.stdout)
+
     def test_it_never_deletes_or_reconfigures(self):
         self.run_backup()
         self.assertTrue([c for c in self.calls() if c[:2] == ["s3", "sync"]])
