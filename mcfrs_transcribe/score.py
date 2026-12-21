@@ -70,8 +70,9 @@ tempted to guess, and the first figure cannot see a guess there.
 system's is right or not, as before. Where a fully heard gold has none, or the gold is no
 speech, one the system writes is counted as false, out of the calls that could have had
 one. On a gold not fully heard it is unjudged. A four-digit box area that ends a transcript
-is not also counted as a false time. Two written forms of one box area ("812", "0812") are
-not made equal here: the guide decides the form.
+is not also counted as a false time. Two written forms of one box area are one box
+(`same_box`: "25 dash 1", "251" and "2501"; "812" and "0812"; Frank, 2026-12-21). The word
+error rate still reads the number as it is written.
 
 **The gold in force.** Every report carries a SHA-256 hash of the gold it scored: each
 scored call's ID, text and fields, in ID order (`gold_hash`). Its JSON also keeps the
@@ -277,6 +278,39 @@ def box_area(text: str) -> str | None:
     return _box(text)
 
 
+def _box_whole(box: str) -> str | None:
+    """A box area written whole, as four digits: "2501", or "25-1" (station 25, box 1). None for
+    the digits as they were said ("251"), which do not say where the station ends."""
+    if box.isdigit() and len(box) == 4:
+        return box
+    station, _, number = box.partition("-")
+    if number and station.isdigit() and number.isdigit() and len(station) <= 2 and len(number) <= 2:
+        return "%02d%02d" % (int(station), int(number))
+    return None
+
+
+def _box_said(box: str) -> set[str]:
+    """The digits a box area may be written with when it is said as its two numbers: 2501 is
+    "twenty-five one" ("251"), 0501 "five one" ("51") or "five oh one" ("501")."""
+    whole = _box_whole(box)
+    if whole is None:
+        return {box}
+    station = str(int(whole[:2]))
+    return {whole, station + whole[2:], station + str(int(whole[2:]))}
+
+
+def same_box(a: str | None, b: str | None) -> bool:
+    """Whether two written box areas are one box (Frank, 2026-12-21; ADR 0015 action 9). Two
+    written whole are the same number or not. Otherwise they are one box when a way of saying
+    the one is a way of saying the other: "25 dash 1", "251" and "2501"; "812" and "0812". A
+    short form cannot tell 0251 from 2501, and is right for either."""
+    if a is None or b is None:
+        return False
+    if _box_whole(a) and _box_whole(b):
+        return _box_whole(a) == _box_whole(b)
+    return bool(_box_said(a) & _box_said(b))
+
+
 def _time(text: str) -> str | None:
     phrases = _phrases(text)
     last = phrases[-1][-1] if phrases else ""
@@ -305,7 +339,7 @@ def score_call(gold: str, fields: Mapping, hyp: str) -> CallScore:
         right=len(named & truth), missed=len(truth - named),
         wrong=0 if partial else extra, unjudged=extra if partial else 0,
         errors=edits.errors if edits else 0, words=edits.ref_words if edits else 0,
-        box=None if no_box else _box(hyp) == _box(gold),
+        box=None if no_box else same_box(_box(hyp), _box(gold)),
         time=None if no_time else _time(hyp) == _time(gold),
         false_box=writes_box if no_box and not partial else None,
         false_time=writes_time if no_time and not partial else None,
