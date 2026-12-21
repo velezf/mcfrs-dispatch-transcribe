@@ -1268,7 +1268,7 @@ gold is done blind from then on, with the test days' gold heard blind a second t
 - **S5:** S1 and S2 with the encoder's 8-second windows applied (F18), by the block mask or by
   FlashAttention-2, if that option is written in time. If either stock model beats its
   full-attention self by more than the floor, M1 and M2 train with the windows applied, decided
-  and written here before stage 1 starts.
+  and written here before stage 1 starts. (Amended 2026-12-21, item 3: deferred.)
 - **The probes,** on B0 and then on A0 and any arm that would be adopted:
   - audio cut at half and at three quarters: is anything written past the cut?
   - no-speech and noise clips: is anything written?
@@ -1284,7 +1284,7 @@ gold is done blind from then on, with the test days' gold heard blind a second t
 | A0 | the reference; seeds 1, 2 and 3 | sets the seed floor | all |
 | L1 | gold only (ADR 0013 decision 11's first comparison) | checked silver is worth more than 1 point over gold alone | whether the silver earns its keep |
 | L2 | every draft without a marker, plus gold | more, noisier calls beat fewer, cleaner ones at this size | where label effort goes |
-| L3 | A0 without the short empty calls | no worse on dispatch, better on short speech | R2 |
+| L3 | A0 without the short empty calls (amended 2026-12-21, item 2: the reference leaves them out and L3 keeps them) | no worse on dispatch, better on short speech | R2 |
 | M1 | starts from stock `Qwen/Qwen3-ASR-0.6B` | after in-domain training, the P25 start is worth under 1 point | what another county starts from |
 | M2 | starts from stock `Qwen/Qwen3-ASR-1.7B`, at batch 4 with accumulation 2; memory gate first, at nine tenths of the card | the larger model gains more than 1 point | the model's size |
 | A1 | batch 4 with accumulation 2 (added 2026-12-19: M2's control) | as good as A0: putting a step's 8 lines through in two halves changes nothing | whether M2 can be read against A0 |
@@ -1367,6 +1367,8 @@ Recipe details come back only when the scored gold has roughly tripled.
   - If they add to A0 without costing a guard, they go into serving.
 
 ### Size, time and cost
+
+(Amended 2026-12-21, item 4: about 330 minutes and $10.20 under a cap of 420 minutes.)
 
 - **What it can see:** about 1 to 1.4 points of word errors at 80 % power on today's dev gold
   (F1). The top-up of P2 adds about half again as many words. To see 0.5 points would take about
@@ -1982,6 +1984,111 @@ with its alternatives, by number.
   on the bad side of zero and that is not "as good as". Without it the whole-roster control, if
   it fails clearly as G7 expects, would read "not told apart at this size". Neither word adopts
   an arm, so no decision rule changes.
+
+## Amended 2026-12-21, before the run
+
+Section 4 says a change is written here before the run, never after. On 2026-12-21 Claude read
+the ADRs against the plan and the builds and found six places where they disagreed; Frank then
+approved preparing `mcfrs-asr-3` **as an exploratory screening experiment** and set thirteen
+conditions. Each item below says what stood, what holds now, and why. Nothing above is
+rewritten; section 4 carries a pointer where an item changes it.
+
+1. **What the run is.** A screen. A finding on one seed is exploratory and adopts nothing; the
+   reference recipe is kept wherever the evidence is inconclusive (item 12).
+2. **L3 keeps the short empty calls; the reference leaves them out.**
+   - *What stood:* section 4's table and its reading rule call L3 "A0 without the short empty
+     calls". "The word given" (action 6) had already made leaving them out the reference, with
+     L3 testing the other way, and the builds follow that.
+   - *Checked on the builds of 2026-12-21:* `mcfrs-asr-3-l3`'s training lines are
+     `mcfrs-asr-3-a0`'s 2,120 and 262 more, every one of the 262 with an empty text; no line
+     of the reference is missing or changed. Lines with an empty text: 12 of 2,120 in the
+     reference (calls of 8 seconds or more without speech), 274 of 2,382 in L3.
+   - *Optimizer exposure:* both train 1.13 passes over their own lines (F6), so L3 takes 336
+     steps to the reference's 300. A line with speech is seen as often in both; L3 has 36 more
+     optimizer steps, 12 %, and its schedule runs over those. So L3 differs from A0 in the 262
+     empty lines and in the steps the equal passes bring, and in nothing else.
+   - *The reading, in place of section 4's:* builds go on leaving the short empties out unless
+     L3 writes text on fewer calls without speech, leaves no more short calls with words empty,
+     and is as good as A0 on full-length speech.
+3. **S5's rule for training is deferred; S5 is still measured.**
+   - *What stood:* if a stock model gains from the encoder's windows by more than the floor,
+     M1 and M2 train with the windows applied, decided before stage 1 starts.
+   - *Why it could not hold:* no option trains with the windows, and the driver goes from
+     stage 0 into stage 1 by itself. A gate between the stages could only have stopped M1 and
+     M2, not trained them as the rule asks, so the order of the steps would have decided.
+   - *Now:* M1 and M2 train with full attention whatever S5 shows, and are read as that. If
+     either stock model with the windows beats itself without them by more than the floor,
+     training with the windows is an arm of a later round, once it can be done. The plan prints
+     this where it printed the rule.
+4. **Size.** Section 4 gives about 2.6 hours and $5, with 45 minutes for stage 0. With the
+   builds of 2026-12-21 (281 dev calls to score, both arms of S3, A1, the second serving of
+   item 8) the plan is 40 steps and about 280 minutes by `recipe_plan.py`, which says its
+   training runs are timed low by about 4.7 minutes each: about 330 minutes and $10.20 at
+   $1.861 an hour. The cap is 420 minutes, at most $13.03; `bakeoff.aws` allowed 360 and now
+   allows 420 (`MAX_CAP_MIN`).
+5. **Preflight, and the configuration a run really has.**
+   - The two tests of the launcher that need the training environment
+     (`bakeoff.tests.test_weight_movement`, `bakeoff.tests.test_gate_tools`) had never run on a
+     GPU. They now run on the instance at the start of every gate step, before any gate, and a
+     failure or a skipped test stops the step; the reference gate is a session's first step.
+   - The 2 % warmup and the linear schedule are defaults of Qwen's script at the pinned commit
+     (`--warmup_ratio 0.02`, `--lr_scheduler_type linear`, `--lr 2e-5`; read 2026-12-21), and
+     nothing of ours sets them. `job_checks.py schedule` reads the rates a run's trainer
+     logged: two earlier reference-recipe runs (`mcfrs-asr-2/ref-f1204-s1`,
+     `mcfrs-asr-1/bf16-2e5`) show a warmup of 6 of 300 steps and then a line to zero.
+   - Each trained step of this session is checked the same way when it is back, `a0-s1` first,
+     and the result is in the run's manifest (item 13). The driver does not stop on it: a check
+     that fails after a run's training time should be read by a person, not end the session.
+6. **The test set stays frozen.** The test days' top-up (action 3; section 4, P2) is deferred
+   until before the final model. No step of this session transcribes, reads or scores a test
+   call: every step scores the dev calls.
+7. **The box area, fixed before any result is read** (action 9; section 4, P4). A dispatcher
+   says a box as its two numbers, and a label writes what was said: "25 dash 1", "251" or
+   "2501". The scorer counts two written forms as one box when a way of saying the one is a way
+   of saying the other, and two boxes written whole as the same only when they are the same
+   number (`mcfrs_transcribe/score.py`, `same_box`). The seven dev calls of action 9 were heard
+   again on 2026-12-21 and saved as they stood. The word error rate still reads the number as
+   written.
+8. **An identical checkpoint transcribed twice is not traded for an arm.** B0's two runs stay
+   the first steps after the gates and stop the session if they fail. `a0-s1`'s checkpoint is
+   also served a second time right after it is trained, before any other arm (ADR 0016, Q4).
+   The cap cuts from the end of the plan, where M2 is.
+9. **Gold alone and silver alone at the reference's optimizer steps: looked at, not added.**
+   - *Gold alone, 300 steps:* 230 lines, 10.4 passes. L1 is gold alone at the reference's
+     passes (30 steps), so it answers "at equal exposure of each line" and not "at equal
+     steps". The comparison would say whether the silver adds anything that more steps on gold
+     do not. Its limit: ten passes over 230 lines and one pass over 2,120 differ in repetition
+     as well as in data, and T1 is the only arm that shows what repetition does.
+   - *Silver alone, 300 steps:* 1,890 lines, 1.27 passes. No arm answers it and no build
+     option makes it. It would say what the gold adds. Its limit: the silver and the dev gold
+     both come from the engines' merged drafts, so a silver-only model may be flattered (ADR
+     0016, Q11).
+   - *Cost of each:* one more training run, about 12 minutes and $0.37. Gold alone needs a
+     step count the plan can state apart from passes; silver alone needs a build option too.
+     Neither is in the plan; adding one is Frank's to decide.
+10. **Dev results are reported in three parts,** fixed on 2026-12-21 from the reference build's
+    281 dev calls, as lists on the Pi (`corpus/label/strata/mcfrs-asr-3/`, with their hashes):
+    225 full-length calls with speech, 44 short calls with speech, 12 calls without speech.
+    - The ranking measure of section 4 is read on the full-length calls with speech.
+    - The short calls with speech are their own part: no arm trains on short speech.
+    - The calls without speech are a challenge set, reported as counts: most were picked
+      because the starting model fails on them (ADR 0014), so they are not a sample.
+11. **A sensitivity reading without 17 calls.** 17 dev calls of 2026-12-15 were corrected, on
+    2026-12-17, from a draft made another way than the plain merge of the three engines, before
+    action 15 held on that day. Every comparison is also read without them (208 full-length
+    calls with speech), and a finding that changes its reading there is said to.
+12. **What moves an arm on,** stated before the launch:
+    - *To more seeds (stage 2):* an arm whose seed 1 differs from `a0-s1` on the ranking
+      measure by 1.0 point or more and by more than the three seeds of A0 differ among
+      themselves, or whose guard moved. At most two arms.
+    - *To adoption:* never on one seed. With three seeds, section 4's "How it is read" holds.
+    - *Otherwise* the reference recipe stands, and the arm is reported as not told apart at
+      this size.
+13. **A manifest of each session,** `infra/aws/run_manifest.py`: the builds' hashes, options
+    and counts, each model's repository and pinned revision, each step's configuration, seed,
+    effective batch, optimizer steps and exposure, the software pins, the machine and the
+    decoding configuration, as one JSON file. It is made before the launch and again after the
+    session, when it adds what each step left and whether its schedule was the recipe's.
 
 ## Alternatives considered
 
