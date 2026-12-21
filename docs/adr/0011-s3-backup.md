@@ -184,3 +184,15 @@ Frank, 2026-12-15, after the rehearsal showed that each session's first step spe
 - **Known limit:** the backup never deletes, so a clip removed on the Pi stays in the
   bucket and the pulled audio would no longer match; the job then falls back to the
   Pi copy every time. No clip has been removed so far.
+
+## Amended 2026-12-21: the lists of drawn calls
+
+The backup also copies `label/short-speech.txt` and `label/top-up-*.txt`, where they exist,
+to the labels bucket under the same names, and the comparison covers them.
+
+- **Why:** each is the list a draw wrote once (ADR 0015 actions 2, 3 and 5;
+  `bakeoff.probes short-set`, `bakeoff.top_up`). The top-up's draw leaves out the calls that
+  were gold when it was made, so it cannot be made again the same way, and its list is the
+  record of which gold is top-up. Until this day the lists were on the Pi only.
+- **Not copied:** the correction page's other lists (`first.txt`, `review.jsonl`,
+  `hints.jsonl`), which are rewritten from the label records.

@@ -15,7 +15,9 @@
 #                  label/config/splits.json, label/runs/ (the engines' transcripts),
 #                  label-short/manifest.json and label-short/runs/ (if any),
 #                  label/datasets/ and label/train-runs/ (dataset builds and each training
-#                  arm's transcripts and logs; never weights, which stay on the instance)
+#                  arm's transcripts and logs; never weights, which stay on the instance),
+#                  label/short-speech.txt and label/top-up-*.txt (if any): the lists of
+#                  drawn calls, each made once (bakeoff.probes short-set, bakeoff.top_up)
 #
 # After copying it lists both buckets and compares every file's size with the Pi's.
 # "backed up" is printed only when that comparison finds no difference.
@@ -86,6 +88,11 @@ fi
 for extra in datasets train-runs; do      # dataset builds and training results (ADR 0013)
   if [ -d "$label/$extra" ]; then
     step "label/$extra" s3 sync "$label/$extra" "s3://$LABELS_BUCKET/label/$extra"
+  fi
+done
+for list in "$label"/short-speech.txt "$label"/top-up-*.txt; do      # a draw is made once: its list is the only record
+  if [ -f "$list" ]; then
+    step "the drawn calls of ${list##*/}" s3 cp "$list" "s3://$LABELS_BUCKET/label/${list##*/}"
   fi
 done
 if [ -d "$label/runs" ]; then
@@ -171,6 +178,9 @@ for path, key in ((os.path.join(label, "manifest.json"), "label/manifest.json"),
                   (os.path.join(config, "splits.json"), "label/config/splits.json")):
     if os.path.isfile(path):
         labels_here[key] = os.path.getsize(path)
+for name in os.listdir(label):                             # the lists of drawn calls
+    if name == "short-speech.txt" or (name.startswith("top-up-") and name.endswith(".txt")):
+        labels_here["label/" + name] = os.path.getsize(os.path.join(label, name))
 batches = os.path.join(label, "merge-batches")
 if os.path.isdir(batches):
     labels_here.update(tree(batches, "label/merge-batches"))
