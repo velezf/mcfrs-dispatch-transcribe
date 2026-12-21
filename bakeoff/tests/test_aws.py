@@ -261,8 +261,15 @@ class TestCapForOneLaunch(unittest.TestCase):
         self.assertIn("shutdown -h +180\n", arg(fake.called("ec2 run-instances")[0], "--user-data"))
         self.assertEqual(record["cap_min"], 180)
 
-    def test_a_cap_that_is_not_10_minutes_to_6_hours_is_refused_before_any_call(self):
-        for bad in (0, 5, 361, -30, 2.5, "210", True):
+    def test_a_cap_of_seven_hours_is_the_longest_allowed(self):
+        # Frank, 2026-12-21: the session of ADR 0015 section 4 is planned at about 320 minutes and capped at 420.
+        fake = FakeAws(dict(CLEAN, **{"ec2 run-instances": TestLaunch.launched(None, None)}))
+        record = aws.launch("g6.xlarge", RUN, cap_min=420, runner=fake)
+        self.assertIn("shutdown -h +420\n", arg(fake.called("ec2 run-instances")[0], "--user-data"))
+        self.assertEqual(record["cap_min"], 420)
+
+    def test_a_cap_that_is_not_10_minutes_to_7_hours_is_refused_before_any_call(self):
+        for bad in (0, 5, 421, -30, 2.5, "210", True):
             fake = FakeAws(dict(CLEAN))
             with self.subTest(cap=bad), self.assertRaises(ValueError):
                 aws.launch("g6.xlarge", RUN, cap_min=bad, runner=fake)

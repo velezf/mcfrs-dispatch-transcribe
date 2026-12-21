@@ -113,6 +113,9 @@ def tags(machine_type, run):
             {"Key": "Name", "Value": "mcfrs-%s-%s" % (w, machine_type)}]
 
 
+MAX_CAP_MIN = 420                        # the longest cap one launch may be given (Frank, 2026-12-21; it was 360)
+
+
 def user_data(cap_min):
     return ("#!/bin/bash\n"
             "# ADR 0007: end at the time cap even if the session that started this instance dies.\n"
@@ -125,8 +128,8 @@ def cap_minutes(machine_type, cap_min=None):
     for this launch (Frank, 2026-12-13), a whole number from 10 to 360; ValueError otherwise."""
     if cap_min is None:
         return MACHINES[machine_type].cap_h * 60
-    if isinstance(cap_min, bool) or not isinstance(cap_min, int) or not 10 <= cap_min <= 360:
-        raise ValueError("a time cap is a whole number of minutes from 10 to 360, got %r" % (cap_min,))
+    if isinstance(cap_min, bool) or not isinstance(cap_min, int) or not 10 <= cap_min <= MAX_CAP_MIN:
+        raise ValueError("a time cap is a whole number of minutes from 10 to %d, got %%r" % MAX_CAP_MIN % (cap_min,))
     return cap_min
 
 
