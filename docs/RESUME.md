@@ -85,13 +85,25 @@ has not run. What is on `main` since then, each written test first:
 1. the blind check (4): **dropped by Frank on 2026-12-19** after 4 of its 40 calls; the lean of
    gold toward its draft is taken as given (ADR 0015, "The word given"; ADR 0016, Q11);
 2. the short-speech probe set (5): drawn on 2026-12-19, 40 at a time at the top of the page's
-   list until 40 with words are saved (2026-12-21: 10 heard, 2 with words);
-3. the box area (9): six dev calls where a trained arm of the rehearsals ends with a
-   four-digit box area and the gold has two or three digits. The county's list writes every
+   list until 40 with words are saved (2026-12-21, 10:31: 12 heard, 4 with words);
+3. the box area (9): the dev calls where a trained arm of the rehearsals ends with a
+   four-digit box area and the gold has two or three digits: six on 2026-12-18, seven by
+   the gold of 2026-12-21, when they were put into the page's `--review` file to be heard
+   again. The county's list writes every
    box with four digits (738 of them). Dev gold has 36 box areas of four digits, 35 of
    three, 15 of two and 1 of one. The written form is his to decide after hearing them;
-4. 40 of the empty silvers that train (20): drawn on 2026-12-19, at the top of the page's list;
+4. 40 of the empty silvers that train (20): **heard, 2026-12-21:** all 40, none with words,
+   so the rule is kept;
 5. the top-ups of the dev and test days (2, 3), corrected from the plain merge as before.
+   **The dev days' top-up was drawn on 2026-12-21** with `bakeoff.top_up` (merged that day,
+   `feat/top-up-draw`, COMPLETED, written in the main thread): 72 calls, 24 from each of
+   2026-12-04, 2026-12-09 and 2026-12-15, in `corpus/label/top-up-dev.txt` on the Pi and at
+   the top of the page's list under the short-speech set. On all three days the gold sat in
+   the first three hours of each band (69 of 71 on 2026-12-04). **The test days' top-up is
+   not drawn:** test days are not scored before the final model, and Claude proposed that it
+   wait until then; Frank has not said.
+   **Owed:** `infra/pi/backup.sh` copies neither that list nor `short-speech.txt`; a copy of
+   the top-up list is in `corpus/` on the Mac until it does.
 
 **2026-12-18, evening: eight more branches merged** (Frank's word for each), all test first:
 
