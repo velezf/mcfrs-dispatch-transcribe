@@ -49,6 +49,94 @@ costs, and what is still open. Nothing here is a transcript or audio.
 4. **Every launch still needs Frank's word,** with its cap and its estimate. This ADR approves
    none.
 
+## Amended 2026-12-21, evening: two label arms at the reference's steps, and what moves an arm on
+
+Frank, the same day, on "Open" below: both arms join the session, the rule for moving an arm on
+is widened beyond word errors, and the launch is planned for 07:00 Eastern on 2026-12-22. This
+supersedes ADR 0015's amendment items 9 (the two arms were looked at and not added) and 12
+(what moves an arm on); the 420-minute cap, the checks against leakage, the repeated
+transcriptions and the untouched test set stand as they were.
+
+### The two arms
+
+| Arm | Trains on | Lines | Audio | Steps | Passes | Lines with an empty text |
+|---|---|---|---|---|---|---|
+| A0, the reference | gold and checked silver | 2,120 | 7.57 h | 300 | 1.13 | 12 |
+| L1, kept as it was | gold alone | 230 | 0.80 h | 30 | 1.04 | 11 |
+| **LG** | gold alone | 230 | 0.80 h | 300 | 10.43 | 11 |
+| **LS** | checked silver alone | 1,890 | 6.77 h | 300 | 1.27 | 1 |
+
+- **Held as the reference's,** by construction of the plan: the starting model
+  (qwen3-asr-p25-0.6B at its pinned revision), seed 1, batch 8 without accumulation, rate 2e-5,
+  the script's optimizer, warmup and schedule, nothing frozen, float32 weights, six
+  evaluations, and the same serving and scoring. Each differs from `a0-s1` in its build alone.
+- **The builds.** LG trains on L1's build. LS has a build of its own, made with the new
+  `bakeoff dataset --no-gold`, which leaves the gold out of training and nowhere else. Tried on
+  the Pi against the builds of that day: its 1,890 lines are all lines of the reference, it
+  shares none with the gold-only build, the two together are the reference exactly, the
+  held-out files are the same bytes, and no training text is also a dev or a test text. The
+  plan refuses an LS build whose lines are not the reference's silver count.
+- **What each comparison says, and its limit.**
+  - *LG against A0:* what the checked silver adds to the gold at equal optimizer steps. LG sees
+    each of its lines 10.4 times and A0 each of its lines 1.13 times, so data and repetition
+    change together; L1 (the same lines, one pass) and T1 (the reference at 2.49 passes) are
+    the two arms that show what repetition alone does at either end.
+  - *LS against A0:* what the 230 gold lines add to 1,890 silver ones at equal steps. LS has
+    1.27 passes to A0's 1.13, a small difference in repetition.
+  - *LG against LS:* human-corrected against machine-made labels at equal steps, with 8 times
+    the audio on the silver side: it is not a comparison at equal data.
+  - *Annotation bias, in all three:* the silver is the engines' merged draft that passed its
+    checks, and the dev gold was corrected from drafts of the same kind, one of whose engines
+    is the family every one of these arms starts from (ADR 0016, Q11). A model trained on
+    silver may be flattered by a reference that leans the same way. The gold is not free of it
+    either: it was corrected from the same drafts. Read with the reading without the 17 calls
+    beside it, and as a screen.
+- **Size.** Stage 1 is twelve runs. The plan is 42 steps and about 293 minutes by
+  `recipe_plan.py`, about 350 with what it says it times low: about $10.85 at $1.861 an hour,
+  and $13.03 at the cap of 420 minutes, which does not move.
+
+### What moves an arm on
+
+**Two words, kept apart.** *Screening* is stage 1: one seed, on dev. It names candidates and
+adopts nothing. *Confirmation* is three seeds read as section 4's "How it is read" says: the
+paired interval after Holm's correction for "better", the one-sided bound for "as good as". A
+difference under about 1 point of word errors cannot be told at this size (section 4, "Size"),
+which is why a candidate is not a finding.
+
+**The seed floor.** For each measure, the most the three seeds of A0 differ among themselves on
+it. A screening signal is a difference from `a0-s1` that is larger than that floor and at least
+the least amount stated below. Counts are on the full-length calls with speech unless said.
+
+| | A candidate when, against `a0-s1` | Read from |
+|---|---|---|
+| Word errors | 1.0 point or more lower | `score.py`, word errors |
+| Unit recognition | unit precision 1.0 point or more higher with coverage not lower beyond its floor; or coverage 2.0 points or more higher with precision not lower beyond its floor; or fewer wrong units with neither rate lower beyond its floor | unit precision, coverage, wrong units |
+| Numbers | box areas right, or times right, 3.0 points or more higher, the other not lower beyond its floor | box and time, where the gold has one |
+| Writing what is not there | text on 3 or more fewer of the calls without speech; or 3 or more fewer false box areas and times together; in both cases with no more short calls with words left empty | the challenge set, the noise clips, false boxes and times, the short-speech reading |
+| Annotation | an arm that trains on fewer human-corrected labels, or on labels no person checked, and is within 1.0 point of word errors with no guard worse (L1, LG, LS, L2) | as above |
+| Computation | an arm that trains in at most half the reference's optimizer steps and is within 1.0 point with no guard worse (L1). An arm that costs more (T1, M2) is a candidate only by one of the rows above | steps, model size |
+
+- **A signal on any row makes a candidate,** though its word errors moved less than 1.0 point.
+  Every candidate is reported with the row that named it and the seed floor beside it.
+- **Confirmation takes at most two arms a session,** chosen in this order when more qualify:
+  writing what is not there and units (the bar is precision on what is reported), numbers,
+  word errors, annotation, computation. The others are listed as candidates still to confirm.
+- **Where the evidence is inconclusive the reference recipe stands.** A candidate that
+  confirmation does not bear out is reported as not told apart.
+- **Not in these rules because nothing scores them by code yet:** house numbers and streets.
+
+### The configuration is verified before a comparison is read
+
+- **Before any training:** the preflight of amendment item 5.
+- **Each trained step, as soon as it is back:** its training log is held to its arm by the
+  job, as before; `job_checks.py schedule` reads its logged rates; and
+  `run_manifest.py --results` holds what the step recorded and what its trainer's state says
+  (steps, batch, seed, rate, build, commit, the number of transcripts) to what the plan
+  states. Anything else is printed as `DISCREPANCY` and the tool exits 3.
+- **A discrepancy in `a0-s1`,** which every arm is read against, stops the session: Claude ends
+  the driver and the instance and tells Frank at once. A discrepancy in another step is told
+  at once, and no comparison that depends on that step is read until it is explained.
+
 ## Alternatives considered
 
 - **Run the plan as it stood.** The mismatches were small one by one, but section 4 says a
@@ -89,12 +177,13 @@ costs, and what is still open. Nothing here is a transcript or audio.
 
 ## Open
 
-- **Whether a gold-only arm at 300 steps joins this session** (Claude's recommendation: yes,
-  about 12 minutes and $0.37; it needs a step count the plan can state apart from passes).
-  Silver-only is left for a later round.
-- **When the session is launched.** Frank's standing preference is a morning launch.
-- **The reading rule for L3 and the rule for more seeds** (amendment, items 2 and 12) were
-  written by Claude to Frank's conditions; they stand unless he changes them before the launch.
+- **Settled the same evening** ("Amended 2026-12-21, evening"): both label arms join, the rule
+  for moving an arm on is the table there, and the launch is planned for 07:00 Eastern on
+  2026-12-22, which still needs Frank's word on the day.
+- **The least amounts in that table** (1.0, 2.0 and 3.0 points; 3 calls) are Claude's, set to
+  Frank's condition that they be stated before the launch; they stand unless he changes them
+  before it.
+- **The reading rule for L3** (ADR 0015's amendment, item 2) likewise.
 
 ## Evidence
 
