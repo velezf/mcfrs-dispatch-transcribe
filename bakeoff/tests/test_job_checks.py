@@ -173,5 +173,62 @@ class TestTrainLogCheck(unittest.TestCase):
         self.assertIn("checkpoint-300", r.stderr)
 
 
+
+class TestSchedule(unittest.TestCase):
+    """Frank, 2026-12-21: the warmup and the schedule a run really had, read from the rates its trainer logged.
+    The recipe's 2 % warmup and linear schedule are defaults of Qwen's script; nothing of ours sets them."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.state = pathlib.Path(self._tmp.name) / "trainer_state.json"
+
+    def write(self, rate_at, steps=300, every=10):
+        history = [{"step": n, "learning_rate": rate_at(n), "loss": 1.0} for n in range(every, steps + 1, every)]
+        self.state.write_text(json.dumps({"max_steps": steps, "log_history": history + [{"step": steps, "eval_loss": 0.3}]}))
+
+    @staticmethod
+    def linear(lr=2e-5, steps=300, warmup=6):
+        def rate(n):                      # what the trainer logs at step n is the rate of the step before it
+            s = n - 1
+            return lr * (s / warmup if s < warmup else (steps - s) / (steps - warmup))
+        return rate
+
+    def check(self, *more):
+        return run("schedule", self.state, "--lr", "2e-5", "--steps", "300", *more)
+
+    def test_a_run_warmed_up_over_2_percent_and_then_linear_to_zero_passes(self):
+        self.write(self.linear())
+        r = self.check()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("schedule ok", r.stdout)
+        self.assertIn("warmup 6 of 300 steps", r.stdout)
+        self.assertIn("30 logged rates", r.stdout)
+
+    def test_the_rates_a_real_reference_run_logged_pass(self):
+        # mcfrs-asr-2, ref-f1204-s1 (2026-12-15), as its trainer_state.json has them
+        seen = {10: 1.979591836734694e-05, 160: 9.591836734693878e-06, 290: 7.482993197278913e-07, 300: 6.802721088435375e-08}
+        self.state.write_text(json.dumps({"max_steps": 300, "log_history": [{"step": n, "learning_rate": r} for n, r in seen.items()]}))
+        self.assertEqual(self.check().returncode, 0)
+
+    def test_another_schedule_another_rate_or_another_length_fails(self):
+        import math
+        cosine = lambda n: 2e-5 * 0.5 * (1 + math.cos(math.pi * max(0, n - 7) / 294))
+        for name, rate in (("cosine", cosine), ("constant", lambda n: 2e-5), ("half the rate", self.linear(lr=1e-5)),
+                           ("no warmup share", self.linear(warmup=30))):
+            self.write(rate)
+            r = self.check()
+            self.assertEqual(r.returncode, 1, name)
+            self.assertIn("step", r.stderr, name)
+        self.write(self.linear(steps=600), steps=600)                     # a run of another length than the arm states
+        self.assertEqual(self.check().returncode, 1)
+
+    def test_a_run_that_logged_no_rate_is_said_to_be_unjudged_and_does_not_pass(self):
+        self.state.write_text(json.dumps({"max_steps": 300, "log_history": [{"step": 300, "eval_loss": 0.3}]}))
+        r = self.check()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no learning rate", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
