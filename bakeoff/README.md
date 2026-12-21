@@ -402,6 +402,8 @@ from the archive (`select corpus/archive/7A2 --tg 4005 --min-s 8 --corpus corpus
    labels the bar is measured on. `config/splits.json` is also the file for `dataset`.
    A held-out day from `DRAWN_FROM` in `bakeoff/label_page.py` on is drawn at random within
    each three-hour bin of the shift day, the bins with less gold first (ADR 0015 action 1).
+   The held-out days before it get a top-up from their thin bins (actions 2 and 3):
+   `python3 -m bakeoff.top_up draw`, `bring` and `count`; its docstring states the draw.
 
    **To check again:** `--review FILE` brings saved calls back with a note each, mixed into
    the list, until they are saved once more (the format: `bakeoff/label_page.py`).
