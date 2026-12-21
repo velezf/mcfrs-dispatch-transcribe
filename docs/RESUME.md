@@ -45,15 +45,20 @@ ADR 0017 is the decision; ADR 0015, "Amended 2026-12-21, before the run", has ea
 - **The plan is 42 steps, about 350 minutes and $10.85, under a cap of 420 minutes** ($13.03 at
   most), since two label arms joined that evening: LG, gold alone, and LS, silver alone, each at
   the reference's 300 steps (ADR 0017, "Amended 2026-12-21, evening"; `feat/asr-3-label-arms`).
-  **The fifth build, `mcfrs-asr-3-ls`, is still to make on the Pi** (`recipe_plan.py builds`, its
-  last line) once that branch is on `main`; the plan refuses it unless its lines are the
-  reference's silver, so a training label changed since 13:44 that day means all five again. `recipe_plan.py plan --run mcfrs-asr-3 --stats corpus/label/datasets --context-ten
+  **The fifth build, `mcfrs-asr-3-ls`, was made at 15:12 that day** and the plan takes all five
+  as one snapshot. It refuses the fifth unless its lines are the reference's silver, so a
+  training label changed before the launch means all five again, with the strata and the
+  context files. `recipe_plan.py plan --run mcfrs-asr-3 --stats corpus/label/datasets --context-ten
   context/ten.json --context-given context/ten-given.json` makes it.
 - **Merged that day, each test first, written in the main thread** (all COMPLETED):
   `feat/top-up-draw` (`bakeoff.top_up`), `feat/backup-draw-lists`, `feat/short-set-drafts`
   (`short-set bring --transcripts`), and `feat/asr-3-before-launch` (the 420-minute cap,
   `same_box` in the scorer, S5 deferred in the plan and `a0-s1` served a second time, the
   preflight before the gates, `job_checks.py schedule`, `infra/aws/run_manifest.py`).
+- **Seven arms may keep all six checkpoints,** for learning curves read afterwards, only while the
+  time and the disk allow, and never at the session's cost (ADR 0017, "Amended 2026-12-21,
+  night"; `feat/checkpoint-retention`). On the plan's figures three do: `a0-s1`, `m1-s1`, `t1-s1`.
+  No checkpoint is transcribed in this session; that is a later one.
 - **No labeling update may run on the Pi while the session does:** each step compares the
   instance's audio with the Pi's. Labeling update 12 waits until it has ended.
 - **During the session, by hand:** B0's two runs scored as soon as both are back (more than 1

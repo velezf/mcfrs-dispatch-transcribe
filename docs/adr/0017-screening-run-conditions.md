@@ -137,6 +137,76 @@ the least amount stated below. Counts are on the full-length calls with speech u
   the driver and the instance and tells Frank at once. A discrepancy in another step is told
   at once, and no comparison that depends on that step is read until it is explained.
 
+## Amended 2026-12-21, night: checkpoints kept for learning curves read afterwards
+
+Frank, the same night, after a feasibility note on a second question: how much compute a result
+costs, by arm. The session as it stood kept each arm's last checkpoint only, so a curve of word
+errors against training could not have been drawn afterwards. Chosen arms now keep all six of
+their checkpoints. Nothing of the optimizer, the schedule, the seeds, the data, the decoding or
+the arms changes, no checkpoint is transcribed in this session, and the test set is untouched.
+
+- **Which arms, in his order:** `a0-s1`, `m1-s1`, `t1-s1`, `lg-s1`, `ls-s1`, `a0-s2`, `a0-s3`.
+- **It is secondary to the session, by construction:**
+  - *Time.* Each of these arms asks the driver for it (`--retain-if-left`): it is kept only if,
+    when the arm starts, the time left before the cap covers the plan's estimate of everything
+    still to run, 45 minutes of contingency, about 7 minutes for its own archive, and 7 more
+    for each arm of higher priority still to come. With less, the arm runs as any other.
+  - *Disk.* An arm keeps all six only if the instance has 15 GB free and room for six
+    checkpoints beside; else it keeps its last step and says so. The 1.7B model is never kept.
+  - *Failure.* The arm's results are on the Pi and its last checkpoint is in the bucket before
+    any earlier checkpoint is touched. One that cannot be archived is reported, and the arm
+    stands with exit 0.
+- **How they leave the instance:** one at a time. Each is deleted from the instance only once
+  its size in the bucket is its size there. One that was not verified goes with the arm's
+  folder, or, for `a0-s1`, whose folder stays, when under 36 GB is free.
+- **What is recorded:** before anything leaves, every checkpoint's files with their sizes and
+  SHA-256 hashes, the time its weights were written and the trainer's state at that step
+  (`checkpoints.json`, which goes home with the arm's results); then which reached the bucket
+  (`<arm>.archive.json` beside the arm's folder). The manifest carries both, with each step's
+  planned lines, passes and expected audio at every checkpoint.
+- **How many, on the plan's own figures** (`recipe_plan.py`, with 7 minutes an archive, which is a
+  guess until one has run): the first three, `a0-s1`, `m1-s1` and `t1-s1`, and the session ends
+  about 52 minutes before the cap. A session 10 % faster keeps six; one 10 % slower keeps
+  `a0-s1` alone; one 20 % slower keeps none, and is then at the cap's edge without them.
+- **Storage:** a float32 checkpoint of a 0.6B model is 3.15 GB (measured in the bucket). Five
+  more for each arm kept: 47 GB for three arms, 110 GB for all seven, which is about $1.09 and
+  $2.54 a month at $0.023 a GB (the list price as remembered, not looked up that day), until
+  the bucket's rule moves checkpoints to cold storage (ADR 0013, "Which weights are kept").
+
+### What a kept checkpoint is, and is not
+
+- **A mid-schedule checkpoint is not a model trained with that much compute.** Every run warms
+  up over 2 % of its own steps and then lowers its rate in a line to zero at its own last
+  step. `t1-s1`'s checkpoint at step 330 was written at half the peak rate; `a0-s1`'s last, at
+  step 300, at zero. A curve through one run's checkpoints shows that run on its way, not what
+  shorter runs would have reached.
+- **Independently annealed runs are the points with a budget of their own:** L1 (30 steps) and
+  LG (300) on the gold; A0 (300) and T1 (660) on the reference's data. A comparison at fixed
+  compute is made between such points. A mid-schedule checkpoint that already reaches a level
+  shows the level can be reached with at most that compute, and nothing closer.
+- **L1 against LG, and A0 against T1,** therefore differ in their schedules as well as their
+  steps: ten times, and 2.2 times, the sum of rate over steps, with the same peak. That is
+  what "more optimization" means under this recipe; it is said beside any reading of them.
+- **The spread of A0's three seeds is a floor for screening and no more.** Three runs do not
+  establish that two arms are equivalent. "As good as" is claimed only by the one-sided bound
+  of section 4, on seeds, and a difference inside the seed spread is "not told apart".
+
+### What is measured for a later reading of compute
+
+- **Time.** Every run's log now carries the instance's clock at the start of training, at the
+  end of each step that is evaluated, when that evaluation is done, when a checkpoint is
+  written, and at the end (`[train_qwen] clock ...`). From them: training seconds up to each
+  checkpoint with evaluating and saving taken out, and each of those two apart.
+- **Power.** The GPU's use, memory and power are sampled every 5 seconds on the same instance
+  with the same clock, so they line up with those lines without any correction.
+- **Audio.** Lines seen at each checkpoint are exact. Audio seconds are the lines seen at the
+  build's mean, exact at whole passes and an expectation between.
+- **Supervised tokens** are not counted during training: it would mean a hook in the model's
+  forward pass the night before a launch. They can be counted afterwards from each build's
+  training file with the tokenizer, with the same exactness as the audio.
+- **Operations.** The trainer's own count at each kept checkpoint is in its record. It is the
+  library's estimate, and is reported as one.
+
 ## Alternatives considered
 
 - **Run the plan as it stood.** The mismatches were small one by one, but section 4 says a
