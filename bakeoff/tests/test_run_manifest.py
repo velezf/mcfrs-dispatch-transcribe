@@ -187,6 +187,49 @@ class ManifestCase(unittest.TestCase):
         m, steps, _ = self.made("--results", results)
         self.assertEqual(m["discrepancies"], [])
 
+    def test_a_step_that_may_keep_its_checkpoints_says_so_with_what_each_checkpoint_will_have_seen(self):
+        # Frank, 2026-12-21 (ADR 0017): optimizer steps and exposure at every checkpoint, before the run.
+        self.plan.write_text(PLAN.replace("a0-s1 --keep-weights", "a0-s1 --retain-if-left 240 --keep-weights"))
+        _, steps, _ = self.made()
+        a0 = steps["a0-s1"]
+        self.assertEqual(a0["retain_if_left_minutes"], 240)
+        self.assertEqual([c["step"] for c in a0["checkpoints_planned"]], [50, 100, 150, 200, 250, 300])
+        third = a0["checkpoints_planned"][2]
+        self.assertEqual((third["lines_seen"], third["passes"]), (1200, 0.566))
+        self.assertAlmostEqual(third["audio_seconds_expected"], 1200 * 12.0)        # lines seen at the build's mean: not a count
+        self.assertNotIn("retain_if_left_minutes", steps["l1-s1"])
+        self.assertEqual(len(steps["l1-s1"]["checkpoints_planned"]), 6)             # every arm is evaluated six times
+
+    def test_with_the_results_a_kept_arm_carries_its_checkpoints_hashes_its_archive_and_its_clock(self):
+        results = self.ran()
+        arm = results / "a0-s1"
+        (arm / "checkpoints.json").write_text(json.dumps({"format": 1, "checkpoints": [
+            {"step": n, "bytes": 3150, "written": "2026-12-22T15:0%d:00Z" % k, "trainer_state": {"global_step": n, "total_flos": 1e12 * n},
+             "files": {"model.safetensors": {"bytes": 3100, "sha256": "hash-%d" % n}, "trainer_state.json": {"bytes": 50, "sha256": "s"}}}
+            for k, n in enumerate((50, 100, 150, 200, 250, 300))]}))
+        (results / "a0-s1.archive.json").write_text(json.dumps(
+            {"arm": "a0-s1", "bucket": "s3://b/checkpoints/mcfrs-asr-3/a0-s1/", "archived": [50, 100, 150, 250], "not_archived": [200],
+             "at": "2026-12-22T15:20:00Z"}))
+        (arm / "train.log").write_text("\n".join([
+            "[train_qwen] clock train_begin step 0 2026-12-22T15:00:00.000Z",
+            "[train_qwen] clock step_end step 50 2026-12-22T15:00:40.000Z",
+            "[train_qwen] clock evaluate step 50 2026-12-22T15:00:50.000Z",
+            "[train_qwen] clock save step 50 2026-12-22T15:00:58.000Z",
+            "[train_qwen] clock step_end step 100 2026-12-22T15:01:40.000Z",
+            "[train_qwen] clock evaluate step 100 2026-12-22T15:01:51.000Z",
+            "[train_qwen] clock train_end step 100 2026-12-22T15:01:52.000Z"]) + "\n")
+        m, steps, _ = self.made("--results", results)
+        seen = steps["a0-s1"]["observed"]
+        self.assertEqual([(c["step"], c["weights_sha256"], c["total_flos"]) for c in seen["checkpoints"]][:2],
+                         [(50, "hash-50", 5e13), (100, "hash-100", 1e14)])
+        self.assertEqual(seen["checkpoints"][0]["written"], "2026-12-22T15:00:00Z")
+        self.assertEqual(seen["archive"]["not_archived"], [200])
+        self.assertEqual(seen["clock"], [
+            {"step": 50, "at": "2026-12-22T15:00:40.000Z", "training_seconds": 40.0, "evaluation_seconds": 10.0, "saving_seconds": 8.0},
+            {"step": 100, "at": "2026-12-22T15:01:40.000Z", "training_seconds": 82.0, "evaluation_seconds": 11.0, "saving_seconds": None}])
+        self.assertEqual(m["discrepancies"], [])                         # an archive that failed is no discrepancy of the run
+        self.assertEqual(m["retention"], {"arms": ["a0-s1"], "archived": 4, "not_archived": [{"step": "a0-s1", "checkpoint": 200}]})
+
     def test_a_step_that_names_a_build_or_an_entry_that_is_not_there_is_refused_and_nothing_is_written(self):
         self.plan.write_text(PLAN.replace("mcfrs-asr-3-l1", "mcfrs-asr-3-l9"))
         p = self.tool()

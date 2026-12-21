@@ -34,6 +34,7 @@ import io
 import json
 import math
 import pathlib
+import re
 import shlex
 import sys
 
@@ -123,6 +124,15 @@ def describe(step, builds, pins, engines):
                    exposure={"training_lines": build["train_lines"], "lines_seen": seen,
                              "passes": round(seen / build["train_lines"], 4) if build["train_lines"] else None},
                    decoding=decoding(engines["checkpoint"]), calls_to_score=build["dev_calls_to_score"])
+        # Every arm is evaluated at each save step; an arm that keeps its checkpoints has one at each. What each will
+        # have seen: lines exactly, audio at the build's mean seconds a line (exact only at whole passes).
+        every, mean = out["save_steps"], (build.get("train_seconds") or 0) / build["train_lines"] if build["train_lines"] else 0
+        out["checkpoints_planned"] = [
+            {"step": n, "lines_seen": n * batch * accum, "passes": round(n * batch * accum / build["train_lines"], 4),
+             "audio_seconds_expected": round(n * batch * accum * mean, 1)}
+            for n in range(every, steps + 1, every)] if every > 0 else []
+        if "--retain-if-left" in o:
+            out["retain_if_left_minutes"] = int(o["--retain-if-left"])
     return out
 
 
@@ -137,6 +147,33 @@ def load_builds(folder):
                                   "train_shift_days": s["splits"]["train"].get("shift_days"),
                                   "dev_calls_to_score": s["splits"]["dev"].get("calls_to_score"),
                                   "held_out_days": s.get("days")}
+    return out
+
+
+CLOCK = re.compile(r"^\[train_qwen\] clock (\S+) step (\d+) (\S+)$")
+
+
+def clock_of(log):
+    """A run's time by evaluated step, from the launcher's clock lines: seconds of training up to the step (the
+    evaluations and saves before it taken out), then of evaluating it, then of saving it (None when the step was not
+    saved, or the line is missing). One clock, the instance's, as the GPU's samples have."""
+    stamp = lambda text: datetime.datetime.strptime(text, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=datetime.timezone.utc)
+    events = [(m.group(1), int(m.group(2)), m.group(3)) for m in map(CLOCK.match, log.splitlines()) if m]
+    begin = next((stamp(at) for event, _, at in events if event == "train_begin"), None)
+    if begin is None:
+        return []
+    out, paused = [], 0.0
+    ends = [(step, at) for event, step, at in events if event == "step_end"]
+    for step, at in ends:
+        t0 = stamp(at)
+        evaluated = next((stamp(a) for e, s, a in events if e == "evaluate" and s == step), None)
+        saved = next((stamp(a) for e, s, a in events if e == "save" and s == step), None)
+        out.append({"step": step, "at": at, "training_seconds": round((t0 - begin).total_seconds() - paused, 3),
+                    "evaluation_seconds": None if evaluated is None else round((evaluated - t0).total_seconds(), 3),
+                    "saving_seconds": None if evaluated is None or saved is None else round((saved - evaluated).total_seconds(), 3)})
+        last = saved or evaluated
+        if last is not None:
+            paused += (last - t0).total_seconds()
     return out
 
 
@@ -177,6 +214,19 @@ def observed(step, results, commit=None):
     if step.get("corpus", "calls") == "calls" and step["kind"] != "gates" and "transcripts" in out \
             and out["transcripts"] != step["calls_to_score"]:
         wrong.append("transcripts: %d, and the build has %d calls to score" % (out["transcripts"], step["calls_to_score"]))
+    if (folder / "train.log").is_file():
+        clock = clock_of((folder / "train.log").read_text(errors="replace"))
+        if clock:
+            out["clock"] = clock
+    if (folder / "checkpoints.json").is_file():                      # an arm that kept every checkpoint (checkpoint_record.py)
+        record = json.loads((folder / "checkpoints.json").read_text())
+        out["checkpoints"] = [{"step": c["step"], "written": c.get("written"), "bytes": c.get("bytes"),
+                               "weights_sha256": (c.get("files", {}).get("model.safetensors") or {}).get("sha256"),
+                               "files": {name: f.get("sha256") for name, f in c.get("files", {}).items()},
+                               "total_flos": (c.get("trainer_state") or {}).get("total_flos")} for c in record.get("checkpoints", [])]
+    archive = folder.with_name(folder.name + ".archive.json")        # what of them reached the bucket (train-job.sh)
+    if archive.is_file():
+        out["archive"] = json.loads(archive.read_text())
     state = folder / "trainer_state.json"
     if step["kind"] == "train" and state.is_file():
         s = json.loads(state.read_text())
@@ -219,6 +269,11 @@ def make(plan, builds_folder, commit, launch=None, results=None, pins_path=None,
         for step in out["steps"]:
             step["observed"] = observed(step, results, commit)
             out["discrepancies"] += [{"step": step["name"], "what": what} for what in step["observed"].get("discrepancies", [])]
+        kept = [s for s in out["steps"] if "archive" in s["observed"]]
+        out["retention"] = {"arms": [s["name"] for s in kept],
+                            "archived": sum(len(s["observed"]["archive"].get("archived", [])) for s in kept),
+                            "not_archived": [{"step": s["name"], "checkpoint": n} for s in kept
+                                             for n in s["observed"]["archive"].get("not_archived", [])]}
     return out
 
 
@@ -249,6 +304,11 @@ def main(argv=None):
                   file=sys.stderr)
             return 3
         print("no discrepancy in the %d step%s that ran" % (ran, "" if ran == 1 else "s"))
+        lost = manifest["retention"]["not_archived"]
+        if manifest["retention"]["arms"]:
+            print("checkpoints kept for learning curves: %d archived from %d arm(s)%s"
+                  % (manifest["retention"]["archived"], len(manifest["retention"]["arms"]),
+                     "; NOT ARCHIVED: %s" % ", ".join("%s checkpoint-%d" % (x["step"], x["checkpoint"]) for x in lost) if lost else ""))
     return 0
 
 
