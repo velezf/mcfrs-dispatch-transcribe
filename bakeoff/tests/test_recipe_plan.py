@@ -35,6 +35,7 @@ HELD_OUT = ("dev.jsonl", "dev.manifest.json", "test.jsonl", "test.manifest.json"
 LINES = {"a0": 1800, "l1": 400, "l2": 2400, "l3": 2000}       # invented: about ADR 0015's "1,800 calls"
 DEV_CALLS = 160                                               # invented: the calls each build's dev manifest names
 TEN = "context/ten.json"                                      # a path under corpus/label on the Pi; the file is Frank's to make
+AGAIN = "a0-s1-again"                                         # that checkpoint served a second time (Frank, 2026-12-21)
 A0_CHECKPOINT = "a0-s1/checkpoint-300"                        # where a0-s1 leaves its last step, with these stats
 FOLDER = "corpus/label/train-runs/%s" % RUN
 # The 14 lines of stage 0 that were once to fill, by the names they had.
@@ -308,7 +309,8 @@ class Plan(PlanCase):
         names = list(self.steps("plan", "--context-ten", TEN))
         self.assertEqual(names[:2], ["gates-ref", "gates-m2"])
         self.assertEqual(names[2:2 + len(self.STAGE_0)], self.STAGE_0)
-        self.assertEqual(names[2 + len(self.STAGE_0):], self.STAGE_1[:-1] + self.AFTER_A0 + ["m2-s1"])
+        self.assertEqual(names[2 + len(self.STAGE_0):],                 # a0-s1 is served again before any other arm trains
+                         self.STAGE_1[:1] + [AGAIN] + self.STAGE_1[1:-1] + self.AFTER_A0 + ["m2-s1"])
         without = list(self.steps())                                    # the same, less the steps the ten-unit file is for
         self.assertEqual(without, [n for n in names if n not in self.NEED_TEN])
 
@@ -426,7 +428,7 @@ class Plan(PlanCase):
             self.assertEqual(option(s[name], "--model"), A0_CHECKPOINT, name)
             self.assertEqual(option(s[name], "--needs"), "a0-s1", name)
             self.assertIn("--optional", s[name], name)
-        self.assertEqual([n for n, w in s.items() if serves(w) and served(w)["--model"] == A0_CHECKPOINT], self.AFTER_A0)
+        self.assertEqual([n for n, w in s.items() if serves(w) and served(w)["--model"] == A0_CHECKPOINT], [AGAIN] + self.AFTER_A0)
 
     def test_no_line_of_stage_0_is_left_to_fill_and_each_of_the_fourteen_is_a_step_or_a_reading(self):
         text = self.text("plan", "--context-ten", TEN)
@@ -508,8 +510,8 @@ class Plan(PlanCase):
             self.assertIn(name, missing[0])
         self.assertIn("`bakeoff.probes context ten` makes it", missing[0])
         self.assertIn("s3-roster", s)                                   # the control and every other step still run
-        self.assertEqual(len(s), 31)
-        self.assertEqual(len(self.steps("plan", "--context-ten", TEN)), 35)
+        self.assertEqual(len(s), 32)
+        self.assertEqual(len(self.steps("plan", "--context-ten", TEN)), 36)
         self.assertEqual([l for l in self.text("plan", "--context-ten", TEN).splitlines()[:12] if "--context-ten" in l], [])
 
     GIVEN = "context/ten-given.json"
@@ -530,11 +532,11 @@ class Plan(PlanCase):
         names = list(s)
         for name in self.WITH_GIVEN:                                    # each right after the first arm's own step
             self.assertEqual(names[names.index(name) - 1], name.replace("given", "units"), name)
-        self.assertEqual(len(s), 39)
+        self.assertEqual(len(s), 40)
 
     def test_without_a_second_file_the_plan_is_as_it_was_and_says_nothing_of_one(self):
         text = self.text("plan", "--context-ten", TEN)
-        self.assertEqual(len(self.steps("plan", "--context-ten", TEN)), 35)
+        self.assertEqual(len(self.steps("plan", "--context-ten", TEN)), 36)
         self.assertNotIn("s3-given", text)
         self.assertNotIn("--boxes", text)
 
@@ -685,24 +687,24 @@ class Plan(PlanCase):
     # S5 on the 1.7B model; the two cuts on B0 and with the roster; the noise clips on B0 and with the roster
     STAGE_0_MIN = 7 * SMALL + SAVED + 2 * LARGE + 2 * CUTS + 2 * NOISE
     TEN_MIN = SMALL + CUTS                                                  # s3-units and its two cut probes
-    A0_MIN = CUTS + NOISE                                                   # and s3-units-a0 with the file
+    A0_MIN = SMALL + CUTS + NOISE                                                   # and s3-units-a0 with the file
     STAGE_1_MIN = (3 * 300 + 66 + 402 + 336 + 300 + 564 + 300) * 4.5 / 300 + 9 * 2     # a1 is 300 steps more
 
     def test_the_estimate_is_at_the_top_by_stage_with_its_cost(self):
         head = self.text().splitlines()
         # 12 + 2 x 6; stage 0 by its steps; nine runs at 4.5 minutes per 300 steps, 2 minutes around each; M2's 30
         total = 24 + self.STAGE_0_MIN + self.STAGE_1_MIN + self.A0_MIN + 30
-        self.assertEqual((round(self.STAGE_0_MIN), round(self.A0_MIN), round(total)), (66, 7, 188))
-        self.assertRegex(head[0], r"^# mcfrs-asr-3, ADR 0015 section 4: 31 steps for one g6e.xlarge session, about 188 minutes")
+        self.assertEqual((round(self.STAGE_0_MIN), round(self.A0_MIN), round(total)), (66, 12, 192))
+        self.assertRegex(head[0], r"^# mcfrs-asr-3, ADR 0015 section 4: 32 steps for one g6e.xlarge session, about 192 minutes")
         self.assertIn("2026-12-15", head[0])
         self.assertIn("setup and gates 24", head[1])
         self.assertIn("stage 1 without M2 61", head[1])
-        self.assertIn("what is repeated on A0 7", head[1])
+        self.assertIn("what is repeated on A0 12", head[1])               # a0-s1 served again, the cuts and the noise
         self.assertIn("M2 30", head[1])
         self.assertIn("$%.2f at $1.861 an hour" % (total / 60 * 1.861), head[2])
         self.assertIn("Frank", head[2])
         longer = self.text("plan", "--m2-min", "45").splitlines()
-        self.assertIn("about 203 minutes", longer[0])
+        self.assertIn("about 207 minutes", longer[0])
 
     def test_stage_0_is_the_sum_of_its_steps_beside_the_adrs_45_and_says_what_is_measured_and_what_is_guessed(self):
         head = self.text().splitlines()
@@ -722,7 +724,7 @@ class Plan(PlanCase):
         with_ten = self.text("plan", "--context-ten", TEN).splitlines()
         self.assertIn("stage 0 %d by its steps" % round(self.STAGE_0_MIN + self.TEN_MIN), with_ten[1])
         self.assertIn("what is repeated on A0 %d" % round(self.A0_MIN + self.SMALL), with_ten[1])
-        self.assertRegex(with_ten[0], "35 steps .* about %d minutes" % round(
+        self.assertRegex(with_ten[0], "36 steps .* about %d minutes" % round(
             24 + self.STAGE_0_MIN + self.TEN_MIN + self.STAGE_1_MIN + self.A0_MIN + self.SMALL + 30))
 
     def test_the_estimate_grows_with_the_calls_a_build_scores(self):
@@ -764,10 +766,33 @@ class Plan(PlanCase):
         # every run that transcribed the dev calls whole: a cut or a noise corpus has no gold to be scored against
         runs = [name for name, w in self.steps().items() if "--gates-only" not in w
                 and not (serves(w) and served(w)["--corpus"] != "calls")]
-        self.assertEqual(len(runs), 31 - 2 - 9)                         # less the gates; the six cuts and three noise runs
+        self.assertEqual(len(runs), 32 - 2 - 9)                         # less the gates; the six cuts and three noise runs
         self.assertEqual(systems[0], "a0-s1=corpus/label/train-runs/%s/a0-s1/transcripts" % RUN)    # the one all are compared with
         self.assertEqual(sorted(systems), sorted("%s=corpus/label/train-runs/%s/%s/transcripts" % (n, RUN, n) for n in runs))
         self.assertNotIn("probe-", score)
+
+    def test_s5_is_measured_and_decides_nothing_about_how_this_session_trains(self):
+        # Frank, 2026-12-21: no implicit decision through the order of the steps. Nothing trains with the encoder's
+        # windows, so the plan says outright that M1 and M2 train without them whatever S5 shows.
+        text = self.text()
+        said = next(line for line in text.splitlines() if line.startswith("# S5 is measured here"))
+        for piece in ("deferred", "M1 and M2 train with full attention whatever S5 shows", "ADR 0015"):
+            self.assertIn(piece, said)
+        self.assertNotIn("decided before stage 1 starts", text)
+        self.assertLess(text.index(said), text.index("\na0-s1 "))
+
+    def test_the_trained_reference_is_served_a_second_time_right_after_it_is_trained(self):
+        # Frank, 2026-12-21: an identical checkpoint transcribed again under identical conditions comes before
+        # any other arm, so the cap cuts an arm sooner than this control (ADR 0016, Q4).
+        s = self.steps()
+        names = list(s)
+        self.assertEqual(names[names.index("a0-s1") + 1], "a0-s1-again")
+        again = s["a0-s1-again"]
+        self.assertEqual(served(again), {"--engine": "run1", "--model": A0_CHECKPOINT, "--corpus": "calls", "--context": None})
+        self.assertEqual(option(again, "--needs"), "a0-s1")
+        self.assertIn("--optional", again)
+        text = self.text()
+        self.assertIn("diff -rq -x out -x results.json %s/a0-s1/transcripts %s/a0-s1-again/transcripts" % (FOLDER, FOLDER), text)
 
     def test_it_says_the_stop_the_driver_does_not_check(self):
         text = self.text()
