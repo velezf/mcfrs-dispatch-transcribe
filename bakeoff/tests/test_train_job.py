@@ -339,6 +339,88 @@ class TestTrainJob(unittest.TestCase):
             self.assertFalse(any("rm -rf ~/train/frozen-s1" in c for c in cmds[last_verify + 1:]), env)
             self.assertEqual(self.python_calls(), [], env)             # not terminated
 
+    def kept_all(self, *more, **env):
+        self.fake_aws()
+        return self.job(*ARGS, "--keep-in-s3", "--keep-checkpoints", *more, **dict({"FAKE_BYTES": "3100", "FAKE_S3_BYTES": "3100"}, **env))
+
+    def test_keep_checkpoints_saves_every_evaluation_records_them_and_archives_the_earlier_ones_one_at_a_time(self):
+        # Frank, 2026-12-21 (ADR 0017): chosen arms keep all six checkpoints for learning curves read afterwards.
+        code, out, calls = self.kept_all()
+        self.assertEqual(code, 0, out)
+        cmds = [c["cmd"] for c in calls]
+        train = next(c for c in cmds if "train_qwen.py" in c)
+        self.assertIn("--save_total_limit 6 --keep_checkpoints", train)
+        self.assertIn("--save_steps 50", train)
+        room = next(i for i, c in enumerate(cmds) if "-ge 35 ]" in c)             # 15 GB as ever, and 6 checkpoints of 3.2 GB
+        self.assertLess(room, cmds.index(train))
+        record = next(i for i, c in enumerate(cmds) if "checkpoint_record.py ~/train/frozen-s1 --out ~/job/out/mcfrs-asr-1/frozen-s1/checkpoints.json" in c)
+        self.assertLess(record, next(i for i, c in enumerate(cmds) if "train-runs && tar" in c))    # it goes home with the results
+        ups = [c for c in cmds if "aws s3 cp" in c]
+        self.assertEqual([c.split("frozen-s1/checkpoint-")[1].split()[0] for c in ups], ["300", "50", "100", "150", "200", "250"])
+        for n in (50, 100, 150, 200, 250):
+            up = next(i for i, c in enumerate(cmds) if "aws s3 cp" in c and "checkpoint-%d " % n in c)
+            gone = next(i for i, c in enumerate(cmds) if c.endswith("rm -rf ~/train/frozen-s1/checkpoint-%d" % n))
+            check = next(i for i, c in enumerate(cmds) if "checkpoint-%d -type f" % n in c and "wc -c" in c)
+            self.assertLess(up, check)
+            self.assertLess(check, gone)                               # deleted only once it is verified in the bucket
+            self.assertIn("checkpoint-%d archived: 3100 bytes in s3://mcfrs-transcribe-labels/checkpoints/mcfrs-asr-1/frozen-s1/checkpoint-%d/" % (n, n), out)
+        self.assertIn("checkpoints archived: 50 100 150 200 250", out)
+        self.assertLess(out.index("checkpoint kept"), out.index("checkpoint-50 archived"))    # the last checkpoint first, as ever
+        note = next(c for c in calls if "frozen-s1.archive.json" in c["cmd"])
+        self.assertEqual(note["host"], "apogee-gs")
+        for secret in ("AKIAFAKEKEY", "FAKESECRET", "FAKETOKEN"):
+            self.assertNotIn(secret, out + " ".join(cmds))
+
+    def test_an_archive_that_fails_is_reported_and_the_arm_stands(self):
+        for env, word in (({"FAKE_FAIL": "checkpoint-100 s3://"}, "checkpoint-100"),):
+            code, out, calls = self.kept_all(**env)
+            self.assertEqual(code, 0, out)                             # the arm's results and its last checkpoint are safe
+            self.assertIn("JOB OK", out)
+            self.assertIn("CHECKPOINT NOT ARCHIVED: checkpoint-100 of frozen-s1", out)
+            self.assertIn("checkpoints archived: 50 150 200 250; NOT ARCHIVED: 100", out)
+            cmds = [c["cmd"] for c in calls]
+            self.assertFalse(any(c.endswith("rm -rf ~/train/frozen-s1/checkpoint-100") for c in cmds))    # not verified: not deleted by itself
+
+    def test_an_archive_whose_size_in_the_bucket_is_not_the_instances_is_not_verified_and_nothing_of_it_is_deleted(self):
+        self.fake_aws()
+        fake = pathlib.Path(self._tmp.name) / "bin/aws"                   # the last checkpoint arrives whole, the earlier ones short
+        fake.write_text(fake.read_text().replace('echo "   Total Size: ${FAKE_S3_BYTES:-0}"',
+                                                 'case "$*" in *checkpoint-300/*) echo "   Total Size: 3100" ;; *) echo "   Total Size: 2000" ;; esac'))
+        code, out, calls = self.job(*ARGS, "--keep-in-s3", "--keep-checkpoints", FAKE_BYTES="3100")
+        self.assertEqual(code, 0, out)
+        self.assertIn("checkpoints archived: none; NOT ARCHIVED: 50 100 150 200 250", out)
+        self.assertFalse(any("rm -rf ~/train/frozen-s1/checkpoint-" in c["cmd"] for c in calls))
+
+    def test_without_the_room_for_them_an_arm_keeps_its_last_step_only_and_still_runs(self):
+        code, out, calls = self.kept_all(FAKE_FAIL="-ge 35 ]")
+        self.assertEqual(code, 0, out)
+        self.assertIn("CHECKPOINTS NOT RETAINED", out)
+        cmds = [c["cmd"] for c in calls]
+        train = next(c for c in cmds if "train_qwen.py" in c)
+        self.assertIn("--save_total_limit 2", train)
+        self.assertNotIn("--keep_checkpoints", train)
+        self.assertEqual(len([c for c in cmds if "aws s3 cp" in c]), 1)                # the last checkpoint, as ever
+        self.assertFalse(any("checkpoint_record.py" in c for c in cmds))
+
+    def test_the_1_7b_model_is_not_retained_and_a_kept_arm_gives_up_what_was_not_archived_when_the_disk_is_short(self):
+        code, out, calls = self.kept_all("--start", "qwen3-asr-1.7b")
+        self.assertEqual(code, 0, out)
+        self.assertIn("CHECKPOINTS NOT RETAINED", out)
+        self.log.unlink()
+        code, out, calls = self.kept_all("--keep-weights", FAKE_FAIL="checkpoint-100 s3://")
+        self.assertEqual(code, 0, out)
+        guard = next(c["cmd"] for c in calls if "-ge 36 ]" in c["cmd"])               # this arm's folder stays on the instance
+        self.assertIn("rm -rf checkpoint-100", guard)
+        self.assertFalse(any(c["cmd"].endswith("rm -rf ~/train/frozen-s1") for c in calls))
+
+    def test_keep_checkpoints_is_for_a_trained_arm_whose_last_checkpoint_is_kept(self):
+        self.fake_aws()
+        for args in ((*ARGS, "--keep-checkpoints"),                                    # nowhere to archive them
+                     (*with_value(ARGS, "--arm", "gates-fp32"), "--gates-only", "--keep-in-s3", "--keep-checkpoints")):
+            code, out, calls = self.job(*args)
+            self.assertEqual(code, 2, args)
+            self.assertEqual(calls, [])
+
     PI_IN = "111 22\n333 44"            # the build's checksum, then the audio's
 
     def test_audio_from_s3_pulls_the_clips_on_the_instance_and_copies_only_the_build(self):

@@ -7,7 +7,7 @@
 #   infra/aws/train-job.sh --ip IP --run mcfrs-asr-N --commit COMMIT --build NAME \
 #       --arm NAME --freeze audio|audio+projector|none --weights bf16|fp32 --steps N --seed N --lr RATE \
 #       [--start MODEL] [--batch 8] [--accum 1] [--save-steps 50] [--score dev|test] [--no-setup] [--keep-weights] \
-#       [--keep-in-s3] [--audio-from-s3] \
+#       [--keep-in-s3 [--keep-checkpoints]] [--audio-from-s3] \
 #       [--terminate INSTANCE_ID]
 #   infra/aws/train-job.sh ... --arm gates-NAME --gates-only
 #   infra/aws/train-job.sh --ip IP --run mcfrs-asr-N --commit COMMIT --build NAME --arm NAME --serve-only \
@@ -47,6 +47,12 @@
 #               on the Mac from the project's profile and sent on standard input (never
 #               written on the instance, never in a command line). Its size is compared
 #               on both sides before the instance's copy is deleted
+#   --keep-checkpoints with --keep-in-s3: save a checkpoint at every evaluation and keep them all (ADR 0017:
+#               learning curves read afterwards). Each is recorded with its hashes (checkpoints.json, which
+#               goes home with the results); after the last checkpoint is kept, the earlier ones are copied
+#               to the bucket one at a time, and each is deleted from the instance only once its size there
+#               is its size here. All of it is secondary: a checkpoint that could not be archived is said
+#               and the arm stands, exit 0. Without room on the instance the arm keeps its last step only
 #   --audio-from-s3 when the instance lacks the audio, pull it there from the raw bucket
 #               (clips/label/, put there by infra/pi/backup.sh) with a one-hour credential
 #               sent the same way, so it does not pass through the Mac. If the bucket
@@ -124,6 +130,9 @@ CLONE=https://github.com/velezf/mcfrs-dispatch-transcribe
 STARTS='qwen3-asr-p25-0.6b qwen3-asr-0.6b qwen3-asr-1.7b'    # the Qwen models setup-gpu.sh fetches; a test keeps them equal
 JOB_LABEL=/home/ubuntu/job/label                   # the build's --audio-prefix, less the last slash
 FREE_GB=15                                         # least free disk before training
+CKPT_TENTHS=32                                     # tenths of a GB asked for each float32 checkpoint of a 0.6B model (3.15 GB in the bucket)
+RESERVE_GB=36                                      # under this, an arm that stays on the instance gives up what was not archived:
+                                                   # the next arm that keeps six checkpoints asks for 35
 PORT=18020                                         # engine-checkpoint.json
 MAX_TOKENS=512                                     # engine-checkpoint.json, --max-new-tokens
 BUCKET=mcfrs-transcribe-labels                     # as LABELS_BUCKET in infra/pi/backup.sh
@@ -131,9 +140,9 @@ RAW_BUCKET=mcfrs-transcribe-raw-data               # as RAW_BUCKET in infra/pi/b
 PROFILE=${MCFRS_AWS_PROFILE:-mcfrs-transcribe}     # the project's profile on the Mac
 HERE=$(cd "$(dirname "$0")" && pwd)
 IP= RUN= COMMIT= BUILD= ARM= FREEZE= WEIGHTS= STEPS= SEED= LR= BATCH=8 ACCUM=1 SAVE=50 SCORE=dev START=qwen3-asr-p25-0.6b
-SETUP=1 SETUP_ONLY=0 GATES_ONLY=0 KEEP=0 KEEP_S3=0 AUDIO_S3=0 TERMINATE= SHARE=
+SETUP=1 SETUP_ONLY=0 GATES_ONLY=0 KEEP=0 KEEP_S3=0 AUDIO_S3=0 TERMINATE= SHARE= KEEP_ALL=0
 SERVE_ONLY=0 ENGINE= MODEL= CORPUS= CONTEXT= ENTRY_PORT= ENTRY_MODEL= ENTRY_CONTEXT= ENTRY_SCORES=1 MODEL_DIR= SPEC_MODEL=
-usage() { sed -n '2,115p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,124p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --no-setup) SETUP=0; shift; continue ;;
@@ -142,6 +151,7 @@ while [ $# -gt 0 ]; do
     --serve-only) SERVE_ONLY=1; shift; continue ;;
     --keep-weights) KEEP=1; shift; continue ;;
     --keep-in-s3) KEEP_S3=1; shift; continue ;;
+    --keep-checkpoints) KEEP_ALL=1; shift; continue ;;
     --audio-from-s3) AUDIO_S3=1; shift; continue ;;
   esac
   [ $# -ge 2 ] || usage
@@ -200,7 +210,7 @@ if [ "$SETUP_ONLY" = 0 ]; then
   [[ "$BUILD" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || usage
   [[ "$ARM" =~ ^[a-z0-9][a-z0-9-]*$ ]] || usage
   if [ "$SERVE_ONLY" = 1 ]; then                     # no training option, and what is served stated whole
-    [ "$GATES_ONLY$KEEP$KEEP_S3" = 000 ] && [ -z "$FREEZE$WEIGHTS$STEPS$SEED$LR" ] || usage
+    [ "$GATES_ONLY$KEEP$KEEP_S3$KEEP_ALL" = 0000 ] && [ -z "$FREEZE$WEIGHTS$STEPS$SEED$LR" ] || usage
     [[ "$ENGINE" =~ ^[a-z0-9][a-z0-9.-]*$ ]] && serve_entry "$ENGINE" || usage
     if [ -n "$ENTRY_MODEL" ]; then
       [ -z "$MODEL" ] || usage                       # the entry names its model: a second one would not be served
@@ -225,6 +235,7 @@ if [ "$SETUP_ONLY" = 0 ]; then
     [ "$FREEZE" = audio ] || [ "$FREEZE" = audio+projector ] || [ "$FREEZE" = none ] || usage
     [ "$WEIGHTS" = bf16 ] || [ "$WEIGHTS" = fp32 ] || usage
   fi
+  [ "$KEEP_ALL" = 0 ] || { [ "$KEEP_S3" = 1 ] && [ "$GATES_ONLY" = 0 ]; } || usage     # a trained arm whose last checkpoint is kept
   [[ "$START" =~ ^[a-z0-9][a-z0-9.-]*$ ]] || usage
   case " $STARTS " in *" $START "*) ;; *) usage ;; esac
   [ "$SCORE" = dev ] || [ "$SCORE" = test ] || usage
@@ -421,7 +432,24 @@ if [ "$SERVE_ONLY" = 1 ]; then
 fi
 
 step "train $ARM from $START: freeze $FREEZE, weights $WEIGHTS, $STEPS steps, seed $SEED, lr $LR, batch $BATCH, accumulation $ACCUM"
-long "rm -rf ~/train/$ARM $OUT && mkdir -p ~/train $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN arm $ARM commit $COMMIT start $START build $BUILD freeze $FREEZE weights $WEIGHTS steps $STEPS seed $SEED lr $LR batch $BATCH accum $ACCUM save_steps $SAVE scored $SCORE' > $OUT/arm.txt && { df -h ~; nvidia-smi; } > $OUT/machine.txt 2>&1; env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/train_qwen.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --freeze $FREEZE --weights $WEIGHTS --max_steps $STEPS --seed $SEED --model_path $START_MODEL --train_file $B/train.jsonl --eval_file $B/dev.jsonl --output_dir ~/train/$ARM --batch_size $BATCH --grad_acc $ACCUM --lr $LR --save_steps $SAVE --save_total_limit 2 > $OUT/train.log 2>&1" \
+# Every checkpoint, for learning curves read afterwards (ADR 0017), only where the disk has the room: the
+# arm itself comes first, so without the room it trains as any other and says so.
+LIMIT=2 KEEPWORD=
+if [ "$KEEP_ALL" = 1 ]; then
+  CKPTS=$((STEPS / SAVE))
+  ROOM=$((FREE_GB + (CKPTS * CKPT_TENTHS + 9) / 10))
+  if [ "$START" = qwen3-asr-1.7b ]; then
+    echo "CHECKPOINTS NOT RETAINED: the room is reckoned for a 0.6B model; $ARM keeps its last step only"
+    KEEP_ALL=0
+  elif ask "[ \$(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) -ge $ROOM ]"; then
+    LIMIT=$CKPTS KEEPWORD=" --keep_checkpoints"
+    step "all $CKPTS checkpoints of $ARM are saved and kept until archived ($ROOM GB free was asked for)"
+  else
+    echo "CHECKPOINTS NOT RETAINED: under $ROOM GB is free on the instance; $ARM keeps its last step only"
+    KEEP_ALL=0
+  fi
+fi
+long "rm -rf ~/train/$ARM $OUT && mkdir -p ~/train $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN arm $ARM commit $COMMIT start $START build $BUILD freeze $FREEZE weights $WEIGHTS steps $STEPS seed $SEED lr $LR batch $BATCH accum $ACCUM save_steps $SAVE scored $SCORE' > $OUT/arm.txt && { df -h ~; nvidia-smi; } > $OUT/machine.txt 2>&1; env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/train_qwen.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --freeze $FREEZE --weights $WEIGHTS --max_steps $STEPS --seed $SEED --model_path $START_MODEL --train_file $B/train.jsonl --eval_file $B/dev.jsonl --output_dir ~/train/$ARM --batch_size $BATCH --grad_acc $ACCUM --lr $LR --save_steps $SAVE --save_total_limit $LIMIT$KEEPWORD > $OUT/train.log 2>&1" \
   || die_late "training (train.log)"
 ask "cd ~/mcfrs-dispatch-transcribe && $CHECKS trainlog $OUT/train.log --freeze $FREEZE --steps $STEPS --seed $SEED --weights $WEIGHTS" \
   || die_late "the training log does not show this arm finished as stated"
@@ -437,6 +465,12 @@ ask "$(scored $SC/runs/$RUN.$ARM)" \
   || die_late "not every transcript has its token scores (out/<clip>.scores.json)"
 long "cd ~/mcfrs-dispatch-transcribe && env -u LD_LIBRARY_PATH ~/asr/venv-qwen/bin/python infra/aws/token_ceiling.py ~/train/$ARM/checkpoint-$STEPS $SC/runs/$RUN.$ARM --limit $MAX_TOKENS > $OUT/ceiling.txt 2>&1" \
   || die_late "counting transcripts at the token limit (ceiling.txt)"
+
+if [ "$KEEP_ALL" = 1 ]; then
+  step "record every checkpoint of $ARM: its files, sizes, hashes and the time it was written (checkpoints.json)"
+  long "cd ~/mcfrs-dispatch-transcribe && python3 infra/aws/checkpoint_record.py ~/train/$ARM --out $OUT/checkpoints.json > $OUT/checkpoints.log 2>&1" \
+    || echo "CHECKPOINT RECORD FAILED (checkpoints.log): reported, the arm stands"
+fi
 
 step "results back"
 copy_back() {
@@ -471,6 +505,48 @@ if [ "$KEEP_S3" = 1 ]; then
     echo "CHECKPOINT NOT KEPT in $DEST: the results are safe on the Pi; the weights are still on the instance, which is left up until its time cap."
     exit 4
   fi
+fi
+if [ "$KEEP_ALL" = 1 ]; then
+  # Secondary to the arm: its results are on the Pi and its last checkpoint is kept. Whatever happens here is
+  # reported and changes neither. One checkpoint at a time; each is deleted from the instance only once its
+  # size in the bucket is its size here.
+  step "archive the earlier checkpoints of $ARM, one at a time"
+  archived= failed=
+  n=$SAVE
+  while [ "$n" -lt "$STEPS" ]; do
+    DEST="s3://$BUCKET/checkpoints/$RUN/$ARM/checkpoint-$n/"
+    ok=0 here= there=
+    if creds=$(aws sts get-session-token --profile "$PROFILE" --duration-seconds 3600 --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text); then
+      if printf '%s\n' "$creds" | tr '\t' '\n' \
+          | bk "read -r A; read -r S; read -r T; export AWS_ACCESS_KEY_ID=\$A AWS_SECRET_ACCESS_KEY=\$S AWS_SESSION_TOKEN=\$T AWS_DEFAULT_REGION=us-east-1; aws s3 cp --recursive --only-show-errors ~/train/$ARM/checkpoint-$n $DEST"; then
+        there=$(bk "find ~/train/$ARM/checkpoint-$n -type f -exec cat {} + | wc -c" </dev/null | tr -dc 0-9)
+        here=$(aws s3 ls "$DEST" --recursive --summarize --profile "$PROFILE" --region us-east-1 | awk '/Total Size/ {print $3}')
+        [ -n "$there" ] && [ "$there" -gt 0 ] && [ "$there" = "$here" ] && ok=1
+      fi
+    fi
+    unset creds
+    if [ "$ok" = 1 ]; then
+      archived="$archived $n"
+      echo "checkpoint-$n archived: $here bytes in $DEST"
+      bk "rm -rf ~/train/$ARM/checkpoint-$n" </dev/null || echo "checkpoint-$n is archived but could not be deleted from the instance"
+    else
+      failed="$failed $n"
+      echo "CHECKPOINT NOT ARCHIVED: checkpoint-$n of $ARM (instance ${there:-?} bytes, bucket ${here:-?}); reported, the arm stands"
+    fi
+    n=$((n + SAVE))
+  done
+  echo "checkpoints archived:${archived:- none}${failed:+; NOT ARCHIVED:$failed}"
+  if [ -n "$failed" ] && [ "$KEEP" = 1 ]; then       # this arm's folder stays: what was not archived stays only while there is room
+    gone=
+    for n in $failed; do gone="$gone checkpoint-$n"; done
+    bk "[ \$(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) -ge $RESERVE_GB ] || { cd ~/train/$ARM && rm -rf$gone && echo removed; }" </dev/null | grep -q removed \
+      && echo "under $RESERVE_GB GB was free: the checkpoints not archived were removed from the instance"
+  fi
+  list() { echo "$*" | tr ' ' ','; }
+  # shellcheck disable=SC2086
+  printf '{"arm": "%s", "bucket": "s3://%s/checkpoints/%s/%s/", "archived": [%s], "not_archived": [%s], "at": "%s"}\n' \
+      "$ARM" "$BUCKET" "$RUN" "$ARM" "$(list $archived)" "$(list $failed)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    | pi "cat > $PI_LABEL/train-runs/$RUN/$ARM.archive.json" || echo "the archive's record could not be written on the Pi"
 fi
 if [ "$KEEP" = 0 ]; then
   bk "rm -rf ~/train/$ARM" </dev/null || echo "the arm's checkpoints could not be deleted from the instance"
