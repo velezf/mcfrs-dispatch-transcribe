@@ -1884,6 +1884,19 @@ By number:
       whether the lean favors arms that start from the drafting engine's own family over
       arms that do not (M1, M2): ADR 0016, Q11.
     - The tool stays in the repository, unused (`mcfrs_transcribe/blind_check.py`).
+  - **Action 5, the short-speech set, is corrected from a draft** (Frank, 2026-12-21: the
+    requirement to type from the audio alone went with the blind check). `short-set bring
+    --transcripts` brings each engine's transcript with a waiting call, and the plain merge
+    then drafts it like any held-out call (action 15).
+    - *What it means:* the set's gold leans toward its draft as the other held-out gold does.
+      The draw is unchanged, so which calls are heard is still no engine's choice.
+    - *What Claude adds:* an engine can write words on a call without speech, and the merge
+      may keep them, so a draft with words is not by itself a sign of speech; the reading
+      counts calls a person found words in.
+    - *That day:* the merge drafted the 40 calls then waiting, all with words. All 40 were
+      saved with words, 29 as the draft stood and 11 edited, and with the 4 heard before
+      without a draft the set was whole. The 8 calls of the draw whose gold has no words
+      were heard on 2026-12-17, before the draw.
 - **After those:** 14, then 10, 11, 18 and 17.
 - **Open:** 12, whether a paper is a goal.
 
