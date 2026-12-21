@@ -350,8 +350,13 @@ finish() {
 }
 
 if [ "$GATES_ONLY" = 1 ]; then
+  # The launcher's own tests that need the training environment (Frank, 2026-12-21: a preflight, before any gate).
+  # "OK" alone on a line: a run in which a test was skipped prints "OK (skipped=N)" and is no pass.
+  step "preflight: the launcher's own tests on this machine (preflight.log)"
+  long "rm -rf $OUT && mkdir -p $OUT && cd ~/mcfrs-dispatch-transcribe && env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python -m unittest bakeoff.tests.test_weight_movement bakeoff.tests.test_gate_tools > $OUT/preflight.log 2>&1 && grep -qx OK $OUT/preflight.log" \
+    || die_late "a preflight test failed or was skipped (preflight.log): no gate was run"
   step "gates on the real model $START: freeze $FREEZE, weights $WEIGHTS, batch $BATCH"
-  long "rm -rf $OUT && mkdir -p $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN gates $ARM commit $COMMIT start $START build $BUILD freeze $FREEZE weights $WEIGHTS batch $BATCH${SHARE:+ memory share $SHARE}' > $OUT/arm.txt && env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/rehearsal_gates.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --model $START_MODEL --train $B/train.jsonl --freeze $FREEZE --weights $WEIGHTS --batch $BATCH${SHARE:+ --memory-share $SHARE} --json $OUT/gates.json > $OUT/gates.log 2>&1" \
+  long "mkdir -p $OUT && cd ~/mcfrs-dispatch-transcribe && echo 'run $RUN gates $ARM commit $COMMIT start $START build $BUILD freeze $FREEZE weights $WEIGHTS batch $BATCH${SHARE:+ memory share $SHARE}' > $OUT/arm.txt && env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python infra/aws/rehearsal_gates.py --script ~/asr/Qwen3-ASR/finetuning/qwen3_asr_sft.py --model $START_MODEL --train $B/train.jsonl --freeze $FREEZE --weights $WEIGHTS --batch $BATCH${SHARE:+ --memory-share $SHARE} --json $OUT/gates.json > $OUT/gates.log 2>&1" \
     || die_late "a gate failed, or could not run (gates.log)"
   step "the gates' numbers back"
   copy_back() {

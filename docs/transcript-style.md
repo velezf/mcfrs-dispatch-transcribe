@@ -76,7 +76,9 @@ reason to write something that was not said.
 5. "respond on" and the talkgroup, usually 7 Alpha 1. On a routine response
    the words are "proceed on" (Frank, 2026-12-08);
 6. "box area" and its number: two to four digits, sometimes with "dash" and one
-   more digit ("box area 26 dash 1");
+   more digit ("box area 26 dash 1"). Write what was said: "25 dash 1", "251" and
+   "2501" are one box, and the scorer counts them as one (Frank, 2026-12-21;
+   `mcfrs_transcribe/score.py`, `same_box`);
 7. the time of day, four digits, with no seconds. It is the last thing said.
 
 - **The box area and the time are two numbers.** Said one after the other

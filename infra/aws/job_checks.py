@@ -13,6 +13,7 @@ which is how the job runs it on the Pi without depending on the Pi's checkout.
         empty transcript counts (the model wrote nothing); a missing one does not.
 
     job_checks.py trainlog LOG --freeze audio|audio+projector|none --steps N --seed N --weights bf16|fp32
+    job_checks.py schedule TRAINER_STATE --lr RATE --steps N [--warmup SHARE]
         The launcher's own lines in a training log say this arm: padding, weights, the freeze
         by its name, that the trainer divides the loss over accumulated batches, the attention
         path the model reported (ADR 0015 F18 to F20), steps and seed, and the whole
@@ -24,6 +25,7 @@ Exit 0 when the check holds, 1 with the reason on standard error when it does no
 import argparse
 import hashlib
 import json
+import math
 import os
 import sys
 
@@ -111,6 +113,36 @@ def trainlog(path, freeze, steps, seed, weights):
     print("training log ok: %s" % next(line for line in ours if "changed from the start" in line))
 
 
+WARMUP = 0.02                 # the script's default --warmup_ratio at the pinned commit; its --lr_scheduler_type is linear
+
+
+def schedule(path, lr, steps, warmup=WARMUP):
+    """The rates a run's trainer logged are the recipe's: a linear warmup over `warmup` of
+    the steps, then linear to zero at the last step, from the stated rate. The trainer logs
+    at step n the rate of the step before it. A logged rate may be a step and a half of
+    the schedule away, no more: that forgives a rounding of the warmup and tells a cosine,
+    a constant, another rate or another length apart."""
+    try:
+        with open(path) as f:
+            state = json.load(f)
+    except (OSError, ValueError) as e:
+        raise Failed("no trainer state (%s)" % e)
+    logged = [(e["step"], e["learning_rate"]) for e in state.get("log_history", []) if "learning_rate" in e]
+    if not logged:
+        raise Failed("%s logged no learning rate: the schedule is not judged" % path)
+    if state.get("max_steps") != steps:
+        raise Failed("%s ran %r steps, not the %d this arm states" % (path, state.get("max_steps"), steps))
+    warm = max(1, math.ceil(warmup * steps))
+    slack = 1.5 * lr / max(1, steps - warm)
+    for n, rate in logged:
+        s = n - 1
+        want = lr * (s / warm if s < warm else (steps - s) / max(1, steps - warm))
+        if abs(rate - want) > slack:
+            raise Failed("at step %d the rate was %.4g, and warmup %d of %d steps then linear to zero from %g gives %.4g"
+                         % (n, rate, warm, steps, lr, want))
+    print("schedule ok: warmup %d of %d steps, then linear to zero from %g; %d logged rates agree" % (warm, steps, lr, len(logged)))
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="job_checks.py")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -127,9 +159,16 @@ def main(argv=None):
     g.add_argument("--steps", required=True, type=int)
     g.add_argument("--seed", required=True, type=int)
     g.add_argument("--weights", required=True, choices=("bf16", "fp32"))
+    s = sub.add_parser("schedule")
+    s.add_argument("state")
+    s.add_argument("--lr", required=True, type=float)
+    s.add_argument("--steps", required=True, type=int)
+    s.add_argument("--warmup", type=float, default=WARMUP)
     a = p.parse_args(argv)
     try:
-        if a.cmd == "build":
+        if a.cmd == "schedule":
+            schedule(os.path.expanduser(a.state), a.lr, a.steps, a.warmup)
+        elif a.cmd == "build":
             build(os.path.expanduser(a.folder), a.prefix, a.score)
         elif a.cmd == "transcripts":
             transcripts(os.path.expanduser(a.manifest), os.path.expanduser(a.folder))

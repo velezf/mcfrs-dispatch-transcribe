@@ -449,6 +449,24 @@ class TestTrainJob(unittest.TestCase):
         self.assertTrue(any("train-runs && tar" in c for c in cmds))             # the numbers come home
         self.assertTrue(any("md5sum" in c for c in cmds))
 
+    def test_the_launchers_own_tests_run_on_the_machine_before_its_gates_and_a_failure_stops_there(self):
+        # Frank, 2026-12-21: the two tests that need the training environment are a preflight, not an errand.
+        # They had never run on a GPU (docs/RESUME.md); a session's first step is a gate, so they run there.
+        code, out, calls = self.job(*with_value(ARGS, "--arm", "gates-fp32"), "--gates-only")
+        self.assertEqual(code, 0, out)
+        cmds = [c["cmd"] for c in calls]
+        pre = next(c for c in cmds if "bakeoff.tests.test_weight_movement" in c)
+        for piece in ("env -u LD_LIBRARY_PATH ~/asr/venv-train/bin/python -m unittest", "bakeoff.tests.test_gate_tools",
+                      "> ~/job/out/mcfrs-asr-1/gates-fp32/preflight.log"):
+            self.assertIn(piece, pre)
+        self.assertLess(cmds.index(pre), cmds.index(next(c for c in cmds if "rehearsal_gates.py" in c)))
+        self.assertIn("preflight", out)
+        self.log.unlink()                                               # the fake's log is one file for the whole test
+        code, out, calls = self.job(*with_value(ARGS, "--arm", "gates-fp32"), "--gates-only", FAKE_FAIL="bakeoff.tests.test_weight_movement")
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("GATES OK", out)
+        self.assertEqual([c for c in calls if "rehearsal_gates.py" in c["cmd"]], [])      # no gate after a failed preflight
+
     def test_a_gate_may_be_given_another_share_of_the_card_and_only_a_gate(self):
         # ADR 0016: the 1.7B model's fixed part is over four fifths of the card; its gate states nine tenths
         code, out, calls = self.job(*with_value(ARGS, "--arm", "gates-m2"), "--gates-only", "--memory-share", "0.9")

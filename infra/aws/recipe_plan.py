@@ -174,6 +174,7 @@ GATE_REF, GATE_M2 = "gates-ref", "gates-m2"
 LADDER = (8, 4, 2)                     # `first`: the batches the 1.7B model's gate is run at; M2 trains at the largest that passed
 
 # What stage 0 serves: entries of infra/aws/engines-stage0.json, as train-job.sh --serve-only names them.
+AGAIN = "a0-s1-again"                              # a0-s1's checkpoint served a second time, right after it is trained
 RUN1, RUN2, PLAIN = "run1", "run2", "plain"        # the model as it is, twice; and once without token scores
 WITH_TEN, WITH_ROSTER, LANGUAGE_OPEN = "context-ten", "context-roster", "language-open"
 S1, S2 = "s1-qwen3-asr-0.6b", "s2-qwen3-asr-1.7b"  # the stock models: these entries name their own model
@@ -521,9 +522,10 @@ def stage0(s):
     yield serve_step(s, "s5-windows-06b", S5_SMALL, words=" --optional --needs s1-stock-06b")
     yield "# s5-windows-17b: S5, S2 with the encoder's windows applied. It runs only if S2 did."
     yield serve_step(s, "s5-windows-17b", S5_LARGE, words=" --optional --needs s2-stock-17b")
-    yield ("# S5's rule (section 4): if either stock model with the windows beats itself without them by more than the "
-           "floor, M1 and M2 train with the windows applied, decided before stage 1 starts. The driver does not check "
-           "this, and train-job.sh has no option that trains with the windows.")
+    yield ("# S5 is measured here and decides nothing about how this session trains: its rule for training is deferred "
+           "(ADR 0015, \"Amended 2026-12-21, before the run\"). Nothing can train with the windows applied, so M1 and M2 "
+           "train with full attention whatever S5 shows, and are read as such. If either stock model with the windows "
+           "beats itself without them by more than the floor, training with them is an arm of a later round.")
     steps, readings = cut_probe(s, "b0", RUN1, P25)
     yield "# probe-cut-b0: the probe on B0 with the audio cut at half and at three quarters. Is anything written past the cut?"
     yield from steps + readings
@@ -688,18 +690,20 @@ def plan(run, stats, m2_min=M2_MIN, m2=None, ten=None, roster=ROSTER, given=None
              for arm, a in recipes.items() if arm != "m2"]
     more = [train_step(train_line("a0-s%d" % seed, run, recipes["a0"], seed), train_minutes(recipes["a0"], m2_min))
             for seed in SEEDS[1:]]
-    after = list(after_a0(s, "a0-s1/checkpoint-%d" % recipes["a0"]["steps"]))
+    checkpoint = "a0-s1/checkpoint-%d" % recipes["a0"]["steps"]
+    again = [serve_step(s, AGAIN, RUN1, checkpoint, words=" --optional --needs a0-s1")]
+    after = list(after_a0(s, checkpoint))
     last = [train_step(train_line("m2-s1", run, recipes["m2"], 1, takes_m2), m2_min)]
-    steps = gates + steps_of(zero) + first + more + steps_of(after) + last
+    steps = gates + steps_of(zero) + first[:1] + again + first[1:] + more + steps_of(after) + last
 
     minutes = lambda some: sum(step.minutes for step in steps_of(some))
     setup = SETUP_MIN + minutes(gates)
-    total = setup + minutes(zero) + minutes(first + more) + minutes(after) + m2_min
+    total = setup + minutes(zero) + minutes(first + more) + minutes(again) + minutes(after) + m2_min
     yield ("# %s, ADR 0015 section 4: %d steps for one g6e.xlarge session, about %d minutes: by the timings of 2026-12-15 "
            "where there are any, by guesses elsewhere" % (run, len(steps), round(total)))
     yield ("#   setup and gates %d; stage 0 %d by its steps, against the %d ADR 0015 gives all of it; stage 1 without M2 %d; "
            "what is repeated on A0 %d; M2 %d, an estimate until its gate has run"
-           % (setup, round(minutes(zero)), STAGE0_MIN, round(minutes(first + more)), round(minutes(after)), m2_min))
+           % (setup, round(minutes(zero)), STAGE0_MIN, round(minutes(first + more)), round(minutes(again + after)), m2_min))
     yield ("#   about $%.2f at $%.3f an hour. Every launch is Frank's to approve, with a cap above this estimate"
            % (total / 60 * DOLLARS_AN_HOUR, DOLLARS_AN_HOUR))
     yield low(stats)
@@ -720,7 +724,13 @@ def plan(run, stats, m2_min=M2_MIN, m2=None, ten=None, roster=ROSTER, given=None
     yield from lines_of(zero)
     yield ("# Stage 1: %d runs. Seed 1 of every arm, then the reference's other seeds. Each arm is compared with a0-s1."
            % (len(first + more) + 1))
-    yield from lines_of(first + more)
+    yield from lines_of(first[:1])
+    yield ("# %s: a0-s1's checkpoint transcribed a second time, served as b0-1 is, before any other arm: the same "
+           "checkpoint under the same conditions (ADR 0016, Q4). It is optional, so it stops nothing, and it comes here "
+           "so that the cap cuts an arm sooner than this control. On the Pi; no output and exit 0 means the same bytes:" % AGAIN)
+    yield same_bytes(s, "a0-s1", AGAIN)
+    yield from lines_of(again)
+    yield from lines_of(first[1:] + more)
     yield from lines_of(after)
     yield ("# M2 last: its time is an estimate, so nothing waits behind it. It runs only if %s passed. m2-s1 is optional: "
            "if it fails while it trains, what ran before it is on the Pi and the instance is still ended." % GATE_M2)

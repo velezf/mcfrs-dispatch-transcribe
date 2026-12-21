@@ -84,6 +84,31 @@ def test_box_area_and_time_are_judged_only_where_the_gold_has_them():
     assert score.score_call(dash, {}, dash.replace(" dash 1", "")).box is False
 
 
+def _box_right(gold_form, hyp_form):
+    gold = GOOD.replace("box area 0812", "box area " + gold_form)
+    return score.score_call(gold, {}, GOOD.replace("box area 0812", "box area " + hyp_form)).box
+
+
+def test_a_box_area_is_right_when_it_is_said_the_same_way_whatever_its_written_form():
+    # Frank, 2026-12-21 (ADR 0015 action 9): a dispatcher says a box as its two numbers, and a label may
+    # write it with a dash, as the digits said, or whole.
+    for gold, hyp in (("251", "2501"), ("2501", "251"), ("25 dash 1", "251"), ("251", "25 dash 1"),
+                      ("25 dash 1", "2501"), ("812", "0812"), ("0812", "812"), ("0501", "51"), ("0501", "501"),
+                      ("26 dash 12", "2612"), ("2510", "2510")):
+        assert _box_right(gold, hyp) is True, (gold, hyp)
+
+
+def test_two_boxes_written_whole_are_the_same_only_when_they_are_the_same_number():
+    # "0251" and "2501" can both be said "two five one"; written whole they are two boxes.
+    for gold, hyp in (("2501", "0251"), ("25 dash 1", "0251"), ("0812", "0813"), ("2501", "2510")):
+        assert _box_right(gold, hyp) is False, (gold, hyp)
+
+
+def test_a_short_form_that_no_reading_of_the_other_gives_is_wrong():
+    for gold, hyp in (("251", "252"), ("251", "2510"), ("25 dash 1", "25 dash 2"), ("26", "2601"), ("812", "0821")):
+        assert _box_right(gold, hyp) is False, (gold, hyp)
+
+
 # --- a box area or a time the gold does not have (ADR 0015 R6) -----------------------------
 
 RETURN = "Medic 708, you can return"
@@ -115,9 +140,11 @@ def test_a_time_added_after_a_gold_that_stops_at_the_box_area_is_a_false_time():
 def test_a_box_area_of_four_digits_at_the_end_is_not_a_false_time():
     gold = "Medic 708 respond, box area 812"
     s = score.score_call(gold, {}, "Medic 708 respond, box area 0812")
-    assert (s.box, s.false_time) == (False, False)               # it is counted once, as a box area
+    assert (s.box, s.false_time) == (True, False)                # it is counted once, as a box area: the gold's, written whole
     s = score.score_call(gold, {}, "Medic 708 respond. Box area, 0812.")
-    assert (s.box, s.false_time) == (False, False)
+    assert (s.box, s.false_time) == (True, False)
+    s = score.score_call(gold, {}, "Medic 708 respond, box area 0813")
+    assert (s.box, s.false_time) == (False, False)               # another box, and still no time
     s = score.score_call(RETURN, {}, RETURN + ", box area 0812")
     assert (s.false_box, s.false_time) == (True, False)
 
