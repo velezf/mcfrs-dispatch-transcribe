@@ -13,20 +13,52 @@ The session's folders:
 
 ## 1. As soon as the driver has written `DONE`
 
-- [ ] **`infra/status.sh`:** nothing alive on AWS. If the driver ended on a failed step, the
+- [x] (2026-12-22) **`infra/status.sh`:** nothing alive on AWS. If the driver ended on a failed step, the
       instance is left up until its cap: take its logs, then end it.
-- [ ] **Read `DONE`, `state.log` and `watch.log`:** which steps ran, which were skipped for
+- [x] (2026-12-22) **Read `DONE`, `state.log` and `watch.log`:** which steps ran, which were skipped for
       time, which failed and were passed over, which arms kept every checkpoint.
-- [ ] **The watch's wrap-up, each part checked and not assumed** (none of it had run for real
+- [x] (2026-12-22) **The watch's wrap-up, each part checked and not assumed** (none of it had run for real
       before): `status-after.txt`; `manifest-final.json` and its `.out` (any `DISCREPANCY`);
       the backup's last line, "Both buckets match the Pi." If the backup did not run, run it.
-- [ ] **The Mac's session folder into the run's folder on the Pi,** as `mac-session/`, after
+- [x] (2026-12-22: 78 files, every hash equal on both sides; not yet in a backup) **The Mac's session folder into the run's folder on the Pi,** as `mac-session/`, after
       the final manifest is made (Frank, 2026-12-22). The GPU and power samples (`gpu.csv`)
       exist nowhere else and the Mac has no backup of its own. `run_manifest.py --results`
       reads folders by the plan's step names, so a folder of that name is passed over.
-- [ ] **The checkpoints in the bucket:** one last checkpoint for every trained arm that ran;
+- [x] (2026-12-22: 47 checkpoints, 13 files each; six for each of the seven arms, as their `.archive.json` say) **The checkpoints in the bucket:** one last checkpoint for every trained arm that ran;
       for an arm that kept all six, its `checkpoints.json` and `<arm>.archive.json` on the Pi
       agree with what the bucket lists.
+
+### As it ended, 2026-12-22
+
+`FINISHED` at 13:59 Eastern, instance ended, 41 of 42 steps passed. The account has to say each of these:
+
+- **`m2-s1` failed and was passed over:** out of memory at its third optimizer step (41.6 GB
+  allocated by PyTorch on a 44.4 GB card, 1.9 GB more reserved and unusable). Its gate had passed
+  that morning at 39.3 GB against a limit of 40.0. Logs: `m2-s1.failed` on the Pi. The 1.7B arm
+  has no trained result; A1, its control, stands alone.
+- **The cap was moved during the session** (Frank, 08:57 Eastern: the session may be extended;
+  completing the run comes first), from 420 minutes to 16:28 Eastern. A running driver cannot be
+  given a new cap, so the first driver was ended during the last probe of stage 0 and a second
+  one ran the rest (`extend.sh`, `extend.log`, `plan-rest.txt` in the session folder). One line
+  of `state.log`, for `probe-noise-s3-roster`, is written by that script and says so. The
+  session ended at 13:53, the minute the first cap would have fallen. What the move bought: all
+  seven arms kept every checkpoint, where under the first cap each started with less time left
+  than it asks for, and the last steps were not cut.
+- **`launch.json` and the manifests still say 420 minutes.**
+- **The GPU samples are in two files,** `gpu-part1.csv` (to 10:08) and `gpu.csv` (from 10:08),
+  and so are the CPU samples. The last minute, `m2-s1`'s failure, was never pulled.
+- **The Mac was on battery four times** (07:44 to 08:38, 09:33, 11:10, 11:55 to 12:45) and lost
+  its network once, from 09:46 to 09:54, when its Wi-Fi changed band. The step then running
+  (`probe-cut50-s3-roster`) waited and passed, in 17 minutes. No step failed for it.
+- **`lg-s1` took 35 minutes:** recording its six checkpoints' hashes read the instance's disk at
+  about 5 MB/s for 19 minutes, where `a0-s1`'s took 77 seconds at about 127 MB/s. Not explained.
+- **The final manifest names 5 discrepancies, each read and none a departure from the plan:**
+  `b0-saved` logs no learning rate, being one step; `l1-s1`, `l2-s1`, `l3-s1` and `a1-s1` save
+  their last step only, so the trainer's `save_steps` is their step count by design, and each
+  was evaluated at the planned steps. The watch announced the first of these under `a0-s1`'s
+  name; `a0-s1`'s own list is empty.
+- **Step times in `state.log` include the Mac's network and the slow disk step:** for compute,
+  read the instance's clock lines.
 
 ## 2. Before any comparison is read
 
@@ -110,5 +142,16 @@ Each of these needs Frank's word; none is started by this list.
 - [ ] **`infra/pi/backup.sh` copies the three parts and the context files.** Copied by hand on
       2026-12-22 before the launch, to `label/strata/mcfrs-asr-3/` and `label/context/` in the
       labels bucket: seven files, read back with the Pi's hashes.
+- [ ] **`run_manifest.py` holds an arm to the right field:** evaluations to the plan's save steps,
+      and the trainer's `save_steps` only for an arm that keeps every checkpoint; a run too short
+      to log a rate is said to be unjudged without being a discrepancy.
+- [ ] **The watch names the step a discrepancy belongs to,** and counts `a0-s1`'s apart.
+- [ ] **A driver's cap can be moved while it runs** (a file it reads before each step), so that
+      an extension is not a hand-over between two drivers.
+- [ ] **The memory gate predicts training:** it ran one batch three times and read 3 GB under
+      what `m2-s1` then needed. Batches of several shapes, and the allocator's reserve counted.
+- [ ] **The driver pulls the samples once more before it ends the instance,** not after.
+- [ ] **The launch refuses on battery; nothing watches for it afterwards.** The watch could say
+      so, as it says everything else.
 - [ ] **The driver's samples and logs reach the Pi by themselves,** so that the copy of
       section 1 is not a person's to remember.
