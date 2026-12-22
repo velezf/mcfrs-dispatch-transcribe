@@ -28,6 +28,25 @@ The session's folders:
       for an arm that kept all six, its `checkpoints.json` and `<arm>.archive.json` on the Pi
       agree with what the bucket lists.
 
+### After the review, 2026-12-22 (evening)
+
+An independent review of the results is finished: `docs/review-mcfrs-asr-3-2026-12-22.md`. It
+adopts nothing and launches nothing. What it changes here:
+
+- **The account has an addendum that reconciles the two** (Frank: the first version is not
+  corrected), and the results file a key `addendum`. Four differences (the review's section
+  3.7), each checked again from the run's files: the count of transcripts at the token limit
+  (9 were missing), training seconds, the one call without speech with text, the cut probes'
+  reading. No score changed.
+- **Its reading of the candidates is its section 9:** the rule as written names L3 and A1
+  (numbers) and L2 (annotation); the review argues against spending seeds on them and for the
+  stock start and checked silver alone. Frank's to decide; nothing is named here.
+- **Its list of work before any GPU time is its section 11.1** (P1 to P9), and its proposal
+  for a next session its section 11.2. Neither is started by this list. P1 and P9 are items
+  of section 7 below.
+- **One call to hear again:** the dev call marked without speech on which every system writes
+  21 or 22 words (2026-12-15).
+
 ### Sections 2 to 4, 2026-12-22
 
 Done that afternoon, with what Frank asked to be added (secondary readings, marked as such): the
@@ -91,7 +110,7 @@ ADR 0017, "The configuration is verified before a comparison is read".
 - [x] (2026-12-22: no reading changes) **Again without the 17 calls** of that amendment's item 11, and any finding that reads
       differently there is said to.
 - [x] (2026-12-22: 0.37 points of word errors on the full-length calls) **The seed floor** for each measure, from A0's three seeds.
-- [ ] (2026-12-22: the rule's rows are computed and in the account; none is named for confirmation until Frank has reviewed the results) **The candidates,** by ADR 0017's table "What moves an arm on": each with the row that
+- [ ] (2026-12-22: the rule's rows are computed and in the account; the review is finished, its section 9; none is named until Frank says which) **The candidates,** by ADR 0017's table "What moves an arm on": each with the row that
       named it and the floor beside it; at most two for confirmation, in that section's order.
 - [x] (2026-12-22: reported, nothing decided) **Each arm read by its own rule:** L3 (the amendment's item 2); L1, LG, LS and L2 with
       the limits ADR 0017 states for each comparison; M1; M2 against A1; T1.
@@ -121,13 +140,14 @@ ADR 0017, "What is measured for a later reading of compute".
       rehearsals and the first session have.
 - [ ] **ADR 0015 and ADR 0017, "as run";** ADR 0016's questions this session answers (Q1, Q3,
       Q4).
-- [ ] **`docs/RESUME.md`** after `infra/status.sh`, and `~/code/papercuts.md`.
-- [ ] **`docs/eve-of-launch` merged to `main`** with the account, on Frank's approval.
+- [x] (2026-12-22) **`docs/RESUME.md`** after `infra/status.sh`, and `~/code/papercuts.md`.
+- [x] (2026-12-22: `1ff227d`) **`docs/eve-of-launch` merged to `main`** with the account, on Frank's approval.
 
 ## 6. Then
 
 Each of these needs Frank's word; none is started by this list. **Frank, 2026-12-22: no model is
-chosen and no further training starts until the complete results have been reviewed.**
+chosen and no further training starts until the complete results have been reviewed.** The
+review was finished that evening (above); each item still needs his word.
 
 - [ ] **Labeling update 12,** only after the session has ended. More than a day is waiting:
       a cap of 120 minutes (RESUME, "Labeling update 11").
@@ -162,6 +182,8 @@ chosen and no further training starts until the complete results have been revie
       so, as it says everything else.
 - [ ] **The scorer says what was added by hand this time:** substitutions, deletions and insertions
       apart, and how many transcripts are at the limit on new tokens, which can be one arm's whole
-      result (L1: one call, 341 insertions).
+      result (L1: one call, 341 insertions). **Counted from the generated tokens** kept beside each
+      transcript, not from the text on file as `infra/aws/token_ceiling.py` does: that count
+      missed 9 loops in this session (the review's P1).
 - [ ] **The driver's samples and logs reach the Pi by themselves,** so that the copy of
       section 1 is not a person's to remember.

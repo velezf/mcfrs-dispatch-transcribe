@@ -39,7 +39,11 @@ checked silver are from 14:50 that day, and no label was saved in between):
 steps passed; `m2-s1` ran out of memory and has no result. **The account, with every score, is
 `docs/mcfrs-asr-3-2026-12-22.md`; the same as data, `docs/results/mcfrs-asr-3.json`.** It selects
 nothing: by Frank's word of that day no model is chosen and no further training starts until he
-has reviewed the complete results. What is still owed is `docs/after-mcfrs-asr-3.md`. AWS: nothing
+has reviewed the complete results. **An independent review was finished that evening:
+`docs/review-mcfrs-asr-3-2026-12-22.md`**; the account's addendum reconciles the two where they differ
+(the count of transcripts at the token limit above all), with no score changed. It
+names no model either: what is confirmed or trained next is Frank's to say. What is still owed
+is `docs/after-mcfrs-asr-3.md`. AWS: nothing
 alive at 13:59. Backed up at 14:33, both buckets matching the Pi. The labels bucket holds 47
 checkpoints of this run under `checkpoints/mcfrs-asr-3/`. The steps below are the launch as it
 was prepared, and are done.
