@@ -61,10 +61,8 @@ expected, $13.03 at most). In this order:
    `bakeoff.aws terminate`). It writes `watch.log` beside the driver's `state.log` and sends
    macOS notifications.
 5. **When the driver has written `DONE`,** the watch asks AWS what is alive, makes the final
-   manifest on the Pi and runs the backup. Left for a session: the scores in the three parts
-   and without the 17 calls of the amendment's item 11, GPU use by stage, the account as a
-   document with its lessons (then ADR 0015's and 0017's "as run"), papercuts, and labeling
-   update 12.
+   manifest on the Pi and runs the backup. **What is left for a session is one list,
+   `docs/after-mcfrs-asr-3.md`** (written 2026-12-22): work through it in its order.
 
 - **The tag `mcfrs-asr-3-launch` names the commit the session runs** (annotated, on GitHub, no
   release). **Nothing is merged to `main` between the tag and the launch.** This text and ADR
@@ -74,10 +72,7 @@ expected, $13.03 at most). In this order:
   instance), the manifest made on the Pi, and the watch's wrap-up. It was run dry against the
   results of `mcfrs-asr-4` (B0's pair: 23.55 % and 23.55 %) and `mcfrs-asr-2` (a schedule that
   passes). The preflight, the kept checkpoints and their archive have not run on a GPU either.
-- **Owed after the session:** the watch as a tracked script with tests (it enforces a rule of
-  an ADR and lives outside the repository today); `infra/pi/backup.sh` copying the three parts
-  and the context files; the test days' top-up before the final model; a later session that
-  transcribes the kept checkpoints (about 85 minutes and $2.60 by estimate).
+- **Owed after the session:** `docs/after-mcfrs-asr-3.md`, sections 6 and 7.
 
 **2026-12-21, afternoon: `mcfrs-asr-3` is prepared and waits for Frank's word to launch.**
 ADR 0017 is the decision; ADR 0015, "Amended 2026-12-21, before the run", has each condition.
@@ -111,8 +106,7 @@ ADR 0017 is the decision; ADR 0015, "Amended 2026-12-21, before the run", has ea
 - **During the session:** B0's two runs scored as soon as both are back (more than 1 point
   apart stops it), and `job_checks.py schedule` on each trained step, `a0-s1` first. Since that
   night a detached watch does both (above, "NEXT").
-- **After it:** `infra/status.sh`, the backup, the scores in the three parts and without the 17
-  calls of the amendment's item 11, the manifest again with `--results`, and the account.
+- **After it:** `docs/after-mcfrs-asr-3.md`.
 - **The launch is planned for 07:00 Eastern on 2026-12-22** and needs Frank's word on the day.
   What moves an arm on is the table in ADR 0017, "What moves an arm on".
 
