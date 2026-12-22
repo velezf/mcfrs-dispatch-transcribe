@@ -28,6 +28,12 @@ The session's folders:
       for an arm that kept all six, its `checkpoints.json` and `<arm>.archive.json` on the Pi
       agree with what the bucket lists.
 
+### Sections 2 to 4, 2026-12-22
+
+Done that afternoon, with what Frank asked to be added (secondary readings, marked as such): the
+account is `docs/mcfrs-asr-3-2026-12-22.md`. Still open below: naming anything for confirmation,
+the plan's measured times in code, the ADRs' "as run", the merge.
+
 ### As it ended, 2026-12-22
 
 `FINISHED` at 13:59 Eastern, instance ended, 41 of 42 steps passed. The account has to say each of these:
@@ -64,54 +70,54 @@ The session's folders:
 
 ADR 0017, "The configuration is verified before a comparison is read".
 
-- [ ] **The preflight and the reference gate:** the launcher's two tests ran on a GPU for the
+- [x] (2026-12-22: 33 tests OK; the gate passed) **The preflight and the reference gate:** the launcher's two tests ran on a GPU for the
       first time, and the padding check for the first time since its fix (ADR 0016, Q1).
-- [ ] **Each trained step's schedule** (`job_checks.py schedule`), `a0-s1` first, and the
+- [x] (2026-12-22: all twelve on the recipe; the five discrepancies read, none a departure) **Each trained step's schedule** (`job_checks.py schedule`), `a0-s1` first, and the
       manifest's discrepancies. One in `a0-s1` voids every comparison until it is explained.
-- [ ] **B0's pair,** and whether `b0-plain` and `a0-s1-again` are the same bytes as the runs
+- [x] (2026-12-22: 0.00 points apart; all the same bytes) **B0's pair,** and whether `b0-plain` and `a0-s1-again` are the same bytes as the runs
       they repeat (ADR 0016, Q4); `b0-saved` if they are not.
-- [ ] **What only a GPU could show** (RESUME, "The launcher fixes have not run on a GPU"): the
+- [x] (2026-12-22: in the account, "The checks made before any comparison was read"; the window is `n_window_infer` 800, its unit not checked) **What only a GPU could show** (RESUME, "The launcher fixes have not run on a GPU"): the
       attention path each run logged, the window length the server prints when it loads, the
       loss at accumulation 1 and 2 (A1; ADR 0016, Q3), memory with the projector training,
       M2's gate at nine tenths of the card.
 
 ## 3. The scores
 
-- [ ] **Every run of the dev calls in one invocation,** `a0-s1` named first: the command is
+- [x] (2026-12-22: `score.json`, 26 systems) **Every run of the dev calls in one invocation,** `a0-s1` named first: the command is
       the last comment of the session's `plan.txt`. No test call is read or scored.
-- [ ] **In the three parts** (ADR 0015, "Amended 2026-12-21", item 10;
+- [x] (2026-12-22) **In the three parts** (ADR 0015, "Amended 2026-12-21", item 10;
       `corpus/label/strata/mcfrs-asr-3/`), the ranking measure on the full-length calls with
       speech.
-- [ ] **Again without the 17 calls** of that amendment's item 11, and any finding that reads
+- [x] (2026-12-22: no reading changes) **Again without the 17 calls** of that amendment's item 11, and any finding that reads
       differently there is said to.
-- [ ] **The seed floor** for each measure, from A0's three seeds.
-- [ ] **The candidates,** by ADR 0017's table "What moves an arm on": each with the row that
+- [x] (2026-12-22: 0.37 points of word errors on the full-length calls) **The seed floor** for each measure, from A0's three seeds.
+- [ ] (2026-12-22: the rule's rows are computed and in the account; none is named for confirmation until Frank has reviewed the results) **The candidates,** by ADR 0017's table "What moves an arm on": each with the row that
       named it and the floor beside it; at most two for confirmation, in that section's order.
-- [ ] **Each arm read by its own rule:** L3 (the amendment's item 2); L1, LG, LS and L2 with
+- [x] (2026-12-22: reported, nothing decided) **Each arm read by its own rule:** L3 (the amendment's item 2); L1, LG, LS and L2 with
       the limits ADR 0017 states for each comparison; M1; M2 against A1; T1.
-- [ ] **Stage 0:** S1, S2, S3 with ten units and with the roster and again on A0's
+- [x] (2026-12-22) **Stage 0:** S1, S2, S3 with ten units and with the roster and again on A0's
       checkpoint, S4, and S5, which is measured and decides nothing in this session (item 3).
-- [ ] **The probes:** text past a cut, text on noise and on calls without speech, short calls
+- [x] (2026-12-22) **The probes:** text past a cut, text on noise and on calls without speech, short calls
       with words left empty, how many wrong units are on the roster.
-- [ ] **Said beside every score:** it is a screen and one seed adopts nothing; the calls
+- [x] (2026-12-22: in the account's first paragraphs) **Said beside every score:** it is a screen and one seed adopts nothing; the calls
       without speech and the short calls were picked, not sampled; the hash of the gold in
       force; word error rates from before 2026-12-18 are not comparable.
-- [ ] **The backup again once the scores are written** (Frank, 2026-12-22): the watch's backup
+- [x] (2026-12-22, 14:33 Eastern: both buckets match the Pi) **The backup again once the scores are written** (Frank, 2026-12-22): the watch's backup
       runs before they exist.
 
 ## 4. Time, compute and cost
 
 ADR 0017, "What is measured for a later reading of compute".
 
-- [ ] **Minutes by step against the plan's estimate.** Most of stage 0's figures, a
+- [ ] (2026-12-22: measured, in the account and `telemetry.json`; `recipe_plan.py` not changed yet) **Minutes by step against the plan's estimate.** Most of stage 0's figures, a
       checkpoint archive's 7 minutes and the preflight's time were guesses: put the measured
       ones into `infra/aws/recipe_plan.py`.
-- [ ] **GPU use, memory and power by stage,** from `gpu.csv` and each run's clock lines.
-- [ ] **The cost,** and how close the session came to its cap.
+- [x] (2026-12-22: by step, `secondary/telemetry.json`) **GPU use, memory and power by stage,** from `gpu.csv` and each run's clock lines.
+- [x] (2026-12-22: 7.0 hours, about $13.0) **The cost,** and how close the session came to its cap.
 
 ## 5. The record
 
-- [ ] **The account as a document** in `docs/`, with every number, failure and lesson, as the
+- [x] (2026-12-22: `docs/mcfrs-asr-3-2026-12-22.md`, and every count as data in `docs/results/mcfrs-asr-3.json`) **The account as a document** in `docs/`, with every number, failure and lesson, as the
       rehearsals and the first session have.
 - [ ] **ADR 0015 and ADR 0017, "as run";** ADR 0016's questions this session answers (Q1, Q3,
       Q4).
@@ -120,7 +126,8 @@ ADR 0017, "What is measured for a later reading of compute".
 
 ## 6. Then
 
-Each of these needs Frank's word; none is started by this list.
+Each of these needs Frank's word; none is started by this list. **Frank, 2026-12-22: no model is
+chosen and no further training starts until the complete results have been reviewed.**
 
 - [ ] **Labeling update 12,** only after the session has ended. More than a day is waiting:
       a cap of 120 minutes (RESUME, "Labeling update 11").
@@ -153,5 +160,8 @@ Each of these needs Frank's word; none is started by this list.
 - [ ] **The driver pulls the samples once more before it ends the instance,** not after.
 - [ ] **The launch refuses on battery; nothing watches for it afterwards.** The watch could say
       so, as it says everything else.
+- [ ] **The scorer says what was added by hand this time:** substitutions, deletions and insertions
+      apart, and how many transcripts are at the limit on new tokens, which can be one arm's whole
+      result (L1: one call, 341 insertions).
 - [ ] **The driver's samples and logs reach the Pi by themselves,** so that the copy of
       section 1 is not a person's to remember.
