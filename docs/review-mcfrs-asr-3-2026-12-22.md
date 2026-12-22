@@ -720,7 +720,9 @@ It supports a transferable **protocol** and transferable **hypotheses**, not tra
 
 Not "which recipe is best": the recipes that matter are indistinguishable. The results answer: **once machine labels exist for a few hours of local audio, what still matters?** Not the starting checkpoint, not human correction of the training labels, not more optimization, not model-side context. What matters is which words the labels contain, and how the result is measured: the fitted model is better on everything it has seen and worse on what it has not, in ways that a word error rate against a draft-derived reference does not show.
 
-## 11. Prioritized proposal for `mcfrs-asr-4`
+## 11. Prioritized proposal for the next session
+
+(The brief for this review calls the next session `mcfrs-asr-4`. That name is taken: it is the first session, run on 2026-12-19, `docs/first-session-2026-12-19.md`. The next free name is `mcfrs-asr-5`.)
 
 Nothing here is a launch. Each GPU item needs Frank's word, a cap and an estimate, as every launch does; costs are at $1.861 an hour for one `g6e.xlarge`, the card type of this session, because transcripts differ across card types.
 
