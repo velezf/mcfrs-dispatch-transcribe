@@ -1,7 +1,8 @@
 # ADR 0017 — `mcfrs-asr-3` runs as an exploratory screen, under conditions set before the launch
 
-Status: ACCEPTED 2026-12-21 (Frank), and amended twice the same day ("evening": two label arms
-and what moves an arm on; "night": checkpoints kept for learning curves). Where the first text
+Status: ACCEPTED 2026-12-21 (Frank), and amended three times the same day ("evening": two label
+arms and what moves an arm on; "night": checkpoints kept for learning curves; "late": the
+tagged commit and the watch). Where the first text
 and an amendment differ, the amendment stands. Amends ADR 0015 section 4 (the protocol of `mcfrs-asr-3`)
 without rewriting it. The conditions themselves, each with what stood before, what holds now
 and why, are stated once: ADR 0015, "Amended 2026-12-21, before the run", items 1 to 13. This
@@ -214,6 +215,36 @@ the arms changes, no checkpoint is transcribed in this session, and the test set
   training file with the tokenizer, with the same exactness as the audio.
 - **Operations.** The trainer's own count at each kept checkpoint is in its record. It is the
   library's estimate, and is reported as one.
+
+## Amended 2026-12-21, late: the commit is tagged, and the session is watched without a session
+
+Frank asked that the code be frozen as a version, and whether a detached run needs anyone at
+the Mac. Neither changes what is run or how it is read.
+
+- **The commit the session runs is the tag `mcfrs-asr-3-launch`** (annotated, pushed; no
+  release). The launch refuses when `main`, GitHub's `main`, the Pi's checkout and the tag do
+  not name one commit. Nothing is merged between the tag and the launch; this amendment was
+  written on a branch and merged after the session.
+- **The checks "as soon as it is back" are made by a detached watch on the Mac,** started with
+  the driver, so that no Claude session has to be open: B0's pair is scored when both runs are
+  back; each trained step's logged rates are held to the recipe; after `a0-s1` the manifest is
+  made with what has run.
+- **Who stops what.** More than 1 point between B0's two runs (ADR 0015 section 4): the watch
+  ends the driver and the instance itself and says so. **A discrepancy in `a0-s1`: the watch
+  announces it and a person stops the session,** where the section above says Claude does. The
+  discrepancy check has never read real results, and a stop that a first false alarm would
+  trigger costs the session. That is Claude's choice and Frank's to change; after one session
+  that reads clean the watch can make that stop too.
+- **What still needs the Mac:** all data between the Pi and the instance passes through it, so
+  it stays awake, on its charger, lid open and on the network for the whole session. The
+  driver and the watch run under `caffeinate`; the launch refuses on battery. Should the Mac be
+  lost anyway, the instance ends itself at its cap, as every launch does (ADR 0007).
+- **Not in the repository yet:** the launch script and the watch live beside the session's
+  outputs, outside the tracked tree. The watch enforces a rule of this ADR, so it is owed as a
+  tracked script with tests before the next session. Run dry against two earlier sessions'
+  results, it read a B0 pair and a schedule; its stop and its wrap-up have not run for real.
+- **Scores and the account are not the watch's:** the three parts, the reading without the 17
+  calls, GPU use and the written account are made in a session afterwards.
 
 ## Alternatives considered
 

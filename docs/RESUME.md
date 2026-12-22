@@ -8,7 +8,8 @@ this checkout, AWS and the Pi now: labels by shift day, gold saved in the last
 Frank corrects calls while a session runs; a count from an hour ago is not a
 fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
 
-**As measured 2026-12-21, 14:50 Eastern** (re-measure, do not quote):
+**As measured 2026-12-21, 19:24 Eastern** (re-measure, do not quote; the usable counts and the
+checked silver are from 14:50 that day, and no label was saved in between):
 - **Gold:** train 318, dev 281 (2026-12-04: 104, 2026-12-09: 89, 2026-12-15: 52, 2026-12-18: 36),
   test 254 (2026-12-06: 103, 2026-12-11: 124, 2026-12-16: 27). Usable: dev 197 of the 100
   wanted, test 213 of 200, train 219. The newest gold was saved 2026-12-21.
@@ -18,19 +19,65 @@ fact (2026-12-14: a session reported two days at 0 gold after he had done 58).
 - **The label corpus ends 2026-12-21 07:12 Eastern** (labeling update 11): 6,636 calls in the
   manifest, 420 of them short calls (2 to 8 s): those without speech or with a dispatcher's
   tone, and those of the short-speech set brought to the page.
-- **Backed up 2026-12-21 13:42 Eastern;** no label changed since. The backup now also copies the
+- **Backed up 2026-12-21 15:16 Eastern;** no label changed since. The backup now also copies the
   lists of drawn calls (`short-speech.txt`, `top-up-*.txt`; ADR 0011, amended that day).
 - **AWS:** nothing alive; one kept image, which serves `g6.xlarge` and
   `g6e.xlarge`. Checkpoints in the labels bucket: four under
   `checkpoints/mcfrs-asr-1/`, two under `checkpoints/mcfrs-asr-2/`.
-- **The correction page serves a list first** (`--first corpus/label/first.txt`): on
-  2026-12-19 the 40 short-speech calls, the 40 empty silvers, then the 25 random calls of
-  2026-12-18. It brings back saved calls to check again (`--review`; 13 waiting) and shows
-  notes on drafts (`--hints`) on training days only; `bakeoff/README.md`, "Labeling".
+- **The correction page serves a list first** (`--first corpus/label/first.txt`; 163 calls on
+  2026-12-21, of which the short-speech set, the 40 empty silvers, the dev top-up and the seven
+  box-area calls are all heard). It brings back saved calls to check again (`--review`) and
+  shows notes on drafts (`--hints`) on training days only; `bakeoff/README.md`, "Labeling".
+  **Nothing on it needs hearing before the launch, and a training call saved before it would
+  cost the five builds** (below).
 - **The blind check's page is stopped** (dropped 2026-12-19). `corpus/blind-1` on the Pi
   keeps the 4 calls typed there.
 - **2026-12-18 (dev)** is the first held-out day drawn at random within the day; 36 of its
   calls are gold (25 of the draw, the rest short calls of the short-speech set).
+
+**NEXT, 2026-12-22 at 07:00 Eastern: launch `mcfrs-asr-3`.** Everything is prepared; only Frank's
+word for the launch is missing (one `g6e.xlarge`, cap 420 minutes, about $10.85 to $11.40
+expected, $13.03 at most). In this order:
+
+1. **`infra/status.sh`.** It must show: nothing alive on AWS; this checkout's `main`, GitHub's
+   and the Pi's at the commit the tag `mcfrs-asr-3-launch` names; the newest gold still saved
+   2026-12-21 13:36 Eastern; the five builds `mcfrs-asr-3-a0`, `-l1`, `-l2`, `-l3`, `-ls`; no
+   `mcfrs-asr-3` among the training runs. A label saved since then, or a labeling update, means
+   the five builds, the three parts and the context files are made again first.
+2. **The Mac:** on its charger (`pmset -g batt` says "AC Power"), lid open, on the network, for
+   about six hours. Every byte between the Pi and the instance passes through it. On the
+   evening of 2026-12-21 it was on battery.
+3. **Frank's word, then `corpus/bakeoff-mcfrs-asr-3/launch.sh`** (in the ignored `corpus/`, on
+   the Mac only). It refuses on battery, with anything alive on AWS, with `main` off the tag,
+   with the Pi on another commit, or with a plan that is not the 42 steps; then it launches and
+   starts two detached processes under `caffeinate -ims`: the driver (`infra/aws/train-run.sh`)
+   and the watch (`watch.sh` beside it). Frank typing `! corpus/bakeoff-mcfrs-asr-3/launch.sh`
+   himself is his word.
+4. **While it runs, nothing needs a session.** The watch scores B0's two runs when both are
+   back and, above 1 point apart, ends the driver and the instance by itself; it holds each
+   trained step's logged rates to the recipe; after `a0-s1` it makes the manifest with what has
+   run. **A discrepancy in `a0-s1` it only announces:** ADR 0017 says that stops the session,
+   and that stop is a person's (end the driver's processes by their IDs, then
+   `bakeoff.aws terminate`). It writes `watch.log` beside the driver's `state.log` and sends
+   macOS notifications.
+5. **When the driver has written `DONE`,** the watch asks AWS what is alive, makes the final
+   manifest on the Pi and runs the backup. Left for a session: the scores in the three parts
+   and without the 17 calls of the amendment's item 11, GPU use by stage, the account as a
+   document with its lessons (then ADR 0015's and 0017's "as run"), papercuts, and labeling
+   update 12.
+
+- **The tag `mcfrs-asr-3-launch` names the commit the session runs** (annotated, on GitHub, no
+  release). **Nothing is merged to `main` between the tag and the launch.** This text and ADR
+  0017's last amendment were written on the branch `docs/eve-of-launch` for that reason and
+  are merged after the session, with its account.
+- **Never run for real before this session:** the watch's stop (ending the driver and the
+  instance), the manifest made on the Pi, and the watch's wrap-up. It was run dry against the
+  results of `mcfrs-asr-4` (B0's pair: 23.55 % and 23.55 %) and `mcfrs-asr-2` (a schedule that
+  passes). The preflight, the kept checkpoints and their archive have not run on a GPU either.
+- **Owed after the session:** the watch as a tracked script with tests (it enforces a rule of
+  an ADR and lives outside the repository today); `infra/pi/backup.sh` copying the three parts
+  and the context files; the test days' top-up before the final model; a later session that
+  transcribes the kept checkpoints (about 85 minutes and $2.60 by estimate).
 
 **2026-12-21, afternoon: `mcfrs-asr-3` is prepared and waits for Frank's word to launch.**
 ADR 0017 is the decision; ADR 0015, "Amended 2026-12-21, before the run", has each condition.
@@ -61,8 +108,9 @@ ADR 0017 is the decision; ADR 0015, "Amended 2026-12-21, before the run", has ea
   No checkpoint is transcribed in this session; that is a later one.
 - **No labeling update may run on the Pi while the session does:** each step compares the
   instance's audio with the Pi's. Labeling update 12 waits until it has ended.
-- **During the session, by hand:** B0's two runs scored as soon as both are back (more than 1
-  point apart stops it), and `job_checks.py schedule` on each trained step, `a0-s1` first.
+- **During the session:** B0's two runs scored as soon as both are back (more than 1 point
+  apart stops it), and `job_checks.py schedule` on each trained step, `a0-s1` first. Since that
+  night a detached watch does both (above, "NEXT").
 - **After it:** `infra/status.sh`, the backup, the scores in the three parts and without the 17
   calls of the amendment's item 11, the manifest again with `--results`, and the account.
 - **The launch is planned for 07:00 Eastern on 2026-12-22** and needs Frank's word on the day.
