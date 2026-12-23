@@ -84,6 +84,74 @@ class TestCeiling(unittest.TestCase):
         self.assertEqual(ceiling.count([10, 503, 504, 512], 512), (4, 2, 512))
         self.assertEqual(ceiling.count([], 512), (0, 0, 0))
 
+    def folder(self, d, written, text="engine twelve respond"):
+        """A run's folder: a short transcript per clip, and beside it the tokens the model wrote."""
+        d = pathlib.Path(d)
+        for clip, n in written.items():
+            (d / (clip + ".txt")).write_text(text)
+            if n is not None:
+                (d / "out").mkdir(exist_ok=True)
+                lists = {name: [0] * n for name in ("id", "piece", "logprob", "entropy")}
+                (d / "out" / (clip + ".scores.json")).write_text(json.dumps({"text": text, "tokens": lists}))
+        return str(d)
+
+    def run_main(self, ceiling, folder):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = ceiling.main(["no-such-checkpoint", folder, "--limit", "512"])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_a_loop_the_library_collapsed_is_counted_from_the_tokens_the_model_wrote(self):
+        """mcfrs-asr-3: nine loops to the limit left one to eighteen words on file, and the count
+        from that text found none of them (the review's finding 9)."""
+        ceiling = tool("token_ceiling")
+        ceiling.text_lengths = lambda checkpoint, files: self.fail("the text on file was counted")
+        with tempfile.TemporaryDirectory() as d:
+            rc, out, err = self.run_main(ceiling, self.folder(d, {"a": 512, "b": 40, "c": 1}))
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(out, "token ceiling: 1 of 3 transcripts within 8 tokens of the 512-token limit; longest 512 tokens; "
+                              "counted from the tokens the model wrote\n")
+
+    def test_the_lengths_are_of_the_token_lists_by_clip(self):
+        ceiling = tool("token_ceiling")
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(ceiling.generated(self.folder(d, {"a": 512, "b": 0, "c": None})), {"a": 512, "b": 0})
+
+    def test_without_token_lists_the_text_on_file_is_counted_and_the_line_says_what_that_misses(self):
+        ceiling = tool("token_ceiling")
+        asked = []
+        ceiling.text_lengths = lambda checkpoint, files: asked.append((checkpoint, [pathlib.Path(f).name for f in files])) or [3, 510]
+        with tempfile.TemporaryDirectory() as d:
+            rc, out, err = self.run_main(ceiling, self.folder(d, {"a": None, "b": None}))
+        self.assertEqual((rc, err), (0, ""))
+        self.assertEqual(asked, [("no-such-checkpoint", ["a.txt", "b.txt"])])
+        self.assertEqual(out, "token ceiling: 1 of 2 transcripts within 8 tokens of the 512-token limit; longest 510 tokens; "
+                              "counted from the text on file, which does not show a loop the library collapsed\n")
+
+    def test_token_lists_for_some_transcripts_only_are_not_counted(self):
+        ceiling = tool("token_ceiling")
+        ceiling.text_lengths = lambda checkpoint, files: self.fail("the text on file was counted")
+        with tempfile.TemporaryDirectory() as d:
+            rc, out, err = self.run_main(ceiling, self.folder(d, {"a": 512, "b": None}))
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("1 of 2 transcripts have their token lists", err)
+
+    def test_a_scores_file_without_its_token_lists_is_not_counted(self):
+        ceiling = tool("token_ceiling")
+        with tempfile.TemporaryDirectory() as d:
+            folder = self.folder(d, {"a": 512, "b": 40})
+            (pathlib.Path(folder) / "out" / "b.scores.json").write_text(json.dumps({"text": "x"}))
+            rc, out, err = self.run_main(ceiling, folder)
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("b.scores.json", err)
+
+    def test_no_transcripts_is_a_failure(self):
+        ceiling = tool("token_ceiling")
+        with tempfile.TemporaryDirectory() as d:
+            rc, out, err = self.run_main(ceiling, d)
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("no transcripts", err)
+
 
 if __name__ == "__main__":
     unittest.main()

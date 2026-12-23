@@ -183,7 +183,9 @@ review was finished that evening (above); each item still needs his word.
 - [ ] **The scorer says what was added by hand this time:** substitutions, deletions and insertions
       apart, and how many transcripts are at the limit on new tokens, which can be one arm's whole
       result (L1: one call, 341 insertions). **Counted from the generated tokens** kept beside each
-      transcript, not from the text on file as `infra/aws/token_ceiling.py` does: that count
-      missed 9 loops in this session (the review's P1).
+      transcript, not from the text on file: that count missed 9 loops in this session (the
+      review's P1). `infra/aws/token_ceiling.py` counts that way since 2026-12-23 (branch
+      `feat/limit-from-tokens`; run on this session's folders it finds the 9, and the 22 of
+      `s3-roster` as before). The scorer does not print the count yet.
 - [ ] **The driver's samples and logs reach the Pi by themselves,** so that the copy of
       section 1 is not a person's to remember.
