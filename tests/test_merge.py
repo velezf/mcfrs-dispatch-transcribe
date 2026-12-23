@@ -204,3 +204,32 @@ def test_a_batch_reply_is_judged_as_a_live_reply_is():
     assert merge.result_of(reply(reply={"text": "Engine [inaudible]."}), "m").outcome is Outcome.BAD_REPLY
     assert merge.result_of(reply(text="not json"), "m").outcome is Outcome.BAD_REPLY
     assert merge.result_of(reply(blocks=[], stop_reason="refusal"), "m").outcome is Outcome.REFUSED
+
+
+# --- a second merge that also reads the fine-tuned model's transcript --------------------------
+
+WITH_MODEL = {**ENGINES, "mine": "1204 Example Road, chest pain, ALS 1, Paramedic Engine 714, 7 Alpha 1"}
+
+
+def test_the_request_says_which_transcript_is_the_fine_tuned_models_and_keeps_the_rule_of_support():
+    _, api = merged(GUESS, transcripts=WITH_MODEL, fine_tuned="mine")
+    body = api.body()
+    user = body["messages"][0]["content"]
+    assert 'engine "mine"' in user and "fine-tuned" in user and "usually the most reliable" in user
+    assert "only what at least one transcript supports" in user
+    assert user.index("fine-tuned") < user.index("<transcript")     # said before the transcripts, not among them
+    assert body["system"][0]["text"] == merge.SYSTEM_PROMPT          # per call: the cached prompt is the plain merge's
+
+
+def test_without_a_fine_tuned_engine_the_request_is_the_plain_merges():
+    _, plain = merged(GUESS)
+    _, named_absent = merged(GUESS, fine_tuned="mine")               # the model has no transcript of this call
+    _, wrote_nothing = merged(GUESS, transcripts={**ENGINES, "mine": "  "}, fine_tuned="mine")
+    assert "fine-tuned" not in plain.body()["messages"][0]["content"]
+    assert named_absent.body() == plain.body() == wrote_nothing.body()
+
+
+def test_the_batch_request_says_it_the_same_way():
+    live = merged(GUESS, transcripts=WITH_MODEL, fine_tuned="mine", ended_at="07:05")[1].body()
+    params = merge.batch_params(WITH_MODEL, talkgroup_name="7A2", ended_at="07:05", fine_tuned="mine")
+    assert params["messages"] == live["messages"] and params["system"] == live["system"]

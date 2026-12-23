@@ -17,13 +17,19 @@ no request to any service:
 
 What the checks are worth, measured against gold, is in ADR 0009, "As built".
 
-    uv run python -m mcfrs_transcribe.silver_checks --corpus corpus/label [--write] [--recheck] [--skip-file FILE]
+    uv run python -m mcfrs_transcribe.silver_checks --corpus corpus/label [--write] [--recheck] [--skip-file FILE] [--route NAME]
 
 Without `--write` it only counts. With it, each passing silver is appended again with
 `checks: true`; nothing else is touched. `--recheck` also looks at silvers already marked,
 and with `--write` appends one that no longer passes again with `checks: false`: for when a
 check has been tightened. `--skip-file` names clips to leave alone, one ID per line. It
 prints counts only, never a transcript.
+
+**A silver made by a route is not judged unless the route is named.** A draft from the second
+merge (`corpus_merge --fine-tuned`, `route: fine-tuned:<engine>`) is partly the output of a
+fine-tuned model, and whether such a draft may train once it passes these checks is decided
+for each model, from a measurement on gold (`mcfrs_transcribe/merge_trial.py`). Until
+`--route fine-tuned:<engine>` says so, those drafts are counted and left with `checks: false`.
 """
 
 from __future__ import annotations
@@ -138,14 +144,17 @@ class Summary:
     skipped: int = 0
     would_unmark: int = 0
     unmarked: int = 0
+    untrusted: int = 0                 # silvers made by a route that was not named: not looked at
     reasons: dict[str, int] = field(default_factory=dict)
 
 
-def check_corpus(corpus_dir: Path, write: bool = False, skip: Collection[str] = (), recheck: bool = False) -> Summary:
+def check_corpus(corpus_dir: Path, write: bool = False, skip: Collection[str] = (), recheck: bool = False,
+                 routes: Collection[str] = ()) -> Summary:
     """Check every clip whose label in force is a silver not yet checked. With `write`, a
-    passing one is appended again, same text and fields, with checks true. With `recheck`,
+    passing one is appended again, same text, fields and route, with checks true. With `recheck`,
     silvers already marked are checked as well, and with `write` one that fails is appended
-    again with checks false."""
+    again with checks false. A silver that names a `route` (`bakeoff/labels.py`) is counted
+    and left alone unless `routes` names that route."""
     on_roster, summary, reasons = roster(), Summary(), Counter()
     for clip in bakeoff_corpus.load_manifest(corpus_dir):
         cur = labels.current(corpus_dir, clip["id"])
@@ -154,13 +163,16 @@ def check_corpus(corpus_dir: Path, write: bool = False, skip: Collection[str] = 
         if clip["id"] in skip:
             summary.skipped += 1
             continue
+        if cur.get("route") and cur["route"] not in routes:
+            summary.untrusted += 1
+            continue
         failed = failures(cur["text"], clip, on_roster)
         if cur.get("checks"):
             if failed:
                 summary.would_unmark += 1
                 if write:
                     labels.add_label(corpus_dir, clip["id"], cur["text"], "silver", fields=cur.get("fields"),
-                                     model=cur["model"], checks=False)
+                                     model=cur["model"], checks=False, route=cur.get("route"))
                     summary.unmarked += 1
             continue
         if failed:
@@ -170,7 +182,7 @@ def check_corpus(corpus_dir: Path, write: bool = False, skip: Collection[str] = 
         summary.passed += 1
         if write:
             labels.add_label(corpus_dir, clip["id"], cur["text"], "silver", fields=cur.get("fields"),
-                             model=cur["model"], checks=True)
+                             model=cur["model"], checks=True, route=cur.get("route"))
             summary.written += 1
     summary.reasons = dict(reasons)
     return summary
@@ -183,11 +195,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--recheck", action="store_true", help="also check silvers already marked; with --write, "
                                                            "take the mark off those that fail")
     p.add_argument("--skip-file", type=Path, help="clip IDs to leave alone, one per line")
+    p.add_argument("--route", action="append", default=[], metavar="NAME",
+                   help="also judge the silvers made by this route, e.g. fine-tuned:<engine> (repeatable)")
     a = p.parse_args(argv)
     skip = set(a.skip_file.read_text().split()) if a.skip_file else set()
-    s = check_corpus(a.corpus, write=a.write, skip=skip, recheck=a.recheck)
+    s = check_corpus(a.corpus, write=a.write, skip=skip, recheck=a.recheck, routes=set(a.route))
     print("unchecked silvers: %d pass, %d fail %s, %d skipped; %d marked checked"
           % (s.passed, s.failed, s.reasons, s.skipped, s.written))
+    if s.untrusted:
+        print("silvers made by a route not named with --route, left alone: %d" % s.untrusted)
     if a.recheck:
         print("marked silvers that no longer pass: %d; %d unmarked" % (s.would_unmark, s.unmarked))
     return 0
