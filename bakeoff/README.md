@@ -464,6 +464,20 @@ and knows nothing of label records.
 counts the unchecked drafts that pass the free checks (its header lists them);
 `--write` marks them. What the checks are worth: ADR 0009, "As built".
 
+**The second merge, for drafts that have not passed** (the roadmap's section 4, "Machine help
+before a person's"). After the checks, `uv run python -m mcfrs_transcribe.corpus_merge --corpus
+corpus/label --engine <the three> --fine-tuned <the model's run folder> --splits
+config/splits.json` merges each such draft on a training day once more, with the fine-tuned
+model's transcript named beside the engines'. Never a held-out day, never a new call. The new
+draft says `route: fine-tuned:<name>` in its label record, because it is partly the output of
+the model later trained on it. The free checks leave such a draft alone until
+`silver_checks --route fine-tuned:<name>` names the route, which is how a model's second merge
+is trusted or not. `--batch submit` and
+`collect` work as for the plain merge. **Before a model's second merge is trusted, measure
+it:** `uv run python -m mcfrs_transcribe.merge_trial submit` and `collect` ask both merges
+about the dev gold, several times each, and write no label. Both modules' docstrings are the
+statement of what they do.
+
 ## Dataset
 
 ADR 0009 trains on the label records. One build, into a new folder:
