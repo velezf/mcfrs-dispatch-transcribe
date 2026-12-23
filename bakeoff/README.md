@@ -179,6 +179,11 @@ The docstrings of `bakeoff/serve.py` and `bakeoff/client.py` are the statement o
   log-probability and the entropy of the model's choice; the client's `--scores
   {out}.scores.json` files them under `runs/<engine>/out/`. The transcript files do
   not change. The file holds the call's words: it is as private as the transcript.
+- **A cap on new tokens.** `--token-cap BASE PER_SECOND` lets a call write BASE tokens and
+  PER_SECOND more for each second of its audio, never more than `--max-new-tokens`, so
+  that a model that loops is stopped early; the reply's `at_token_cap` says when a call
+  wrote that many without ending, and with `--scores` it is filed with the token scores.
+  Tested with stand-ins; not yet run on a GPU.
 - **The encoder's windows.** `--encoder-windows` applies the qwen audio encoder's
   windows by the library's own block mask (ADR 0015 F18). Read in the library's code
   and tested with stand-ins; not yet run on a GPU.

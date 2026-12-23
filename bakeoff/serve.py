@@ -32,6 +32,17 @@ wrote one. The lists hold what the model wrote, before the library tidies it: a 
 tag when none was forced, and a loop the library would collapse (ADR 0015 R9). The
 transcript itself is the same with and without the option.
 
+**The cap on new tokens** (`docs/production-roadmap-2026-12-22.md`, section 6): with
+`--token-cap BASE PER_SECOND` the qwen backend lets a call write BASE tokens and PER_SECOND
+more for each second of its audio, and never more than `--max-new-tokens`. A model that
+loops writes until it is stopped: at the fixed limit that was 512 tokens and about 15
+seconds, on a call whose transcript takes about 1.4. The reply then also has `token_cap`,
+the cap this call had, and `at_token_cap`: true when a row wrote that many tokens without
+ending. Such a text is not a transcript (the library collapses the loop to a few words);
+what to do with it is the caller's business. The cap is for the whole recording's length,
+also when the library transcribes it in pieces. Which numbers are safe is measured where
+the option is used, not here. Tested with stand-ins; not yet run on a GPU.
+
 **The encoder's windows** (ADR 0015 F18, stage 0's S5): with `--encoder-windows` the qwen
 backend gives every layer of the audio encoder the block mask the library itself builds
 and never passes on, so that audio attends only within its window, as under
@@ -51,6 +62,7 @@ import email.parser
 import email.policy
 import http.server
 import json
+import math
 import os
 import sys
 import tempfile
@@ -150,6 +162,45 @@ class _GenerateTap:
         return out
 
 
+def token_cap(cap, seconds, most):
+    """The most new tokens a call with `seconds` of audio may write under `cap`, which is
+    (base, for each second): a part of a token is a whole one, and never more than `most`."""
+    base, per_second = cap
+    return min(most, math.ceil(base + per_second * seconds))
+
+
+class _GenerateCap:
+    """Stands where the model's own `generate` stood and lowers the `max_new_tokens` it is
+    given to the call's cap, never raising it; `start` sets the cap before each call. Keeps
+    the cap that was applied (`limit`) and whether a row wrote that many tokens without an
+    end token (`reached`). The library hands `max_new_tokens`, the prompt and the end
+    tokens to `generate` as keywords (qwen-asr 0.0.6, `modeling_qwen3_asr.py` line 1353)."""
+
+    def __init__(self, thinker):
+        self._inner = thinker.generate
+        self.start(None)
+        thinker.generate = self
+
+    def start(self, limit):
+        self.limit, self.reached = limit, False
+
+    def __call__(self, *args, **kwargs):
+        given = kwargs.get("max_new_tokens")
+        if not isinstance(given, int) or self.limit is None:
+            raise RuntimeError("generate was not given max_new_tokens as a keyword, or no cap was set for this "
+                               "call: the library is not the one the token cap was written for")
+        limit = self.limit = min(given, self.limit)
+        out = self._inner(*args, **{**kwargs, "max_new_tokens": limit})
+        eos = kwargs.get("eos_token_id")
+        eos = set(eos) if isinstance(eos, (list, tuple)) else {eos}
+        prompt_len = kwargs["input_ids"].shape[1]
+        for row in getattr(out, "sequences", out).tolist():
+            new = row[prompt_len:]
+            if len(new) >= limit and not eos.intersection(new[:limit]):
+                self.reached = True
+        return out
+
+
 class NemoBackend:
     """NVIDIA NeMo ASR models (Parakeet-TDT 0.6B v3)."""
     name = "nemo"
@@ -176,16 +227,28 @@ class QwenBackend:
     name = "qwen"
     takes_context = True                 # words for this call, as the library's `context`
 
-    def __init__(self, model, language=None, max_new_tokens=None, token_scores=False, encoder_windows=False):
+    def __init__(self, model, language=None, max_new_tokens=None, token_scores=False, encoder_windows=False,
+                 token_cap=None):
         import torch
         from qwen_asr import Qwen3ASRModel
         self.model, self._language = model, language
+        self._most = max_new_tokens or MAX_NEW_TOKENS
+        if token_cap is not None:
+            ok = len(token_cap) == 2 and all(isinstance(n, (int, float)) for n in token_cap)
+            if not ok or token_cap[0] <= 0 or token_cap[1] < 0:
+                raise ValueError("the token cap is two numbers, a base above 0 and so many for each second "
+                                 "of audio, not %r" % (token_cap,))
         cuda = torch.cuda.is_available()
         self._asr = Qwen3ASRModel.from_pretrained(
             model, dtype=torch.bfloat16 if cuda else torch.float32,
-            device_map="cuda:0" if cuda else "cpu", max_new_tokens=max_new_tokens or MAX_NEW_TOKENS)
+            device_map="cuda:0" if cuda else "cpu", max_new_tokens=self._most)
+        self._token_cap = token_cap                  # the cap goes in first: the tap then sees what was written under it
+        self._cap = _GenerateCap(self._asr.model.thinker) if token_cap else None
         self._tap = _GenerateTap(torch, self._asr.model.thinker, self._asr.processor.tokenizer) if token_scores else None
         self.notes, self._windows = [], None         # notes: what the command line prints once loaded
+        if token_cap:
+            self.notes.append("new tokens capped at %g plus %g for each second of audio, and never above %d"
+                              % (token_cap[0], token_cap[1], self._most))
         if encoder_windows:
             tower = self._asr.model.thinker.audio_tower
             attention = getattr(getattr(tower, "config", None), "_attn_implementation", None)
@@ -198,18 +261,22 @@ class QwenBackend:
                                   % (self._windows["layers"], getattr(tower, "n_window_infer", "unknown"), attention))
 
     def transcribe(self, path, context=None):
-        """The text; with token scores, {"text", "language", "tokens"} (the module's docstring)."""
+        """The text; with token scores, {"text", "language", "tokens"}; with a token cap, also
+        "token_cap" and "at_token_cap" (the module's docstring)."""
         given = {"context": context} if context else {}
+        audio = _load_16k_mono(path)
         if self._tap:
             self._tap.start()
+        if self._cap:
+            self._cap.start(token_cap(self._token_cap, len(audio) / SAMPLE_RATE, self._most))
         masked = self._windows and self._windows["masked"]
-        [result] = self._asr.transcribe(audio=(_load_16k_mono(path), SAMPLE_RATE), language=self._language,
-                                        **given)
+        [result] = self._asr.transcribe(audio=(audio, SAMPLE_RATE), language=self._language, **given)
         if self._windows and self._windows["masked"] == masked:
             raise RuntimeError("the encoder ran without its windows: no layer took the block mask on this call")
+        capped = {"token_cap": self._cap.limit, "at_token_cap": self._cap.reached} if self._cap else {}
         if self._tap is None:
-            return result.text
-        return {"text": result.text, "language": result.language, "tokens": self._tap.tokens}
+            return {"text": result.text, **capped} if capped else result.text
+        return {"text": result.text, "language": result.language, "tokens": self._tap.tokens, **capped}
 
 
 BACKENDS = {"nemo": NemoBackend, "qwen": QwenBackend}
@@ -321,6 +388,9 @@ def main(argv=None):
                    help="the longest transcript the qwen backend may write (default: %d)" % MAX_NEW_TOKENS)
     p.add_argument("--token-scores", action="store_true",
                    help="qwen backend: also return each token's log-probability and entropy (ADR 0015 H5)")
+    p.add_argument("--token-cap", type=float, nargs=2, default=None, metavar=("BASE", "PER_SECOND"),
+                   help="qwen backend: a call may write BASE new tokens and PER_SECOND more for each second "
+                        "of its audio, never more than --max-new-tokens; the reply says when it wrote that many")
     p.add_argument("--encoder-windows", action="store_true",
                    help="qwen backend: apply the audio encoder's windows by block mask (ADR 0015 F18, S5)")
     p.add_argument("--host", default="127.0.0.1")
@@ -340,6 +410,10 @@ def main(argv=None):
         if args.backend != "qwen":
             p.error("--encoder-windows is for the qwen backend")
         options["encoder_windows"] = True
+    if args.token_cap:
+        if args.backend != "qwen":
+            p.error("--token-cap is for the qwen backend")
+        options["token_cap"] = tuple(args.token_cap)
     backend = BACKENDS[args.backend](args.model, language=args.language, **options)
     print("serve: %s %s loaded in %.1f s" % (args.backend, args.model, time.monotonic() - t0), file=sys.stderr)
     for note in getattr(backend, "notes", []):
