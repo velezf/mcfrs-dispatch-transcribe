@@ -155,11 +155,16 @@ anyone can reach it in an emergency by turning the knob as far as it goes.
 Return these fields. For each, said is the words exactly as they appear in the transcript.
 
 address:
-- normalized: the address with number words written as digits, for example "twelve oh \
-four" is 1204. Leave out the cross street.
+- normalized: the house number and the street name only, copied as the transcript writes \
+them, with number words as digits ("twelve oh four" is 1204) and the street type spelled out \
+(Road, Avenue). Leave out everything else: the name of a place or business, words such as \
+"in front of" or "in the area of", an apartment, unit or floor, and the cross street. Copy a \
+street name letter for letter; do not correct its spelling. If the dispatcher gave no house \
+number, write the street name alone.
 
 cross_street:
-- normalized: the cross street, with number words written as digits.
+- normalized: the cross street's name only, copied letter for letter as the transcript \
+writes it, without the words "cross street". Number words as digits.
 
 call_type:
 - normalized: the incident type the dispatcher read, written exactly as it appears in the \
@@ -181,7 +186,8 @@ assigned_talkgroup:
 - normalized: the talkgroup assigned to the incident, for example 7A1.
 
 box_area:
-- normalized: the box area's number as digits, as said.
+- normalized: the box area's digits as said. When it is read as two numbers with "dash" \
+("twenty six dash one"), write them with a hyphen: 26-1.
 
 time:
 - normalized: the time of the dispatch, the last item read, on a 24-hour clock, as four \
