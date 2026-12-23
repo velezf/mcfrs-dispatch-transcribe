@@ -279,6 +279,32 @@ def test_a_call_type_the_county_does_not_have_is_unmatched_even_if_the_dashboard
     assert result.call_type.incident_types == ()
 
 
+def test_the_instructions_ask_for_the_house_number_and_street_alone_copied_letter_for_letter():
+    # Measured on the dev calls on 2026-12-22 (docs/production-roadmap-2026-12-22.md, section 13.2):
+    # "the address ... leave out the cross street" did not say what to do with a place name, "in
+    # front of", an apartment or a floor, and the model settled each its own way each time. With
+    # this wording the address agreed on 10 more calls of 192 and on none fewer.
+    assert ('address:\n- normalized: the house number and the street name only, copied as the transcript '
+            'writes them, with number words as digits ("twelve oh four" is 1204) and the street type '
+            'spelled out (Road, Avenue). Leave out everything else: the name of a place or business, '
+            'words such as "in front of" or "in the area of", an apartment, unit or floor, and the cross '
+            'street. Copy a street name letter for letter; do not correct its spelling. If the dispatcher '
+            'gave no house number, write the street name alone.\n') in SYSTEM_PROMPT
+    assert "Leave out the cross street.\n" not in SYSTEM_PROMPT
+
+
+def test_the_instructions_ask_for_the_cross_streets_name_alone_copied_letter_for_letter():
+    assert ("cross_street:\n- normalized: the cross street's name only, copied letter for letter as the "
+            'transcript writes it, without the words "cross street". Number words as digits.\n') in SYSTEM_PROMPT
+
+
+def test_the_instructions_say_how_a_box_area_read_as_two_numbers_is_written():
+    # "As digits, as said" did not say how to write "26 dash 1"; the box area agreed on 8 more
+    # calls and 1 fewer with this. Code still has to bring a box to one form (same_box in score.py).
+    assert ("box_area:\n- normalized: the box area's digits as said. When it is read as two numbers with "
+            '"dash" ("twenty six dash one"), write them with a hyphen: 26-1.\n') in SYSTEM_PROMPT
+
+
 def test_the_instructions_ask_for_the_incident_type_as_listed():
     assert "written exactly as it appears in the list of incident types below" in SYSTEM_PROMPT
 
