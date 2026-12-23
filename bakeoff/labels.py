@@ -8,7 +8,11 @@ never rewritten:
 - `kind: "label"`: a transcript in the style of docs/transcript-style.md, with the guide's
   fields beside it and the guide version it followed (`style`). `tier` is `gold` (a
   person's, `by`) or `silver` (a model's merge, `model`, with `checks`: whether the
-  matcher's checks passed). A correction is a new label line.
+  matcher's checks passed). A correction is a new label line. A silver made another way
+  than the plain merge of the engines' transcripts says so in `route` (for example
+  `fine-tuned:<engine>`: a second merge that also read the fine-tuned model's transcript, so
+  the label is partly that model's output). Later revisions may not repeat it: `routes()`
+  reads the whole history.
 
 The label in force is the latest gold, else the latest silver. The files hold real calls,
 so they live under the gitignored corpus (`corpus.check_private`), 0640 in a 0750 folder.
@@ -149,9 +153,10 @@ def _check_text(text):
         raise LabelError("%s is the only marker allowed in a label (docs/transcript-style.md)" % MARKER)
 
 
-def add_label(corpus_dir, clip_id, text, tier, fields=None, by=None, model=None, checks=None, now=None):
+def add_label(corpus_dir, clip_id, text, tier, fields=None, by=None, model=None, checks=None, now=None, route=None):
     """Append a label revision in the current style. Refused, with nothing written, if it
-    breaks the guide's fields or markers or lacks its tier's provenance."""
+    breaks the guide's fields or markers or lacks its tier's provenance. `route` is for a
+    silver made another way than the plain merge (the module's docstring)."""
     _path(corpus_dir, clip_id)
     _check_text(text)
     text = text.strip()
@@ -161,6 +166,8 @@ def add_label(corpus_dir, clip_id, text, tier, fields=None, by=None, model=None,
     if tier == "gold":
         if not (isinstance(by, str) and by):
             raise LabelError("a gold label names who wrote it (by)")
+        if route is not None:
+            raise LabelError("a route says how a silver was made; a gold label names who wrote it")
         entry["by"] = by
     elif tier == "silver":
         if not (isinstance(model, str) and model):
@@ -168,6 +175,10 @@ def add_label(corpus_dir, clip_id, text, tier, fields=None, by=None, model=None,
         if not isinstance(checks, bool):
             raise LabelError("a silver label records whether the matcher's checks passed")
         entry.update(model=model, checks=checks)
+        if route is not None:
+            if not (isinstance(route, str) and route.strip()):
+                raise LabelError("a route is a word for how the silver was made, not %r" % (route,))
+            entry["route"] = route.strip()
     else:
         raise LabelError("tier is gold or silver, not %r" % (tier,))
     return _append(corpus_dir, clip_id, entry, now)
@@ -176,6 +187,13 @@ def add_label(corpus_dir, clip_id, text, tier, fields=None, by=None, model=None,
 def transcripts(corpus_dir, clip_id):
     """{engine: transcript}, the latest of each engine."""
     return {h["engine"]: h["text"] for h in history(corpus_dir, clip_id) if h["kind"] == "transcript"}
+
+
+def routes(corpus_dir, clip_id):
+    """Every route a label revision of the clip names, sorted; [] when each of its silvers was
+    a plain merge. It reads the whole history, so a label corrected from such a draft, or a
+    revision appended without the route, still shows where it has been."""
+    return sorted({h["route"] for h in history(corpus_dir, clip_id) if h["kind"] == "label" and h.get("route")})
 
 
 def current(corpus_dir, clip_id):

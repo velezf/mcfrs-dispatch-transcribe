@@ -257,5 +257,37 @@ class Privacy(unittest.TestCase):
             self.assertFalse((repo / "data" / "labels").exists())
 
 
+class TestRoute(LabelCase):
+    """How a silver was made, when not by the plain merge of the engines' transcripts."""
+
+    def silver(self, **kw):
+        return labels.add_label(self.dir, CLIP, "Engine 708", tier="silver", model="invented", checks=False, **kw)
+
+    def test_a_silver_may_say_the_route_it_was_made_by(self):
+        self.silver(route="fine-tuned:mine")
+        self.assertEqual(labels.current(self.dir, CLIP)["route"], "fine-tuned:mine")
+
+    def test_a_silver_made_by_the_plain_merge_has_no_route(self):
+        self.silver()
+        self.assertNotIn("route", labels.current(self.dir, CLIP))
+
+    def test_routes_names_every_route_in_a_clip_s_history_also_under_a_later_label(self):
+        self.assertEqual(labels.routes(self.dir, CLIP), [])
+        self.silver()
+        self.assertEqual(labels.routes(self.dir, CLIP), [])
+        self.silver(route="fine-tuned:mine")
+        self.silver()
+        labels.add_label(self.dir, CLIP, "Engine 708", tier="gold", by="tester")
+        self.assertEqual(labels.routes(self.dir, CLIP), ["fine-tuned:mine"])
+
+    def test_a_route_that_is_not_text_and_a_route_on_a_gold_are_refused_with_nothing_written(self):
+        for bad in ("", 3, " "):
+            with self.assertRaises(labels.LabelError):
+                self.silver(route=bad)
+        with self.assertRaises(labels.LabelError):
+            labels.add_label(self.dir, CLIP, "Engine 708", tier="gold", by="tester", route="fine-tuned:mine")
+        self.assertEqual(labels.history(self.dir, CLIP), [])
+
+
 if __name__ == "__main__":
     unittest.main()
