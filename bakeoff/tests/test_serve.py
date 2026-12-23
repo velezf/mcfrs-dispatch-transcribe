@@ -342,10 +342,12 @@ class FakeLibs:
         # what the model writes, one row per piece of audio: (token IDs, each step's logits)
         self.rows = [([5, 6, EOS], [step(5, 0.9), step(6, 0.5), step(EOS, 0.99)])]
         self.gives_logits = True
+        self.samples = 16000                 # the clip's length: one second
+        self.generate_kw = []                # what each generate was given, the prompt left out
 
         def load(path, sr=None, mono=None):
             calls.append(("librosa.load", path, sr, mono))
-            return [0.0] * 16000, sr
+            return [0.0] * self.samples, sr
 
         class Hyp:
             def __init__(self, text):
@@ -379,7 +381,9 @@ class FakeLibs:
             # transformers' generate, as the library's model calls it (qwen-asr 0.0.6,
             # modeling_qwen3_asr.py line 1353): logits only when asked for
             calls.append(("thinker.generate", sorted(k for k in kw if k != "input_ids")))
-            rows = self.rows
+            self.generate_kw.append({k: v for k, v in kw.items() if k != "input_ids"})
+            most = kw["max_new_tokens"]          # a row stops there, as transformers stops it
+            rows = [(row[:most], steps[:most]) for row, steps in self.rows]
             return types.SimpleNamespace(
                 sequences=FakeTensor([[101, 102, 103] + row for row, _ in rows]),
                 logits=tuple([FakeTensor(steps[t]) for _, steps in rows]
@@ -797,6 +801,105 @@ class TestQwenBackendTokenScores(unittest.TestCase):
                 b.transcribe("/tmp/clip.wav")
 
 
+# ------------------------------------------------- the cap on new tokens ----
+# A loop writes to the limit on new tokens: 512 of them took about 15 seconds where a
+# transcript takes about 1.4 (mcfrs-asr-3). A cap that grows with the audio ends a loop
+# early and says so. Tested with stand-ins; not yet run on a GPU.
+
+class TestQwenBackendTokenCap(unittest.TestCase):
+    def test_generate_gets_the_base_and_so_many_tokens_for_each_second_of_audio(self):
+        libs = FakeLibs(cuda=True)
+        with libs.installed():
+            b = serve.QwenBackend("m", language="English", token_cap=(30, 12))
+            b.transcribe("/tmp/one-second.wav")
+            libs.samples = 40000                 # two and a half seconds
+            b.transcribe("/tmp/longer.wav")
+        self.assertEqual([kw["max_new_tokens"] for kw in libs.generate_kw], [42, 60])
+
+    def test_a_part_of_a_token_is_a_whole_one(self):
+        self.assertEqual(serve.token_cap((30, 12), 1.01, 256), 43)
+        self.assertEqual(serve.token_cap((30, 12), 0.0, 256), 30)
+
+    def test_the_cap_is_never_above_what_the_library_would_have_allowed(self):
+        libs = FakeLibs(cuda=True)
+        libs.samples = 16000 * 60
+        with libs.installed():
+            out = serve.QwenBackend("m", token_cap=(30, 12)).transcribe("/tmp/a-minute.wav")
+        self.assertEqual([kw["max_new_tokens"] for kw in libs.generate_kw], [256])
+        self.assertEqual(out["token_cap"], 256)
+
+    def test_nothing_else_generate_is_given_changes(self):
+        libs = FakeLibs(cuda=True)
+        with libs.installed():
+            serve.QwenBackend("m", token_cap=(30, 12)).transcribe("/tmp/clip.wav")
+        self.assertEqual(libs.generate_kw, [{"return_dict_in_generate": True, "max_new_tokens": 42, "eos_token_id": [EOS, 8]}])
+
+    def test_without_the_option_generate_is_given_what_the_library_gave_it(self):
+        libs = FakeLibs(cuda=True)
+        with libs.installed():
+            text = serve.QwenBackend("m").transcribe("/tmp/clip.wav")
+        self.assertEqual(libs.generate_kw, [{"return_dict_in_generate": True, "max_new_tokens": 256, "eos_token_id": [EOS, 8]}])
+        self.assertEqual(text, "engine seven oh ate")
+
+    def test_the_reply_says_the_cap_and_that_a_transcript_that_ended_did_not_reach_it(self):
+        libs = FakeLibs(cuda=True)
+        with libs.installed():
+            out = serve.QwenBackend("m", token_cap=(30, 12)).transcribe("/tmp/clip.wav")
+        self.assertEqual(out, {"text": "engine seven oh ate", "token_cap": 42, "at_token_cap": False})
+
+    def test_a_row_that_wrote_to_the_cap_without_ending_is_at_the_cap(self):
+        libs = FakeLibs(cuda=True)
+        libs.rows = [([5, 6, 7, 5, 6, 7], [step(5, 0.9)] * 6)]          # a loop: no end
+        with libs.installed():
+            out = serve.QwenBackend("m", token_cap=(4, 0)).transcribe("/tmp/clip.wav")
+        self.assertEqual((out["token_cap"], out["at_token_cap"]), (4, True))
+
+    def test_a_row_that_ended_on_the_caps_last_token_is_not_at_the_cap(self):
+        libs = FakeLibs(cuda=True)
+        with libs.installed():
+            out = serve.QwenBackend("m", token_cap=(3, 0)).transcribe("/tmp/clip.wav")      # the row is 5, 6, end
+        self.assertEqual((out["token_cap"], out["at_token_cap"]), (3, False))
+
+    def test_one_piece_of_a_long_recording_at_the_cap_is_enough(self):
+        libs = FakeLibs(cuda=True)
+        libs.rows = [([5, EOS, 0], [step(5, 0.9), step(EOS, 0.8), step(0, 0.7)]),
+                     ([6, 7, 6], [step(6, 0.6), step(7, 0.5), step(6, 0.4)])]
+        with libs.installed():
+            out = serve.QwenBackend("m", token_cap=(3, 0)).transcribe("/tmp/clip.wav")
+        self.assertTrue(out["at_token_cap"])
+
+    def test_each_call_is_judged_by_itself(self):
+        libs = FakeLibs(cuda=True)
+        libs.rows = [([5, 6, 7, 5], [step(5, 0.9)] * 4)]
+        with libs.installed():
+            b = serve.QwenBackend("m", token_cap=(4, 0))
+            first = b.transcribe("/tmp/a.wav")["at_token_cap"]
+            libs.rows = [([5, EOS], [step(5, 0.9), step(EOS, 0.9)])]
+            second = b.transcribe("/tmp/b.wav")["at_token_cap"]
+        self.assertEqual((first, second), (True, False))
+
+    def test_with_token_scores_the_reply_has_both_and_the_lists_stop_at_the_cap(self):
+        libs = FakeLibs(cuda=True)
+        libs.rows = [([5, 6, 7, 5, 6, 7], [step(5, 0.9)] * 6)]
+        with libs.installed():
+            out = serve.QwenBackend("m", language="English", token_scores=True, token_cap=(4, 0)).transcribe("/tmp/clip.wav")
+        self.assertEqual(sorted(out), ["at_token_cap", "language", "text", "token_cap", "tokens"])
+        self.assertEqual((out["tokens"]["id"], out["token_cap"], out["at_token_cap"]), ([5, 6, 7, 5], 4, True))
+        self.assertEqual(sorted(libs.generate_kw[0]), ["eos_token_id", "max_new_tokens", "output_logits", "return_dict_in_generate"])
+
+    def test_the_backend_says_what_it_caps_at(self):
+        libs = FakeLibs(cuda=True)
+        with libs.installed():
+            b = serve.QwenBackend("m", max_new_tokens=512, token_cap=(30, 12))
+        self.assertEqual(b.notes, ["new tokens capped at 30 plus 12 for each second of audio, and never above 512"])
+
+    def test_a_cap_that_is_not_two_numbers_above_nothing_stops_the_server_before_it_serves(self):
+        libs = FakeLibs(cuda=True)
+        for bad in ((0, 12), (30, -1), (30,)):
+            with libs.installed(), self.assertRaisesRegex(ValueError, "token cap"):
+                serve.QwenBackend("m", token_cap=bad)
+
+
 class ServeMainCase(unittest.TestCase):
     """The command line hands each option to the backend, and none when none is given."""
 
@@ -831,6 +934,15 @@ class TestServeOptions(ServeMainCase):
     def test_token_scores_are_for_the_qwen_backend(self):
         with self.assertRaises(SystemExit) as cm:
             self.run_main("--token-scores", backend="nemo")
+        self.assertNotEqual(cm.exception.code, 0)
+
+    def test_the_token_cap_reaches_the_backend_as_its_two_numbers(self):
+        _, made, _ = self.run_main("--token-cap", "30", "12")
+        self.assertEqual(made, [("m", None, {"token_cap": (30.0, 12.0)})])
+
+    def test_the_token_cap_is_for_the_qwen_backend(self):
+        with self.assertRaises(SystemExit) as cm:
+            self.run_main("--token-cap", "30", "12", backend="nemo")
         self.assertNotEqual(cm.exception.code, 0)
 
 
