@@ -456,6 +456,21 @@ from the archive (`select corpus/archive/7A2 --tg 4005 --min-s 8 --corpus corpus
    are transcribed.
 3. The merge command, unchanged: it skips every call that already has a label.
 
+**Shadow transcription** (`bakeoff/shadow.py`; the roadmap's sections 1 and 11). The
+fine-tuned checkpoint can transcribe inside the same session, as one more engine whose
+transcripts and token lists are kept in `corpus/label/runs/` beside the others. The merge
+above never reads them: it reads the engines it is given by name (Frank, 2026-12-23).
+
+- After step 1, on the Pi: `python3 -m bakeoff.shadow manifest --corpus corpus/label --splits
+  config/splits.json --out corpus/label/shadow.manifest.json` writes the calls the checkpoint
+  is to transcribe: the new ones, and on training days the drafts that have not passed their
+  checks. Never a call of a test day. The module's docstring is the statement of the rule.
+- In step 2, `infra/aws/run-job.sh --checkpoint NAME=s3://<labels bucket>/models/<run>/<arm>/checkpoint-<n>/`.
+  NAME is the engine's name from then on, so it names the model and the run it came from; a
+  run folder that holds another checkpoint's transcripts refuses the new one.
+- At about 34 calls a minute (qwen3-asr-p25-0.6B, labeling update 11) a thousand calls are
+  half an hour of the session: count them into the time cap. `manifest` prints how many.
+
 `python3 -m bakeoff refs` is the older page of the bake-off: it writes `refs/<clip>.txt`
 and knows nothing of label records.
 
