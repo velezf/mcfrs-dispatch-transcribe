@@ -10,6 +10,13 @@ in it, so the prompt cache can hit.
 
 `MERGE_MODEL` (`config/match.env.example`) names the model; a test keeps the example
 equal to `DEFAULT_MERGE_MODEL`.
+
+`fine_tuned` names one of the transcripts as the fine-tuned model's (the roadmap's section
+13, item 4): the request then says which one it is and that it is usually the most reliable,
+and repeats the rule that nothing is written without support. That goes in the request, not
+in the system prompt, so the plain merge's prompt and its cache are untouched. The plain
+merge of a new call never uses it (Frank, 2026-12-23); `corpus_merge --fine-tuned` does,
+for a draft that has not passed its checks.
 """
 
 from __future__ import annotations
@@ -102,12 +109,18 @@ def _request(model: str, content: str) -> dict:
 
 
 _CLOCK = re.compile(r"([01]\d|2[0-3]):[0-5]\d")     # hour and minute only: no date, no seconds
+_FINE_TUNED = ('The transcript from engine "{engine}" is from a model fine-tuned on this county\'s dispatch audio. '
+               "It is usually the most reliable of them, but it can be wrong, and it can write a fluent line "
+               "that was not said. As always, write only what at least one transcript supports.")
 
 
-def _user_content(transcripts: Mapping[str, str], talkgroup_name: str | None, ended_at: str | None) -> str:
+def _user_content(transcripts: Mapping[str, str], talkgroup_name: str | None, ended_at: str | None,
+                  fine_tuned: str | None = None) -> str:
     lines = [] if talkgroup_name is None else [f"Talkgroup: {talkgroup_name}"]
     if ended_at is not None:
         lines.append(f"The recording ended at {ended_at} local time.")
+    if fine_tuned is not None and fine_tuned in transcripts:
+        lines.append(_FINE_TUNED.format(engine=fine_tuned))
     for engine, text in transcripts.items():
         lines += [f'<transcript engine="{engine}">', text, "</transcript>"]
     return "\n".join(lines)
@@ -133,14 +146,15 @@ def batch_params(
     talkgroup_name: str | None = None,
     ended_at: str | None = None,
     model: str = DEFAULT_MERGE_MODEL,
+    fine_tuned: str | None = None,
 ) -> dict | None:
     """The request `merge_transcripts` would send, as the `params` of one Message Batches
     entry: the same prompt, so the same kind of guess at the batch price. None when no engine
-    wrote anything (nothing to ask). `ended_at` as in `merge_transcripts`."""
+    wrote anything (nothing to ask). `ended_at` and `fine_tuned` as in `merge_transcripts`."""
     if ended_at is not None and not (isinstance(ended_at, str) and _CLOCK.fullmatch(ended_at)):
         raise ValueError(f"ended_at is HH:MM, hour and minute only, not {ended_at!r}")
     said = {engine: text.strip() for engine, text in transcripts.items() if text.strip()}
-    return _request(model, _user_content(said, talkgroup_name, ended_at)) if said else None
+    return _request(model, _user_content(said, talkgroup_name, ended_at, fine_tuned)) if said else None
 
 
 def result_of(response, model: str) -> MergeResult:
@@ -165,12 +179,16 @@ def merge_transcripts(
     talkgroup_name: str | None = None,
     ended_at: str | None = None,
     model: str = DEFAULT_MERGE_MODEL,
+    fine_tuned: str | None = None,
 ) -> MergeResult:
     """One best guess from `{engine: transcript}`. Never raises for API trouble. Engines
     that wrote nothing are left out; with none left the guess is empty and no call is made.
     `ended_at` is the local time the recording ended as HH:MM, nothing finer or longer
-    (ValueError otherwise): it lets the merge tell a time of day from a box area."""
-    request = batch_params(transcripts, talkgroup_name=talkgroup_name, ended_at=ended_at, model=model)
+    (ValueError otherwise): it lets the merge tell a time of day from a box area.
+    `fine_tuned` names the engine whose transcript is the fine-tuned model's; when that
+    engine wrote nothing for this call the request is the plain one."""
+    request = batch_params(transcripts, talkgroup_name=talkgroup_name, ended_at=ended_at, model=model,
+                           fine_tuned=fine_tuned)
     if request is None:
         return MergeResult(Outcome.OK, model)
     response, outcome, error = send(client, request)

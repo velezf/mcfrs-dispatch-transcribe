@@ -211,3 +211,131 @@ def test_a_list_that_cannot_be_read_or_names_nothing_stops_the_command(tmp_path,
     assert corpus_merge.main(["--corpus", str(d), "--engine", "p25", "--only", str(empty)]) == 2
     assert "--only" in capsys.readouterr().err
     assert labels.current(d, A) is None
+
+
+# --- the second merge, for drafts that have not passed their checks -----------------------
+
+MINE = "mine"
+ROUTE = "fine-tuned:mine"
+NO_HELD_OUT = {"test": [], "dev": []}
+THAT_DAY = "2026-12-02"                                  # the shift day of both clips
+
+
+def drafted(tmp_path, mine=None):
+    """Both clips with a plain draft that has not passed its checks; the fine-tuned model's
+    transcripts as given ({clip: text})."""
+    runs = {"whisper": {A: "engine seven fourteen", B: "truck seven oh eight"},
+            "p25": {A: "engine 714", B: "truck 708"}}
+    if mine is not None:
+        runs[MINE] = mine
+    d = make_corpus(tmp_path, runs)
+    corpus_merge.merge_corpus(d, ENGINES, Recorder(ok("Engine [?]."), ok("Truck [?].")))
+    return d
+
+
+def again(d, merge, splits=NO_HELD_OUT, **kw):
+    return corpus_merge.merge_corpus(d, ENGINES, merge, fine_tuned=MINE, splits=splits, **kw)
+
+
+def test_a_draft_that_has_not_passed_is_merged_again_with_the_models_transcript_and_says_so(tmp_path):
+    d = drafted(tmp_path, {A: "Engine 714", B: "Truck 708"})
+    merge = Recorder(ok("Engine 714."), ok("Truck 708."))
+    s = again(d, merge)
+    assert s.written == 2
+    assert merge.calls[0][0] == {"whisper": "engine seven fourteen", "p25": "engine 714", MINE: "Engine 714"}
+    label = labels.current(d, A)
+    assert (label["tier"], label["text"], label["checks"], label["route"]) == ("silver", "Engine 714.", False, ROUTE)
+    assert labels.transcripts(d, A)[MINE] == "Engine 714"       # what fed the draft is on the record
+    assert labels.routes(d, B) == [ROUTE]
+
+
+def test_only_such_drafts_are_merged_again(tmp_path):
+    d = drafted(tmp_path, {A: "Engine 714", B: "Truck 708"})
+    labels.add_label(d, A, "Engine 714.", tier="silver", model="claude-test", checks=True)     # it passed
+    labels.add_label(d, B, "Truck 708.", tier="gold", by="tester")                              # a person's
+    merge = Recorder(ok("Other."))
+    s = again(d, merge)
+    assert (s.written, s.skipped, merge.calls) == (0, 2, [])
+    assert labels.current(d, A)["text"] == "Engine 714." and labels.current(d, B)["tier"] == "gold"
+
+
+def test_a_call_without_a_draft_is_left_for_the_plain_merge(tmp_path):
+    d = make_corpus(tmp_path, {"p25": {A: "engine 714"}, MINE: {A: "Engine 714"}})
+    merge = Recorder(ok("Engine 714."))
+    s = again(d, merge)
+    assert (s.written, s.no_draft, merge.calls) == (0, 2, [])     # A, which the model transcribed, and B alike
+    assert labels.current(d, A) is None
+
+
+def test_a_held_out_day_is_never_merged_with_the_models_transcript(tmp_path):
+    for role in ("dev", "test"):
+        d = drafted(tmp_path / role, {A: "Engine 714", B: "Truck 708"})
+        merge = Recorder(ok("Engine 714."))
+        s = again(d, merge, splits={"test": [], "dev": [], role: [THAT_DAY]})
+        assert (s.written, s.held_out, merge.calls) == (0, 2, []), role
+        assert labels.current(d, A)["text"] == "Engine [?]." and labels.routes(d, A) == []
+
+
+def test_a_call_whose_day_cannot_be_read_is_treated_as_held_out(tmp_path):
+    d = drafted(tmp_path, {A: "Engine 714"})
+    set_clip(d, A, start="not a time")
+    s = again(d, Recorder(ok("Engine 714.")))
+    assert s.held_out == 1 and labels.routes(d, A) == []
+
+
+def test_a_draft_the_model_has_not_transcribed_or_wrote_nothing_for_waits(tmp_path):
+    d = drafted(tmp_path, {B: ""})
+    merge = Recorder(ok("Other."))
+    s = again(d, merge)
+    assert (s.written, s.waiting, merge.calls) == (0, 2, [])
+
+
+def test_a_second_run_does_not_merge_the_same_draft_again(tmp_path):
+    d = drafted(tmp_path, {A: "Engine 714", B: "Truck 708"})
+    again(d, Recorder(ok("Engine [?] 714."), ok("Truck [?] 708.")))
+    merge = Recorder(ok("Other."))
+    s = again(d, merge)
+    assert (s.written, s.skipped, merge.calls) == (0, 2, [])
+
+
+def test_a_list_narrows_the_second_merge_too(tmp_path):
+    d = drafted(tmp_path, {A: "Engine 714", B: "Truck 708"})
+    s = again(d, Recorder(ok("Truck 708.")), only={B})
+    assert s.written == 1 and labels.routes(d, A) == [] and labels.routes(d, B) == [ROUTE]
+
+
+def test_the_command_takes_the_models_engine_and_the_splits_file_and_prints_counts(tmp_path, monkeypatch, capsys):
+    d = drafted(tmp_path, {A: "Engine 714", B: "Truck 708"})
+    splits = tmp_path / "splits.json"
+    splits.write_text(json.dumps(NO_HELD_OUT))
+    seen = {}
+
+    def merger(model, fine_tuned=None):
+        seen["fine_tuned"] = fine_tuned
+        return Recorder(ok("Engine 714."))
+
+    monkeypatch.setattr(corpus_merge, "_merger", merger)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-0000-not-a-real-key")
+    rc = corpus_merge.main(["--corpus", str(d), "--engine", "whisper", "--engine", "p25", "--fine-tuned", MINE,
+                            "--splits", str(splits)])
+    out = capsys.readouterr().out
+    assert rc == 0 and seen == {"fine_tuned": MINE}
+    assert "written 2" in out and "held-out 0" in out and "Engine" not in out
+
+
+def test_the_command_refuses_the_second_merge_without_the_splits_or_with_force_or_a_doubled_name(tmp_path, monkeypatch, capsys):
+    d = drafted(tmp_path, {A: "Engine 714"})
+    splits = tmp_path / "splits.json"
+    splits.write_text(json.dumps(NO_HELD_OUT))
+    monkeypatch.setattr(corpus_merge, "_merger", lambda model, fine_tuned=None: Recorder(ok("Engine 714.")))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test-0000-not-a-real-key")
+    base = ["--corpus", str(d), "--engine", "p25", "--fine-tuned", MINE]
+    for args in (base, base + ["--splits", str(splits), "--force"],
+                 ["--corpus", str(d), "--engine", MINE, "--fine-tuned", MINE, "--splits", str(splits)],
+                 base + ["--splits", str(tmp_path / "absent.json")]):
+        try:
+            rc = corpus_merge.main(args)
+        except SystemExit as e:
+            rc = e.code
+        assert rc == 2, args
+    assert labels.routes(d, A) == []

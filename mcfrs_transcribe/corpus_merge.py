@@ -28,6 +28,19 @@ they are merged again though they have a label, and the new draft is the silver 
 (a gold label still stands above it). This is how chosen calls get a plain merge back, for
 example held-out calls whose draft was made another way (ADR 0015 action 15). Names the
 manifest lacks are counted, not an error.
+
+`--fine-tuned NAME --splits FILE` is the second merge (the roadmap's section 4, "Machine
+help before a person's"). It takes no new call: it merges again, once, each draft on a
+training day that has not passed its checks, giving the merge the transcript of the
+fine-tuned model in `runs/NAME/` (`bakeoff/shadow.py`) beside the engines' and saying which
+one it is. The new draft is a silver with `checks: false` and `route: fine-tuned:NAME`
+(`bakeoff/labels.py`), because it is partly the output of the model that is later trained
+on it; the model's transcript is stored with the others. Never a held-out day: a call on a
+test or dev day of the splits file, or whose day cannot be read, is counted and left alone.
+A call with no draft waits for the plain merge, and a draft the model has not transcribed
+waits for it. The plain merge of new calls never reads the model's transcript (Frank,
+2026-12-23). Measure a new model's second merge on gold before its drafts are trusted
+(`mcfrs_transcribe/merge_trial.py`).
 """
 
 from __future__ import annotations
@@ -66,6 +79,8 @@ class Summary:
     failed: int = 0                                    # collect: requests that errored, expired or were canceled
     unknown: int = 0                                   # collect: results the batch record does not list
     not_in_corpus: int = 0                             # names in the --only list that the manifest lacks
+    held_out: int = 0                                  # second merge: calls on a held-out day, left alone
+    no_draft: int = 0                                  # second merge: calls the plain merge has not drafted
 
 
 @dataclass
@@ -76,6 +91,8 @@ class BatchSubmit:
     waiting: int = 0                                   # no engine transcript yet
     in_batch: int = 0                                  # already in a batch not yet collected
     not_in_corpus: int = 0                             # names in the --only list that the manifest lacks
+    held_out: int = 0                                  # second merge: calls on a held-out day, left alone
+    no_draft: int = 0                                  # second merge: calls the plain merge has not drafted
     batch_id: str | None = None
     stopped: Outcome | None = None
     error: str = ""
@@ -117,27 +134,74 @@ def names_in(path: Path) -> set[str]:
     return {line.strip() for line in path.read_text().splitlines() if line.strip() and not line.startswith("#")}
 
 
+def route_of(fine_tuned: str) -> str:
+    """The route a second merge with this engine's transcript records (`bakeoff/labels.py`)."""
+    return "fine-tuned:" + fine_tuned
+
+
+def _held_out_days(fine_tuned: str | None, splits: Mapping | None) -> frozenset[str]:
+    if fine_tuned is None:
+        return frozenset()
+    if splits is None:
+        raise ValueError("the second merge needs the splits: it never touches a held-out day")
+    checked = dataset.load_splits_value(dict(splits))
+    return frozenset(checked["test"]) | frozenset(checked["dev"])
+
+
+def _second(corpus_dir: Path, clip: Mapping, engines: Sequence[str], fine_tuned: str,
+            held_out: Collection[str]) -> tuple[str, dict[str, str]]:
+    """Whether a clip gets the second merge: ("merge", its transcripts, the model's among
+    them), or the counter that says why not: held_out, no_draft, skipped (a gold, a draft
+    that passed, or one already merged this way) or waiting (no transcript from the model)."""
+    try:
+        day = dataset.shift_day(clip["start"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return "held_out", {}                          # a day that cannot be read is not known to be a training day
+    if day in held_out:
+        return "held_out", {}
+    cur = labels.current(corpus_dir, clip["id"])
+    if cur is None:
+        return "no_draft", {}
+    if cur.get("tier") != "silver" or cur.get("checks") is not False \
+            or route_of(fine_tuned) in labels.routes(corpus_dir, clip["id"]):
+        return "skipped", {}
+    transcripts = _engine_transcripts(corpus_dir, clip["id"], [*engines, fine_tuned])
+    if not transcripts.get(fine_tuned, "").strip():
+        return "waiting", {}
+    return "merge", transcripts
+
+
 def merge_corpus(corpus_dir: Path, engines: Sequence[str],
                  merge: Callable[[Mapping[str, str], str | None, str | None], MergeResult],
-                 force: bool = False, limit: int | None = None, only: Collection[str] | None = None) -> Summary:
+                 force: bool = False, limit: int | None = None, only: Collection[str] | None = None,
+                 fine_tuned: str | None = None, splits: Mapping | None = None) -> Summary:
     """Merge every unlabeled clip; `merge(transcripts, talkgroup tag, ended_at)` is the
-    merging step. With `only`, the clips it names and no other."""
+    merging step. With `only`, the clips it names and no other. With `fine_tuned` (and
+    `splits`), the second merge instead: the module's docstring states it."""
     corpus_dir = Path(corpus_dir)
     summary = Summary()
     calls = 0
+    held_out = _held_out_days(fine_tuned, splits)
+    route = None if fine_tuned is None else route_of(fine_tuned)
     clips = bakeoff_corpus.load_manifest(corpus_dir)
     summary.not_in_corpus = _not_in(clips, only)
     for clip in clips:
         cid = clip["id"]
         if only is not None and cid not in only:
             continue
-        if labels.current(corpus_dir, cid) is not None and not force:
-            summary.skipped += 1
-            continue
-        transcripts = _engine_transcripts(corpus_dir, cid, engines)
-        if not transcripts:
-            summary.waiting += 1
-            continue
+        if fine_tuned is not None:
+            what, transcripts = _second(corpus_dir, clip, engines, fine_tuned, held_out)
+            if what != "merge":
+                setattr(summary, what, getattr(summary, what) + 1)
+                continue
+        else:
+            if labels.current(corpus_dir, cid) is not None and not force:
+                summary.skipped += 1
+                continue
+            transcripts = _engine_transcripts(corpus_dir, cid, engines)
+            if not transcripts:
+                summary.waiting += 1
+                continue
         if limit is not None and calls >= limit:
             break
         calls += 1
@@ -146,7 +210,7 @@ def merge_corpus(corpus_dir: Path, engines: Sequence[str],
         for key in TOKEN_KEYS:
             summary.tokens[key] += getattr(result.usage, key)
         if result.outcome is Outcome.OK:
-            _store(corpus_dir, cid, transcripts, result.text, result.model)
+            _store(corpus_dir, cid, transcripts, result.text, result.model, route=route)
             summary.written += 1
         elif result.outcome in STOPPING:
             summary.stopped, summary.error = result.outcome, result.error
@@ -185,24 +249,30 @@ def _label_count(corpus_dir: Path, clip_id: str) -> int:
     return sum(1 for revision in labels.history(corpus_dir, clip_id) if revision.get("kind") == "label")
 
 
-def _store(corpus_dir: Path, clip_id: str, transcripts: Mapping[str, str], text: str, model: str) -> None:
+def _store(corpus_dir: Path, clip_id: str, transcripts: Mapping[str, str], text: str, model: str,
+           route: str | None = None) -> None:
     stored = labels.transcripts(corpus_dir, clip_id)
     for engine, transcript in transcripts.items():
         if stored.get(engine) != transcript:
             labels.add_transcript(corpus_dir, clip_id, engine, transcript)
     labels.add_label(corpus_dir, clip_id, text, tier="silver", model=model, checks=False,
-                     fields={} if text else {"no_speech": True})
+                     fields={} if text else {"no_speech": True}, route=route)
 
 
 def submit_batch(corpus_dir: Path, engines: Sequence[str], client, model: str = DEFAULT_MERGE_MODEL,
-                 force: bool = False, limit: int | None = None, only: Collection[str] | None = None) -> BatchSubmit:
+                 force: bool = False, limit: int | None = None, only: Collection[str] | None = None,
+                 fine_tuned: str | None = None, splits: Mapping | None = None) -> BatchSubmit:
     """Send every clip `merge_corpus` would merge as one Message Batch and record it. A clip
     already in a batch that has not been collected is left alone; a clip where every engine
     wrote nothing is labeled no speech here, as the live merge does, and not sent. Each
     request is recorded with the number of labels its clip had, so collect can tell a clip
-    that was labeled while the batch ran (left alone) from one merged again with `force`."""
+    that was labeled while the batch ran (left alone) from one merged again with `force`.
+    With `fine_tuned` (and `splits`) the batch is the second merge, and each request is
+    recorded with its route so that collect writes it with the draft."""
     corpus_dir = Path(corpus_dir)
     out = BatchSubmit()
+    held_out = _held_out_days(fine_tuned, splits)
+    route = None if fine_tuned is None else route_of(fine_tuned)
     busy = {entry["clip"] for _, record in _batch_records(corpus_dir) if record["collected"] is None
             for entry in record["requests"].values()}
     requests, entries = [], {}
@@ -212,17 +282,27 @@ def submit_batch(corpus_dir: Path, engines: Sequence[str], client, model: str = 
         cid = clip["id"]
         if only is not None and cid not in only:
             continue
-        if labels.current(corpus_dir, cid) is not None and not force:
-            out.skipped += 1
-            continue
-        if cid in busy:
-            out.in_batch += 1
-            continue
-        transcripts = _engine_transcripts(corpus_dir, cid, engines)
-        if not transcripts:
-            out.waiting += 1
-            continue
-        params = merge_mod.batch_params(transcripts, talkgroup_name=clip.get("tag"), ended_at=ended_at(clip), model=model)
+        if fine_tuned is not None:
+            if cid in busy:
+                out.in_batch += 1
+                continue
+            what, transcripts = _second(corpus_dir, clip, engines, fine_tuned, held_out)
+            if what != "merge":
+                setattr(out, what, getattr(out, what) + 1)
+                continue
+        else:
+            if labels.current(corpus_dir, cid) is not None and not force:
+                out.skipped += 1
+                continue
+            if cid in busy:
+                out.in_batch += 1
+                continue
+            transcripts = _engine_transcripts(corpus_dir, cid, engines)
+            if not transcripts:
+                out.waiting += 1
+                continue
+        params = merge_mod.batch_params(transcripts, talkgroup_name=clip.get("tag"), ended_at=ended_at(clip), model=model,
+                                        fine_tuned=fine_tuned)
         if params is None:
             _store(corpus_dir, cid, transcripts, "", model)
             out.written += 1
@@ -231,7 +311,8 @@ def submit_batch(corpus_dir: Path, engines: Sequence[str], client, model: str = 
             break
         custom_id = f"c{len(requests):06d}"            # clip IDs may hold characters the API's IDs may not
         requests.append({"custom_id": custom_id, "params": params})
-        entries[custom_id] = {"clip": cid, "transcripts": transcripts, "labels": _label_count(corpus_dir, cid)}
+        entries[custom_id] = {"clip": cid, "transcripts": transcripts, "labels": _label_count(corpus_dir, cid),
+                              **({} if route is None else {"route": route})}
     if not requests:
         return out
     batch, outcome, error = attempt(lambda: client.messages.batches.create(requests=requests))
@@ -282,7 +363,8 @@ def collect_batches(corpus_dir: Path, client) -> Summary:
                 if _label_count(corpus_dir, entry["clip"]) != entry.get("labels", 0):
                     summary.skipped += 1                   # labeled while the batch ran: that label stands
                     continue
-                _store(corpus_dir, entry["clip"], entry["transcripts"], result.text, result.model)
+                _store(corpus_dir, entry["clip"], entry["transcripts"], result.text, result.model,
+                       route=entry.get("route"))
                 summary.written += 1
         _write_private(path, {**record, "collected": _now()})
     return summary
@@ -294,13 +376,18 @@ def _client():
     return make_client()
 
 
-def _merger(model: str) -> Callable[[Mapping[str, str], str | None, str | None], MergeResult]:
+def _merger(model: str, fine_tuned: str | None = None) -> Callable[[Mapping[str, str], str | None, str | None], MergeResult]:
     from mcfrs_transcribe.match import make_client
     from mcfrs_transcribe.merge import merge_transcripts
 
     client = make_client()
     return lambda transcripts, tag, clock: merge_transcripts(
-        transcripts, client=client, talkgroup_name=tag, ended_at=clock, model=model)
+        transcripts, client=client, talkgroup_name=tag, ended_at=clock, model=model, fine_tuned=fine_tuned)
+
+
+def _second_said(fine_tuned: str | None, counts) -> str:
+    return "" if fine_tuned is None else (f"; second merge with {fine_tuned}: held-out {counts.held_out}, "
+                                          f"without a draft {counts.no_draft}")
 
 
 def _named(only: Collection[str] | None, not_in_corpus: int) -> str:
@@ -317,9 +404,27 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, help="stop after this many API calls")
     ap.add_argument("--only", type=Path, metavar="FILE",
                     help="merge the clips this file names and no other, one ID per line; with --force, again")
+    ap.add_argument("--fine-tuned", metavar="NAME",
+                    help="the second merge: merge again each training-day draft that has not passed its checks, "
+                         "with the fine-tuned model's transcript in runs/NAME/ beside the engines'; needs --splits")
+    ap.add_argument("--splits", type=Path, metavar="FILE",
+                    help="config/splits.json: its test and dev days are never given the second merge")
     a = ap.parse_args(argv)
     if a.batch != "collect" and not a.engine:
         ap.error("--engine is required (except with --batch collect)")
+    splits = None
+    if a.fine_tuned is not None:
+        if a.splits is None:
+            ap.error("--fine-tuned needs --splits: the second merge never touches a held-out day")
+        if a.force:
+            ap.error("--fine-tuned takes no --force: it merges a draft once, and only one that has not passed")
+        if a.fine_tuned in (a.engine or ()):
+            ap.error("--fine-tuned names the model's run folder; do not give it as an --engine too")
+        try:
+            splits = dataset.load_splits(a.splits)
+        except dataset.DatasetError as e:
+            print(f"corpus_merge: {e}", file=sys.stderr)
+            return 2
     only = None
     if a.only is not None:
         try:
@@ -342,14 +447,18 @@ def main(argv: list[str] | None = None) -> int:
     old_umask = os.umask(0o027)
     try:
         if a.batch == "submit":
-            b = submit_batch(a.corpus, a.engine, _client(), model=model, force=a.force, limit=a.limit, only=only)
+            b = submit_batch(a.corpus, a.engine, _client(), model=model, force=a.force, limit=a.limit, only=only,
+                             fine_tuned=a.fine_tuned, splits=splits)
             stopped = f"; stopped: {b.stopped} ({b.error})" if b.stopped else ""
             print(f"corpus_merge: model {model}; batch {b.batch_id or 'none'}: submitted {b.submitted}, "
                   f"no speech {b.written}, skipped {b.skipped}, waiting {b.waiting}, in a batch {b.in_batch}"
-                  f"{_named(only, b.not_in_corpus)}{stopped}")
+                  f"{_second_said(a.fine_tuned, b)}{_named(only, b.not_in_corpus)}{stopped}")
             return 2 if b.stopped else 0
         if a.batch == "collect":
             s = collect_batches(a.corpus, _client())
+        elif a.fine_tuned is not None:
+            s = merge_corpus(a.corpus, a.engine, _merger(model, fine_tuned=a.fine_tuned), limit=a.limit, only=only,
+                             fine_tuned=a.fine_tuned, splits=splits)
         else:
             s = merge_corpus(a.corpus, a.engine, _merger(model), force=a.force, limit=a.limit, only=only)
     except (bakeoff_corpus.SelectionError, labels.LabelError) as e:
@@ -362,7 +471,8 @@ def main(argv: list[str] | None = None) -> int:
     batches = (f", batches still running {s.pending_batches}, requests failed {s.failed}, unknown {s.unknown}"
                if a.batch else "")
     print(f"corpus_merge: model {model}; written {s.written}, skipped {s.skipped}, waiting {s.waiting}, "
-          f"outcomes {outcomes}, tokens {dict(s.tokens)}{batches}{_named(only, s.not_in_corpus)}{stopped}")
+          f"outcomes {outcomes}, tokens {dict(s.tokens)}{batches}"
+          f"{_second_said(None if a.batch else a.fine_tuned, s)}{_named(only, s.not_in_corpus)}{stopped}")
     if s.stopped:
         return 2
     return 1 if s.failed or any(k is not Outcome.OK for k in s.outcomes) else 0

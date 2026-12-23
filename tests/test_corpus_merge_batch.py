@@ -282,3 +282,30 @@ def test_a_batch_given_a_list_sends_only_the_calls_it_names(tmp_path):
     api.status, api.results = "ended", {ids_by_clip(d)[B]: succeeded("Truck 708.")}
     assert corpus_merge.collect_batches(d, api.client).written == 1
     assert labels.current(d, B)["text"] == "Truck 708." and labels.current(d, A)["text"] == "Engine 740."
+
+
+# --- the second merge through a batch -------------------------------------------------------
+
+def test_a_second_merge_batch_names_the_models_transcript_and_its_drafts_carry_the_route(tmp_path):
+    from tests.test_corpus_merge import MINE, NO_HELD_OUT, ROUTE, drafted
+    d = drafted(tmp_path, {A: "Engine 714"})
+    api = BatchAPI()
+    out = corpus_merge.submit_batch(d, ENGINES, api.client, model="claude-test-model", fine_tuned=MINE, splits=NO_HELD_OUT)
+    assert (out.submitted, out.waiting) == (1, 1)             # B has no transcript from the model
+    user = api.requests()[0]["params"]["messages"][0]["content"]
+    assert 'engine "mine"' in user and "fine-tuned" in user
+    api.status, api.results = "ended", {ids_by_clip(d)[A]: succeeded("Engine 714.")}
+    s = corpus_merge.collect_batches(d, api.client)
+    assert s.written == 1
+    label = labels.current(d, A)
+    assert (label["text"], label["checks"], label["route"]) == ("Engine 714.", False, ROUTE)
+    assert labels.transcripts(d, A)[MINE] == "Engine 714"
+
+
+def test_a_second_merge_batch_passes_over_held_out_days(tmp_path):
+    from tests.test_corpus_merge import MINE, THAT_DAY, drafted
+    d = drafted(tmp_path, {A: "Engine 714", B: "Truck 708"})
+    api = BatchAPI()
+    out = corpus_merge.submit_batch(d, ENGINES, api.client, model="claude-test-model", fine_tuned=MINE,
+                                    splits={"test": [THAT_DAY], "dev": []})
+    assert (out.submitted, out.held_out, api.created) == (0, 2, [])
