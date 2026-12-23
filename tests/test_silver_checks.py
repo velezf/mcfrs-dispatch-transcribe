@@ -183,3 +183,36 @@ def test_the_scorer_reads_them_the_same_way():
     from mcfrs_transcribe import score
     assert score.units("Brush 705, Utility 705") == {"B705", "UT705"}
     assert score.units("brush seven oh five, utility seven oh five") == {"B705", "UT705"}
+
+
+def test_marking_and_unmarking_keep_the_route_a_silver_was_made_by(tmp_path):
+    d = corpus(tmp_path)
+    labels.add_label(d, A, GOOD, "silver", model="m", checks=False, route="fine-tuned:mine")
+    silver_checks.check_corpus(d, write=True, routes={"fine-tuned:mine"})
+    assert (labels.current(d, A)["checks"], labels.current(d, A)["route"]) == (True, "fine-tuned:mine")
+    assert "route" not in labels.current(d, D)                       # a plain merge's draft gains none
+    labels.add_label(d, A, GOOD.replace("1000", "1130"), "silver", model="m", checks=True, route="fine-tuned:mine")
+    silver_checks.check_corpus(d, write=True, recheck=True, routes={"fine-tuned:mine"})
+    assert (labels.current(d, A)["checks"], labels.current(d, A)["route"]) == (False, "fine-tuned:mine")
+
+
+def test_a_silver_made_by_a_route_is_left_alone_until_that_route_is_named(tmp_path, capsys):
+    d = corpus(tmp_path)
+    labels.add_label(d, A, GOOD, "silver", model="m", checks=False, route="fine-tuned:mine")
+    s = silver_checks.check_corpus(d, write=True)
+    assert (s.written, s.untrusted) == (1, 1)                         # D, a plain draft, is marked; A is not looked at
+    assert labels.current(d, A)["checks"] is False
+    s = silver_checks.check_corpus(d, write=True, routes={"fine-tuned:other"})
+    assert (s.written, s.untrusted) == (0, 1)
+    assert silver_checks.main(["--corpus", str(d)]) == 0
+    assert "made by a route not named" in capsys.readouterr().out
+    s = silver_checks.check_corpus(d, write=True, routes={"fine-tuned:mine"})
+    assert (s.written, s.untrusted) == (1, 0)
+    assert (labels.current(d, A)["checks"], labels.current(d, A)["route"]) == (True, "fine-tuned:mine")
+
+
+def test_the_command_names_the_routes_it_may_mark(tmp_path, capsys):
+    d = corpus(tmp_path)
+    labels.add_label(d, A, GOOD, "silver", model="m", checks=False, route="fine-tuned:mine")
+    assert silver_checks.main(["--corpus", str(d), "--write", "--route", "fine-tuned:mine"]) == 0
+    assert labels.current(d, A)["checks"] is True
