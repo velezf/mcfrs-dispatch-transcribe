@@ -16,9 +16,10 @@ checked silver are from 14:50 that day, and no label was saved in between):
 - **Checked silver on training days:** 2,092 calls, 203 of them short calls without speech
   marked by rule (ADR 0014), which a build leaves out unless told to keep them (ADR 0015
   action 6).
-- **The label corpus ends 2026-12-21 07:12 Eastern** (labeling update 11): 6,636 calls in the
-  manifest, 420 of them short calls (2 to 8 s): those without speech or with a dispatcher's
-  tone, and those of the short-speech set brought to the page.
+- **The label corpus ends 2026-12-23 20:22 Eastern** (labeling update 12, below; this line
+  alone is as measured 2026-12-24 00:30 Eastern). Short calls (2 to 8 s) are in the manifest
+  when they are without speech, carry a dispatcher's tone, or belong to the short-speech set
+  brought to the page.
 - **Backed up 2026-12-21 15:16 Eastern;** no label changed since. The backup now also copies the
   lists of drawn calls (`short-speech.txt`, `top-up-*.txt`; ADR 0011, amended that day).
 - **AWS:** nothing alive; one kept image, which serves `g6.xlarge` and
@@ -347,6 +348,33 @@ questions for research with the cheapest test of each.
 
 **Not started:** making the two ten-unit files; the builds for `mcfrs-asr-3` (P6: after the
 listening).
+
+**Labeling update 12** (`mcfrs-asr-label-12`, 2026-12-23 20:27 to 23:33 Eastern, one
+`g6.xlarge` from the kept image, cap 240 minutes, ended by itself):
+- 1,005 new calls of 8 s or more and 785 new short ones, three engines each; the corpus now
+  ends 2026-12-23 20:22 Eastern. It covers two and a half days: no update ran on 2026-12-22.
+  The archive on the Pi is brought up to the hour only once a day, just after midnight, so
+  `mcfrs-transcribe-archive.service` was started by hand before the selection.
+- **The first update with shadow transcription** (`run-job.sh --checkpoint`, `bakeoff/shadow.py`):
+  after the three engines' transcripts were verified on the Pi, the checkpoint `a0-s1` step 300
+  of `mcfrs-asr-3` was served as a fourth engine, `qwen3-asr-p25-0.6b-mcfrs-asr3-a0s1`, over
+  the list made on the Pi: 2,746 calls, 9.19 hours (1,005 new, 1,741 drafts that have not
+  passed their checks; no call of a test day, no labeled call of a dev day). All 2,746 were
+  written and verified on the Pi, in `corpus/label/runs/g6.xlarge.<name>/` with
+  `checkpoint.json`. No merge reads them.
+- 92 minutes from launch to the three engines' transcripts verified on the Pi: setup 10, audio
+  copy 5, engines 58 for the long corpus and 17 for the short one. Then the checkpoint: 14
+  seconds to fetch from the bucket, 87 minutes for its pass (about 32 calls a minute), 180
+  minutes from launch to everything verified, 186 to the instance ended. GPU use over the
+  session: mean 21 %, busy in 77 % of samples, peak memory 5,254 MiB; during the checkpoint's
+  pass mean 25 %, busy in 97 %, peak 4,004 MiB. About $2.50.
+- **The 1,741 old drafts were a cost of this first time.** The transcripts are copied to the
+  instance with the others and `--resume` keeps them, so the next update's pass covers only
+  the calls without one. Count the list `bakeoff.shadow manifest` prints into the cap anyway.
+- Merge: one batch of 1,005 drafts, all written, back in 4 minutes. Free checks: 420 passed.
+- The checks after it ended at 00:30 with a backup in which both buckets match the Pi.
+- Not run: the second merge. Its trial on dev gold failed the rule stated beforehand; the
+  numbers are in the draft of ADR 0018, on the branch `docs/adr-0018-objective`.
 
 **Labeling update 11** (`mcfrs-asr-label-11`, 2026-12-21 07:18 to 08:43 Eastern, one
 `g6.xlarge` from the kept image, cap 120 minutes, ended by itself):
