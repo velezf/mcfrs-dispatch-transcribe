@@ -47,6 +47,20 @@ adopts nothing and launches nothing. What it changes here:
 - **One call to hear again:** the dev call marked without speech on which every system writes
   21 or 22 words (2026-12-15).
 
+### The objective changed, 2026-12-22 (evening)
+
+Frank changed the objective that evening: a usable system first, the A0 recipe as the
+baseline (ADR 0018, proposed). The plan that follows from it is
+`docs/production-roadmap-2026-12-22.md`, and what is next is `docs/RESUME.md`, "NEXT, since
+2026-12-22 evening". For this list it means:
+
+- **Naming candidates for confirmation is not scheduled** (section 6 below). The results
+  stand; an arm comes back as one arm of a run that is being made anyway.
+- **`a0-s1`'s checkpoint of step 300 is kept in `models/`** in the labels bucket (copied
+  2026-12-22 on Frank's word), so the 45-day rule on `checkpoints/` does not reach it.
+- **Where the review's section 11.2 and the roadmap's section 12 differ, the roadmap is the
+  later one:** the next session is `mcfrs-asr-5`, not a research session.
+
 ### Sections 2 to 4, 2026-12-22
 
 Done that afternoon, with what Frank asked to be added (secondary readings, marked as such): the

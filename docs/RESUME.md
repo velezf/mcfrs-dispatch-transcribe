@@ -49,6 +49,39 @@ alive at 13:59. Backed up at 14:33, both buckets matching the Pi. The labels buc
 checkpoints of this run under `checkpoints/mcfrs-asr-3/`. The steps below are the launch as it
 was prepared, and are done.
 
+**NEXT, since 2026-12-22 evening: a usable system first.** Frank changed the objective that
+day: an accurate, usable transcription system for his own scanner and dashboard, the A0 recipe
+of `mcfrs-asr-3` as the working baseline, research kept and deprioritized, nothing called
+validated. **The record is ADR 0018 (proposed); the plan is
+`docs/production-roadmap-2026-12-22.md`, a proposal:** the table at its top, in three columns
+(deploy now, needs training, needs engineering). No GPU is needed for the first items. As it
+stood on 2026-12-25:
+
+1. **Done:** `a0-s1`'s checkpoint of step 300 is in `models/mcfrs-asr-3/a0-s1/checkpoint-300/`
+   in the labels bucket (copied 2026-12-22 on Frank's word; 13 files, the weights' checksum
+   equal on both sides).
+2. **Merged 2026-12-23, on Frank's word:** the matcher's three definitions
+   (`feat/matcher-definitions`; roadmap 13); transcripts at the token limit counted from the
+   tokens the model wrote (`feat/limit-from-tokens`; the review's P1); a cap on new tokens by
+   the audio's length as a serving option (`feat/token-cap`; roadmap 6, tested with
+   stand-ins, not yet run on a GPU).
+3. **Next in code, each test first:** the bucket census with its readiness line (roadmap 3);
+   the plain reader of a dispatch's fields, then the event format this repo owns (roadmap 7);
+   validation from parts that exist, as states and never as replacement (roadmap 7 and 8).
+4. **Shadow transcription runs since labeling update 12** (2026-12-23; below, "Labeling update
+   12"): the checkpoint transcribes inside the labeling session and no merge reads it
+   (`bakeoff/shadow.py`, `run-job.sh --checkpoint`). The second merge with the model's
+   transcript is written (`corpus_merge --fine-tuned`, the label's `route`,
+   `silver_checks --route`, `merge_trial`) and **is not run for `a0-s1`**: its trial on dev
+   gold failed the rule stated beforehand (ADR 0018, point 3).
+5. **Frank answered ADR 0018's five open points on 2026-12-25** (the record is in that ADR):
+   collecting for training ends 2027-01-29 as decided and the work moves to a production
+   system around then; ADR 0006's direction stands as the later goal, after this local
+   prototype is in production. The roadmap's section 12 is
+   the plan for `mcfrs-asr-5`, without drafts of the second merge. **Still open:** the
+   specification of the inference host, what the running system keeps of its audio, and the
+   dev call marked without speech to hear again.
+
 **NEXT, as it stood before the launch, 2026-12-22 at 07:00 Eastern: launch `mcfrs-asr-3`.** Everything is prepared; only Frank's
 word for the launch is missing (one `g6e.xlarge`, cap 420 minutes, about $10.85 to $11.40
 expected, $13.03 at most). In this order:
